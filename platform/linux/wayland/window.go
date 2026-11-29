@@ -95,6 +95,7 @@ type WaylandWindowState struct {
 	clientInset              gpui.Option[gpui.Pixels]
 	clientCornerRadii        gpui.Corners[gpui.Pixels]
 	accesskitAdapter         a11yAdapter
+	fixedSize                gpui.Option[gpui.Size[gpui.Pixels]]
 }
 
 // WaylandSurfaceState is the role of a window's surface: exactly one of its variants is set.
@@ -200,7 +201,7 @@ func newWaylandSurfaceState(surface *wlproto.WlSurface, globals *Globals, client
 		}
 	}
 
-	if size, ok := params.WindowMinSize.Get(); ok {
+	if size, ok := params.WindowMinSize.Get(); ok && params.IsResizable {
 		toplevel.SetMinSize(size.Width.ToI32(), size.Height.ToI32())
 	}
 
@@ -449,11 +450,18 @@ func newWaylandWindowState(handle gpui.AnyWindowHandle, surface *wlproto.WlSurfa
 			xdgState.toplevel.SetAppId(appID)
 		}
 
-		maxTextureSize := int32(renderer.MaxTextureSize())
-		xdgState.toplevel.SetMaxSize(maxTextureSize, maxTextureSize)
+		if options.IsResizable {
+			maxTextureSize := int32(renderer.MaxTextureSize())
+			xdgState.toplevel.SetMaxSize(maxTextureSize, maxTextureSize)
+		}
 	}
 
-	return &WaylandWindowState{
+	fixedSize := gpui.None[gpui.Size[gpui.Pixels]]()
+	if !options.IsResizable {
+		fixedSize = gpui.Some(options.Bounds.Size)
+	}
+
+	state := &WaylandWindowState{
 		surfaceState:         surfaceState,
 		parent:               parent,
 		children:             map[ObjectID]bool{},
@@ -474,7 +482,25 @@ func newWaylandWindowState(handle gpui.AnyWindowHandle, surface *wlproto.WlSurfa
 		handle:               handle,
 		presentation:         presentationStateUnpresented,
 		windowControls:       gpui.DefaultWindowControls(),
-	}, nil
+		fixedSize:            fixedSize,
+	}
+	state.applyFixedSize()
+	return state, nil
+}
+
+func fixedToplevelSize(size gpui.Size[gpui.Pixels], inset gpui.Pixels, tiling gpui.Tiling) gpui.Size[int32] {
+	return insetByTiling(gpui.NewBounds(gpui.Point[gpui.Pixels]{}, size), inset, tiling).Map(pixelsToI32).MapSize(atLeastOne).Size
+}
+
+func (s *WaylandWindowState) applyFixedSize() {
+	size, ok := s.fixedSize.Get()
+	toplevel := s.surfaceState.toplevel()
+	if !ok || toplevel == nil {
+		return
+	}
+	geometry := fixedToplevelSize(size, s.Inset(), s.tiling)
+	toplevel.SetMinSize(geometry.Width, geometry.Height)
+	toplevel.SetMaxSize(geometry.Width, geometry.Height)
 }
 
 // IsTransparent reports whether the window's surface has transparent pixels.
@@ -1482,6 +1508,10 @@ func (w *WaylandWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	geometry := windowGeometry.Map(pixelsToI32).MapSize(atLeastOne)
 
 	state.surfaceState.setGeometry(geometry.Origin.X, geometry.Origin.Y, geometry.Size.Width, geometry.Size.Height)
+	if state.fixedSize.IsSome() {
+		state.fixedSize = gpui.Some(size)
+		state.applyFixedSize()
+	}
 
 	state.globals.Executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
 		statePtr.Resize(size)
@@ -1807,6 +1837,9 @@ func (w *WaylandWindow) StartExternalDrag(payload gpui.ExternalDragPayload) bool
 // StartWindowResize starts an interactive resize from edge.
 func (w *WaylandWindow) StartWindowResize(edge gpui.ResizeEdge) {
 	state := w.ptr.state
+	if state.fixedSize.IsSome() {
+		return
+	}
 	if toplevel := state.surfaceState.toplevel(); toplevel != nil {
 		toplevel.Resize(state.globals.Seat, state.client.GetSerial(SerialKindMousePress).AsRaw(), resizeEdgeToXdg(edge))
 	}
@@ -1884,6 +1917,7 @@ func (w *WaylandWindow) SetClientInset(inset gpui.Pixels) {
 	state := w.ptr.state
 	if current, ok := state.clientInset.Get(); !ok || current != inset {
 		state.clientInset = gpui.Some(inset)
+		state.applyFixedSize()
 		updateWindow(state)
 		w.ptr.requestRedraw()
 	}

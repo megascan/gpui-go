@@ -59,6 +59,8 @@ Other environment variables:
 
 Wayland layer-shell surfaces (panels, overlays) are supported; see [examples/layer_shell](../../examples/layer_shell/main.go).
 
+A window opened with `IsResizable` set to false gets equal minimum and maximum size hints, on Wayland and X11, so the user cannot resize it and tiling compositors such as Hyprland float it at its size. Zed's GPUI ignores `IsResizable` on Linux.
+
 ### Renderer
 
 Linux uses wgpu-native v29 through [oliverbestmann/webgpu](https://github.com/oliverbestmann/webgpu). Zed's GPUI targets wgpu 30. Where v29 lacks a feature (adapter enumeration, dual-source blending, transient attachments), gpui-go uses the fallback paths (limit L-WGPUVER). The renderer logs the adapter it picked at startup.

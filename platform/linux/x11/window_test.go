@@ -107,3 +107,29 @@ func TestWindow_FindVisuals(t *testing.T) {
 		t.Fatalf("inherit = %+v", set)
 	}
 }
+
+func TestWindow_WmNormalSizeHintsFixedWhenNotResizable(t *testing.T) {
+	size := gpui.Size[gpui.DevicePixels]{Width: 976, Height: 528}
+	params := gpui.WindowParams{IsResizable: false, WindowMinSize: gpui.Some(gpui.Size[gpui.Pixels]{Width: 100, Height: 50})}
+	minSize, maxSize := wmNormalSizeHints(params, size, 8192)
+	if v, ok := minSize.Get(); !ok || v != [2]int32{976, 528} {
+		t.Fatalf("min = %v", minSize)
+	}
+	if v, ok := maxSize.Get(); !ok || v != [2]int32{976, 528} {
+		t.Fatalf("max = %v", maxSize)
+	}
+
+	params.IsResizable = true
+	minSize, maxSize = wmNormalSizeHints(params, size, 8192)
+	if v, ok := minSize.Get(); !ok || v != [2]int32{100, 50} {
+		t.Fatalf("resizable min = %v", minSize)
+	}
+	if v, ok := maxSize.Get(); !ok || v != [2]int32{8192, 8192} {
+		t.Fatalf("resizable max = %v", maxSize)
+	}
+
+	params.WindowMinSize = gpui.None[gpui.Size[gpui.Pixels]]()
+	if minSize, _ = wmNormalSizeHints(params, size, 8192); minSize.IsSome() {
+		t.Fatalf("resizable min without WindowMinSize = %v", minSize)
+	}
+}
