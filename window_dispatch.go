@@ -21,17 +21,45 @@ func (w *Window) RequestLayout(style Style, children []LayoutID, cx *App) Layout
 	remSize := w.RemSize()
 	scaleFactor := w.ScaleFactor()
 
-	return w.layoutEngine.RequestLayout(style, remSize, scaleFactor, cx.layoutIDBuffer)
+	scope := w.elementIDStack.hash()
+	return w.layoutEngine.RequestLayout(scope, &style, remSize, scaleFactor, cx.layoutIDBuffer)
 }
 
 // RequestMeasuredLayout adds a leaf to the layout tree whose size measure computes at layout
-// time. Call it only from request_layout or prepaint.
+// time. measure is invoked every frame; see RequestKeyedMeasuredLayout to keep the measured
+// sizes while what they depend on is unchanged. Call it only from request_layout or prepaint.
 func (w *Window) RequestMeasuredLayout(style Style, measure func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]) LayoutID {
+	return w.requestKeyedMeasure(&style, struct{}{}, func(_, _ *struct{}) bool { return false }, func(_ *struct{}, knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ bool, window *Window, cx *App) Size[Pixels] {
+		return measure(knownDimensions, availableSpace, window, cx)
+	})
+}
+
+// RequestKeyedMeasuredLayout is RequestMeasuredLayout where key describes everything the size
+// depends on besides the known dimensions and available space: while it equals the key the
+// element's node was last measured with, the sizes measured then are used without calling measure
+// again, and the node isn't laid out again. Don't pass a constant key unless the size truly never
+// changes for a given available space. Call it only from request_layout or prepaint.
+func (w *Window) RequestKeyedMeasuredLayout[K comparable](style Style, key K, measure func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]) LayoutID {
+	return w.requestKeyedMeasure(&style, key, func(key, previous *K) bool { return *key == *previous }, func(_ *K, knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ bool, window *Window, cx *App) Size[Pixels] {
+		return measure(knownDimensions, availableSpace, window, cx)
+	})
+}
+
+func (w *Window) requestKeyedMeasure[K any](style *Style, key K, reuse func(key, previous *K) bool, measure keyedMeasureFn[K]) LayoutID {
 	w.invalidator.debugAssertPrepaint()
 
 	remSize := w.RemSize()
 	scaleFactor := w.ScaleFactor()
-	return w.layoutEngine.RequestMeasuredLayout(style, remSize, scaleFactor, measure)
+	scope := w.elementIDStack.hash()
+	return w.layoutEngine.requestKeyedMeasure(scope, style, remSize, scaleFactor, key, reuse, measure)
+}
+
+func (w *Window) clearLayoutCache() {
+	w.layoutEngine.clearLayoutCache()
+}
+
+func (w *Window) layoutNodeCount() int {
+	return w.layoutEngine.nodeCount()
 }
 
 // ComputeLayout computes the layout of layoutID within availableSpace. Call it only from prepaint.

@@ -80,7 +80,7 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 			}
 			last := path[len(path)-1]
 			if last.kind == elementIDNamedInteger && last.name == "randomized-element" {
-				ids[last.num] = struct{}{}
+				ids[last.num&(1<<randomizedIDGenerationShift-1)] = struct{}{}
 			}
 		}
 	}
@@ -430,4 +430,89 @@ func TestRandomizedElementTree_HandoffElementStateFocusHandleIsReleased(t *testi
 		randomizedTreeDrawWindow(window.AnyWindowHandle, cx)
 		randomizedTreeRemoveWindow(window.AnyWindowHandle, cx, "window should remain open")
 	})
+}
+
+func TestRandomizedElementTree_LayoutCacheMatchesRebuildingEveryFrame(t *testing.T) {
+	PropertyTest(t, func(tc *TestRun, rng *rand.Rand) {
+		cx := tc.Cx()
+		seed := rng.Uint64()
+		elementCount := rng.IntN(randomizedTreeTestElementCount)
+		config := NewRandomizedElementTreeConfig(seed, elementCount).
+			WithEntityDensity(rng.Float64() * 0.5).
+			WithHandlerDensity(0.2).
+			WithCachedViews(rng.Float64() < 0.3).
+			WithPaths(false)
+		type treeWindow struct {
+			window AnyWindowHandle
+			root   Entity[RandomizedElementTree]
+		}
+		var windows [2]treeWindow
+		for i := range windows {
+			window := cx.OpenWindow(randomizedTreeTestWindowSize, func(_ *Window, cx *Context[RandomizedElementTree]) *RandomizedElementTree {
+				return NewRandomizedElementTreeWithConfig(config, cx)
+			})
+			root, err := window.Root(cx)
+			if err != nil {
+				t.Fatalf("randomized tree window should have a root: %v", err)
+			}
+			defer root.Release()
+			windows[i] = treeWindow{window: window.AnyWindowHandle, root: root}
+		}
+		cached, uncached := windows[0], windows[1]
+
+		var mutations []RandomizedElementTreeMutationKind
+		for _, kind := range RandomizedElementTreeMutationKindAll {
+			if config.cachedViews && (kind == RandomizedElementTreeMutationKindRootVisibility || kind == RandomizedElementTreeMutationKindChildVisibility) {
+				continue
+			}
+			mutations = append(mutations, kind)
+		}
+		scaleFactors := []float32{1.0, 1.25, 1.5, 2.0, 2.5}
+		for step := range 16 {
+			change := rng.IntN(100)
+			mutation := mutations[rng.IntN(len(mutations))]
+			windowSize := Size[Pixels]{Width: Px(200. + rng.Float32()*1200.), Height: Px(150. + rng.Float32()*850.)}
+			remSize := Px(8. + rng.Float32()*16.)
+			scaleFactor := scaleFactors[rng.IntN(len(scaleFactors))]
+			for _, w := range windows {
+				switch {
+				case change < 60:
+					w.root.Update(cx, func(tree *RandomizedElementTree, cx *Context[RandomizedElementTree]) {
+						tree.ApplyMutation(mutation, cx)
+					})
+				case change < 68:
+					w.root.Update(cx, func(tree *RandomizedElementTree, cx *Context[RandomizedElementTree]) { tree.ChurnElementIDs(cx) })
+				case change < 76:
+					cx.SimulateWindowResize(w.window, windowSize)
+				case change < 82:
+					divTestUpdateWindow(cx, w.window, func(window *Window, _ *App) { window.SetRemSize(remSize) })
+				case change < 88:
+					divTestUpdateWindow(cx, w.window, func(window *Window, _ *App) { window.SetScaleFactor(scaleFactor) })
+				default:
+					w.root.Update(cx, func(_ *RandomizedElementTree, cx *Context[RandomizedElementTree]) { cx.Notify() })
+				}
+			}
+			divTestUpdateWindow(cx, uncached.window, func(window *Window, _ *App) { window.clearLayoutCache() })
+			cachedScene, cachedHitboxes := randomizedTreeDrawWindowWithHitboxes(cached.window, cx)
+			uncachedScene, uncachedHitboxes := randomizedTreeDrawWindowWithHitboxes(uncached.window, cx)
+			if !reflect.DeepEqual(cachedScene, uncachedScene) || !slices.Equal(cachedHitboxes, uncachedHitboxes) {
+				t.Fatalf("cached layout diverged at step %d (change %d) for %v%s", step, change, config, randomizedSceneDiff(cachedScene, uncachedScene))
+			}
+		}
+
+		for _, w := range windows {
+			randomizedTreeRemoveWindow(w.window, cx, "window should remain open until the case completes")
+		}
+	}, Iterations(2))
+}
+
+func randomizedTreeDrawWindowWithHitboxes(window AnyWindowHandle, cx *TestAppContext) (randomizedSceneSnapshot, []Bounds[Pixels]) {
+	scene := randomizedTreeDrawWindow(window, cx)
+	var hitboxes []Bounds[Pixels]
+	divTestUpdateWindow(cx, window, func(window *Window, _ *App) {
+		for _, hitbox := range window.renderedFrame.hitboxes {
+			hitboxes = append(hitboxes, hitbox.Bounds)
+		}
+	})
+	return scene, hitboxes
 }

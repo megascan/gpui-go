@@ -72,7 +72,7 @@ func TestElementGlobalElementIDTests_HashCost(t *testing.T) {
 	cached := time.Since(started)
 	started = time.Now()
 	for range n {
-		acc ^= newGlobalElementID(ids).hash
+		acc ^= uint64(newGlobalElementID(ids).hash)
 	}
 	build := time.Since(started)
 	t.Logf("12-deep path: hash by walking ids %.1f ns, cached %.1f ns, build (clone + hash once) %.1f ns [%d]",

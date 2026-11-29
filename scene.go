@@ -217,6 +217,22 @@ func (s *Scene) InsertPrimitive(primitive IntoPrimitive) {
 	s.tryInsertPrimitive(primitive.IntoPrimitive())
 }
 
+func (s *Scene) insertQuadPrimitive(quad Quad) {
+	s.tryInsertPrimitive(PrimitiveQuad{quad})
+}
+
+func (s *Scene) insertMonochromeSpritePrimitive(sprite MonochromeSprite) {
+	s.tryInsertPrimitive(PrimitiveMonochromeSprite{sprite})
+}
+
+func (s *Scene) insertSubpixelSpritePrimitive(sprite SubpixelSprite) {
+	s.tryInsertPrimitive(PrimitiveSubpixelSprite{sprite})
+}
+
+func (s *Scene) insertPolychromeSpritePrimitive(sprite PolychromeSprite) {
+	s.tryInsertPrimitive(PrimitivePolychromeSprite{sprite})
+}
+
 func (s *Scene) tryInsertPrimitive(primitive Primitive) bool {
 	clipped := clippedBounds(primitive)
 	if clipped.IsEmpty() {

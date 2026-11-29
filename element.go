@@ -112,21 +112,23 @@ func (p *Parent[S]) ChildText(text string) S {
 // compares the hash and then the full path; it is not comparable with ==.
 type GlobalElementID struct {
 	ids  []ElementID
-	hash uint64
+	hash pathHash
 }
 
-const emptyPathHash uint64 = 0
+type pathHash uint64
 
-func extendPathHash(prefix uint64, id ElementID) uint64 {
-	hasher := FxHasher{hash: prefix}
+const emptyPathHash pathHash = 0
+
+func (h pathHash) extend(id ElementID) pathHash {
+	hasher := FxHasher{hash: uint64(h)}
 	id.Hash(&hasher)
-	return hasher.Finish()
+	return pathHash(hasher.Finish())
 }
 
-func foldPathHash(ids []ElementID) uint64 {
+func foldPathHash(ids []ElementID) pathHash {
 	hash := emptyPathHash
 	for _, id := range ids {
-		hash = extendPathHash(hash, id)
+		hash = hash.extend(id)
 	}
 	return hash
 }
@@ -135,7 +137,7 @@ func newGlobalElementID(ids []ElementID) GlobalElementID {
 	return globalElementIDWithHash(ids, foldPathHash(ids))
 }
 
-func globalElementIDWithHash(ids []ElementID, hash uint64) GlobalElementID {
+func globalElementIDWithHash(ids []ElementID, hash pathHash) GlobalElementID {
 	if gpuiutil.DebugAssertions {
 		if expected := foldPathHash(ids); hash != expected {
 			panic(fmt.Sprintf("assertion `left == right` failed\n  left: %d\n right: %d", hash, expected))
@@ -145,7 +147,7 @@ func globalElementIDWithHash(ids []ElementID, hash uint64) GlobalElementID {
 }
 
 func (g *GlobalElementID) accesskitNodeID() a11y.NodeID {
-	return a11y.NodeID(g.hash)
+	return a11y.NodeID(uint64(g.hash))
 }
 
 // DefaultGlobalElementID returns the id of the empty path; it equals the zero value.
@@ -171,7 +173,7 @@ func (g GlobalElementID) Equal(other GlobalElementID) bool {
 
 // Hash feeds the precomputed path hash to h.
 func (g GlobalElementID) Hash(h *FxHasher) {
-	h.WriteU64(g.hash)
+	h.WriteU64(uint64(g.hash))
 }
 
 // String joins the ids of the path with ".".

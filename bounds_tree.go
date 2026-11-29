@@ -11,9 +11,69 @@ type boundsTree[U Number] struct {
 }
 
 type boundsTreeNode[U Number] struct {
-	bounds Bounds[U]
+	bounds nodeBounds[U]
 	maxKey boundsTreeKey
 	kind   boundsTreeNodeKind
+}
+
+type nodeBounds[U Number] struct {
+	minX U
+	minY U
+	maxX U
+	maxY U
+}
+
+func nodeBoundsFromBounds[U Number](bounds Bounds[U]) nodeBounds[U] {
+	return nodeBounds[U]{
+		minX: bounds.Origin.X,
+		minY: bounds.Origin.Y,
+		maxX: bounds.Origin.X + bounds.Size.Width,
+		maxY: bounds.Origin.Y + bounds.Size.Height,
+	}
+}
+
+func (b *nodeBounds[U]) intersects(other *nodeBounds[U]) bool {
+	return b.minX < other.maxX &&
+		b.maxX > other.minX &&
+		b.minY < other.maxY &&
+		b.maxY > other.minY
+}
+
+func (b *nodeBounds[U]) union(other *nodeBounds[U]) nodeBounds[U] {
+	return nodeBounds[U]{
+		minX: boundsMinValue(b.minX, other.minX),
+		minY: boundsMinValue(b.minY, other.minY),
+		maxX: boundsMaxValue(b.maxX, other.maxX),
+		maxY: boundsMaxValue(b.maxY, other.maxY),
+	}
+}
+
+func (b nodeBounds[U]) halfPerimeter() U {
+	return (b.maxX - b.minX) + (b.maxY - b.minY)
+}
+
+func boundsMinValue[U Number](a, b U) U {
+	switch {
+	case a > b:
+		return b
+	case a <= b:
+		return a
+	case a == a:
+		return a
+	}
+	return b
+}
+
+func boundsMaxValue[U Number](a, b U) U {
+	switch {
+	case a < b:
+		return b
+	case a >= b:
+		return a
+	case a == a:
+		return a
+	}
+	return b
 }
 
 type boundsTreeKey struct {
@@ -72,9 +132,10 @@ func (t *boundsTree[U]) clear() {
 	t.searchStack = t.searchStack[:0]
 }
 
-func (t *boundsTree[U]) insert(newBounds Bounds[U], kind primitiveKind, maxSharedKind primitiveKind) uint32 {
+func (t *boundsTree[U]) insert(bounds Bounds[U], kind primitiveKind, maxSharedKind primitiveKind) uint32 {
+	newBounds := nodeBoundsFromBounds(bounds)
 	var ordering uint32
-	maxKey, found := t.findMaxKey(newBounds)
+	maxKey, found := t.findMaxKey(&newBounds)
 	switch {
 	case !found:
 		ordering = 1
@@ -96,7 +157,7 @@ func (t *boundsTree[U]) insert(newBounds Bounds[U], kind primitiveKind, maxShare
 	return ordering
 }
 
-func (t *boundsTree[U]) findMaxKey(query Bounds[U]) (boundsTreeKey, bool) {
+func (t *boundsTree[U]) findMaxKey(query *nodeBounds[U]) (boundsTreeKey, bool) {
 	rootIdx, ok := t.root.Get()
 	if !ok {
 		return boundsTreeKey{}, false
@@ -104,7 +165,7 @@ func (t *boundsTree[U]) findMaxKey(query Bounds[U]) (boundsTreeKey, bool) {
 
 	if maxIdx, ok := t.maxLeaf.Get(); ok {
 		maxNode := &t.nodes[maxIdx]
-		if query.Intersects(maxNode.bounds) {
+		if query.intersects(&maxNode.bounds) {
 			return maxNode.maxKey, true
 		}
 	}
@@ -123,7 +184,7 @@ func (t *boundsTree[U]) findMaxKey(query Bounds[U]) (boundsTreeKey, bool) {
 			continue
 		}
 
-		if !query.Intersects(node.bounds) {
+		if !query.intersects(&node.bounds) {
 			continue
 		}
 
@@ -144,7 +205,7 @@ func (t *boundsTree[U]) findMaxKey(query Bounds[U]) (boundsTreeKey, bool) {
 	return maxFound, hasMax
 }
 
-func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
+func (t *boundsTree[U]) insertLeaf(bounds nodeBounds[U], key boundsTreeKey) int {
 	newLeafIdx := len(t.nodes)
 	t.nodes = append(t.nodes, boundsTreeNode[U]{
 		bounds: bounds,
@@ -173,7 +234,7 @@ func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
 
 		newRootIdx := len(t.nodes)
 		t.nodes = append(t.nodes, boundsTreeNode[U]{
-			bounds: rootBounds.Union(bounds),
+			bounds: rootBounds.union(&bounds),
 			maxKey: maxBoundsTreeKey(rootKey, key),
 			kind:   boundsTreeNodeKind{children: children},
 		})
@@ -195,11 +256,11 @@ func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
 
 		bestChildIdx := children[0]
 		bestChildPos := 0
-		bestCost := bounds.Union(t.nodes[bestChildIdx].bounds).HalfPerimeter()
+		bestCost := bounds.union(&t.nodes[bestChildIdx].bounds).halfPerimeter()
 
 		for pos := 1; pos < len(children); pos++ {
 			childIdx := children[pos]
-			cost := bounds.Union(t.nodes[childIdx].bounds).HalfPerimeter()
+			cost := bounds.union(&t.nodes[childIdx].bounds).halfPerimeter()
 			if cost < bestCost {
 				bestCost = cost
 				bestChildIdx = childIdx
@@ -217,7 +278,7 @@ func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
 					c.indices[last-1], c.indices[last] = c.indices[last], c.indices[last-1]
 				}
 
-				node.bounds = node.bounds.Union(bounds)
+				node.bounds = node.bounds.union(&bounds)
 				node.maxKey = maxBoundsTreeKey(node.maxKey, key)
 				break
 			}
@@ -236,7 +297,7 @@ func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
 			newInternalIdx := len(t.nodes)
 			newInternalMaxKey := maxBoundsTreeKey(siblingKey, key)
 			t.nodes = append(t.nodes, boundsTreeNode[U]{
-				bounds: siblingBounds.Union(bounds),
+				bounds: siblingBounds.union(&bounds),
 				maxKey: newInternalMaxKey,
 				kind:   boundsTreeNodeKind{children: newChildren},
 			})
@@ -259,7 +320,7 @@ func (t *boundsTree[U]) insertLeaf(bounds Bounds[U], key boundsTreeKey) int {
 	for i := len(t.insertPath) - 1; i >= 0; i-- {
 		nodeIdx := t.insertPath[i]
 		node := &t.nodes[nodeIdx]
-		node.bounds = node.bounds.Union(bounds)
+		node.bounds = node.bounds.union(&bounds)
 
 		if node.maxKey.less(key) {
 			node.maxKey = key

@@ -936,11 +936,11 @@ func releaseTooltipRequests(requests []*tooltipRequest) {
 
 type elementIDStack struct {
 	ids    []ElementID
-	hashes []uint64
+	hashes []pathHash
 }
 
 func (s *elementIDStack) push(id ElementID) {
-	s.hashes = append(s.hashes, extendPathHash(s.hash(), id))
+	s.hashes = append(s.hashes, s.hash().extend(id))
 	s.ids = append(s.ids, id)
 }
 
@@ -961,7 +961,7 @@ func (s *elementIDStack) clear() {
 	s.hashes = s.hashes[:0]
 }
 
-func (s *elementIDStack) hash() uint64 {
+func (s *elementIDStack) hash() pathHash {
 	if len(s.hashes) == 0 {
 		return emptyPathHash
 	}
@@ -1012,7 +1012,7 @@ type elementStateMap struct {
 }
 
 func (m *elementStateMap) bucket(key elementStateKey) elementStateBucket {
-	return elementStateBucket{hash: key.id.hash, typ: key.typ}
+	return elementStateBucket{hash: uint64(key.id.hash), typ: key.typ}
 }
 
 func (m *elementStateMap) get(key elementStateKey) (*elementStateBox, bool) {
@@ -1262,6 +1262,7 @@ type Window struct {
 	layoutEngine               *TaffyLayoutEngine
 	root                       Option[AnyView]
 	elementIDStack             elementIDStack
+	styleScratch               []*Style
 	textStyleStack             []TextStyleRefinement
 	renderedEntityStack        []EntityID
 	elementOffsetStack         []Point[Pixels]
