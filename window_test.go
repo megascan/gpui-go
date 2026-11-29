@@ -2422,3 +2422,41 @@ func TestWindowInspectorTests_InspectorOnlyTracksItsOpenWindow(t *testing.T) {
 		}
 	})
 }
+
+func TestWindow_DropShadowSpreadGrowsCornerRadii(t *testing.T) {
+	windowTestRunPaint(t, func(t *testing.T, window *Window) {
+		bounds := NewBounds(NewPoint(Px(30.), Px(40.)), NewSize(Px(18.), Px(18.)))
+		radii := Corners[Pixels]{TopLeft: Px(9.), TopRight: Px(9.), BottomRight: Px(9.), BottomLeft: Px(0.)}
+		window.nextFrame.scene.Clear()
+		window.PaintDropShadows(bounds, radii, []BoxShadow{NewBoxShadow(Px(0.), Px(0.), Red()).SpreadRadius(Px(5.))})
+		shadows := window.nextFrame.scene.Shadows
+		if len(shadows) != 1 {
+			t.Fatalf("shadows = %d", len(shadows))
+		}
+		scale := window.ScaleFactor()
+		got := shadows[0].ShapeCornerRadii
+		if got.TopLeft != Px(14.).Scale(scale) || got.BottomRight != Px(14.).Scale(scale) || got.BottomLeft != 0 {
+			t.Fatalf("scale=%v radii=%v", scale, got)
+		}
+	})
+}
+
+func TestWindow_SpreadCornerRadii(t *testing.T) {
+	cases := []struct {
+		radius, spread, want Pixels
+	}{
+		{0., 5., 0.},
+		{9., 5., 14.},
+		{9., -5., 4.},
+		{9., -12., 0.},
+		{2., 4., 2. + 4.*(1.-0.125)},
+		{4., 4., 8.},
+		{9., 0., 9.},
+	}
+	for _, c := range cases {
+		got := spreadCornerRadii(Corners[Pixels]{TopLeft: c.radius}, c.spread).TopLeft
+		if math.Abs(float64(got-c.want)) > 1e-5 {
+			t.Fatalf("radius=%v spread=%v: got %v want %v", c.radius, c.spread, got, c.want)
+		}
+	}
+}

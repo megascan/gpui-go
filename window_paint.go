@@ -2043,11 +2043,24 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			CornerRadii:      Corners[ScaledPixels]{},
 			Color:            shadow.Color.Opacity(opacity),
 			ShapeBounds:      shapeBounds,
-			ShapeCornerRadii: cornerRadii.Scale(scaleFactor),
+			ShapeCornerRadii: spreadCornerRadii(cornerRadii, shadow.Spread).Scale(scaleFactor).ClampRadiiForQuadSize(shapeBounds.Size),
 			Inset:            PaddedBool32FromBool(false),
 			Pad:              0,
 		})
 	}
+}
+
+func spreadCornerRadii(radii Corners[Pixels], spread Pixels) Corners[Pixels] {
+	return radii.Map(func(radius Pixels) Pixels {
+		if radius <= 0 {
+			return radius
+		}
+		if spread > radius {
+			ratio := float32(radius/spread) - 1
+			spread *= Pixels(1 + ratio*ratio*ratio)
+		}
+		return max(radius+spread, 0)
+	})
 }
 
 // PaintInsetShadows paints the inset shadows of shadows, after the element's background; call it
@@ -2065,13 +2078,7 @@ func (w *Window) PaintInsetShadows(bounds Bounds[Pixels], cornerRadii Corners[Pi
 			continue
 		}
 		hole := bounds.Add(shadow.Offset).Dilate(-shadow.Spread)
-		var zero Pixels
-		holeCornerRadii := Corners[Pixels]{
-			TopLeft:     max(cornerRadii.TopLeft-shadow.Spread, zero),
-			TopRight:    max(cornerRadii.TopRight-shadow.Spread, zero),
-			BottomRight: max(cornerRadii.BottomRight-shadow.Spread, zero),
-			BottomLeft:  max(cornerRadii.BottomLeft-shadow.Spread, zero),
-		}
+		holeCornerRadii := spreadCornerRadii(cornerRadii, -shadow.Spread)
 		w.nextFrame.scene.InsertPrimitive(Shadow{
 			Order:            0,
 			BlurRadius:       shadow.Blur.Scale(scaleFactor),

@@ -685,11 +685,16 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 			borderColor = color.colors[0].Color
 		}
 		borderColor.A = 0.
+		var borderWidths Edges[Pixels]
+		if s.underlaysBorder(cornerRadii, window) {
+			borderWidths = EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+			borderColor = s.BorderColor.UnwrapOrDefault()
+		}
 		window.PaintQuad(NewQuad(
 			bounds,
 			cornerRadii,
 			backgroundColor.UnwrapOrDefault(),
-			Edges[Pixels]{},
+			borderWidths,
 			borderColor,
 			s.BorderStyle,
 		))
@@ -716,6 +721,10 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 	if s.DebugBelow {
 		cx.RemoveGlobal[DebugBelow]()
 	}
+}
+
+func (s *Style) underlaysBorder(cornerRadii Corners[Pixels], window *Window) bool {
+	return !cornerRadii.IsZero() && s.isBorderVisible() && s.BorderColor.UnwrapOrDefault().IsOpaque() && window.elementOpacity() >= 1
 }
 
 func (s *Style) isBorderVisible() bool {
