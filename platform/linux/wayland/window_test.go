@@ -97,3 +97,19 @@ func TestWindowRoundedRectTests_EmptyArea(t *testing.T) {
 		}
 	}
 }
+
+func TestWindow_FixedToplevelSize(t *testing.T) {
+	size := gpui.Size[gpui.Pixels]{Width: 488, Height: 264}
+	if got := fixedToplevelSize(size, 0, gpui.Tiling{}); got != (gpui.Size[int32]{Width: 488, Height: 264}) {
+		t.Fatalf("no inset = %v", got)
+	}
+	if got := fixedToplevelSize(size, 10, gpui.Tiling{}); got != (gpui.Size[int32]{Width: 468, Height: 244}) {
+		t.Fatalf("inset = %v", got)
+	}
+	if got := fixedToplevelSize(size, 10, gpui.TilingTiled()); got != (gpui.Size[int32]{Width: 488, Height: 264}) {
+		t.Fatalf("tiled = %v", got)
+	}
+	if got := fixedToplevelSize(gpui.Size[gpui.Pixels]{}, 10, gpui.Tiling{}); got != (gpui.Size[int32]{Width: 1, Height: 1}) {
+		t.Fatalf("empty = %v", got)
+	}
+}
