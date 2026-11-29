@@ -574,6 +574,20 @@ func (w *Window) RequestAnimationFrame() {
 	w.OnNextFrame(func(_ *Window, cx *App) { cx.Notify(entity) })
 }
 
+func (w *Window) acquireStyleScratch() *Style {
+	if n := len(w.styleScratch); n > 0 {
+		style := w.styleScratch[n-1]
+		w.styleScratch = w.styleScratch[:n-1]
+		return style
+	}
+	return new(Style)
+}
+
+func (w *Window) releaseStyleScratch(style *Style) {
+	*style = Style{}
+	w.styleScratch = append(w.styleScratch, style)
+}
+
 func (w *Window) advanceSceneAnimations(cx *App) {
 	elapsed := cx.BackgroundExecutor().Now().Sub(cx.syncedAnimationEpoch)
 	w.renderedFrame.scene.advanceAnimations(elapsed)
@@ -612,7 +626,12 @@ func (w *Window) SpawnWithPriority[R any](priority Priority, cx *App, f func(cx 
 // BoundsChanged updates the viewport size and scale factor from the platform window and
 // notifies bounds observers.
 func (w *Window) BoundsChanged(cx *App) {
-	w.scaleFactor = w.platformWindow.ScaleFactor()
+	if scaleFactor := w.platformWindow.ScaleFactor(); w.scaleFactor != scaleFactor {
+		w.scaleFactor = scaleFactor
+		if w.layoutEngine != nil {
+			w.layoutEngine.clearLayoutCache()
+		}
+	}
 	w.viewportSize = w.platformWindow.ContentSize()
 	w.lastWindowBounds = w.platformWindow.WindowBounds()
 	cx.syncWindowUpdateEntry(w)
@@ -896,7 +915,12 @@ func (w *Window) ScaleFactor() float32 {
 
 // SetScaleFactor overrides the display scale factor for tests.
 func (w *Window) SetScaleFactor(scaleFactor float32) {
-	w.scaleFactor = scaleFactor
+	if w.scaleFactor != scaleFactor {
+		w.scaleFactor = scaleFactor
+		if w.layoutEngine != nil {
+			w.layoutEngine.clearLayoutCache()
+		}
+	}
 	w.Refresh()
 }
 
@@ -1203,6 +1227,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 		}
 	}
 	if !cx.mode.shouldSkipDrawing() {
+		w.layoutEngine.clearIfScaleFactorChanged(w.scaleFactor)
 		w.drawRoots(cx)
 		if profilerFeatureEnabled {
 			viewportSize := w.viewportSize
@@ -2158,7 +2183,7 @@ func (w *Window) insertQuad(quad Quad) {
 
 	isRectangle := quad.BorderWidths == (Edges[ScaledPixels]{}) && quad.CornerRadii == (Corners[ScaledPixels]{})
 	if hasBackground && isRectangle {
-		w.nextFrame.scene.InsertPrimitive(quad)
+		w.nextFrame.scene.insertQuadPrimitive(quad)
 		return
 	}
 
@@ -2181,7 +2206,7 @@ func (w *Window) insertQuad(quad Quad) {
 	}
 
 	if innerBounds.IsEmpty() {
-		w.nextFrame.scene.InsertPrimitive(stripQuad)
+		w.nextFrame.scene.insertQuadPrimitive(stripQuad)
 		return
 	}
 
@@ -2190,7 +2215,7 @@ func (w *Window) insertQuad(quad Quad) {
 		interior.ContentMask = ContentMask[ScaledPixels]{Bounds: quad.ContentMask.Bounds.Intersect(innerBounds)}
 		interior.BorderWidths = Edges[ScaledPixels]{}
 		interior.CornerRadii = Corners[ScaledPixels]{}
-		w.nextFrame.scene.InsertPrimitive(interior)
+		w.nextFrame.scene.insertQuadPrimitive(interior)
 	}
 
 	strips := [4]Bounds[ScaledPixels]{
@@ -2203,7 +2228,7 @@ func (w *Window) insertQuad(quad Quad) {
 	for _, strip := range strips {
 		stripped := stripQuad
 		stripped.ContentMask = ContentMask[ScaledPixels]{Bounds: quad.ContentMask.Bounds.Intersect(strip)}
-		w.nextFrame.scene.InsertPrimitive(stripped)
+		w.nextFrame.scene.insertQuadPrimitive(stripped)
 	}
 }
 
@@ -2313,7 +2338,7 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		contentMask := w.snappedContentMask()
 
 		if subpixelRendering {
-			w.nextFrame.scene.InsertPrimitive(SubpixelSprite{
+			w.nextFrame.scene.insertSubpixelSpritePrimitive(SubpixelSprite{
 				Order:          0,
 				Pad:            0,
 				Bounds:         bounds,
@@ -2323,7 +2348,7 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 				Transformation: TransformationMatrixUnit(),
 			})
 		} else {
-			w.nextFrame.scene.InsertPrimitive(MonochromeSprite{
+			w.nextFrame.scene.insertMonochromeSpritePrimitive(MonochromeSprite{
 				Order:          0,
 				Animation:      SpriteAnimationIDNone,
 				Bounds:         bounds,
@@ -2399,7 +2424,7 @@ func (w *Window) PaintEmoji(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		contentMask := w.snappedContentMask()
 		opacity := w.elementOpacity()
 
-		w.nextFrame.scene.InsertPrimitive(PolychromeSprite{
+		w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 			Order:       0,
 			Pad:         0,
 			Grayscale:   PaddedBool32FromBool(false),
@@ -2467,7 +2492,7 @@ func (w *Window) paintAnimatedSvg(bounds Bounds[Pixels], path SharedString, data
 	if animation, ok := animation.Get(); ok {
 		w.nextFrame.scene.insertAnimatedSprite(sprite, animation)
 	} else {
-		w.nextFrame.scene.InsertPrimitive(sprite)
+		w.nextFrame.scene.insertMonochromeSpritePrimitive(sprite)
 	}
 
 	return nil
@@ -2547,7 +2572,7 @@ func (w *Window) PaintImage(bounds Bounds[Pixels], imageBounds Bounds[Pixels], c
 	scaledCornerRadii := cornerRadii.ClampRadiiForQuadSize(visibleBounds.Size).Scale(w.ScaleFactor())
 	opacity := w.elementOpacity()
 
-	w.nextFrame.scene.InsertPrimitive(PolychromeSprite{
+	w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 		Order:       0,
 		Pad:         0,
 		Grayscale:   PaddedBool32FromBool(grayscale),

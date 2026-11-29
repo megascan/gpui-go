@@ -610,6 +610,10 @@ func NewWindowTextSystem(textSystem *TextSystem) *WindowTextSystem {
 	}
 }
 
+func (w *WindowTextSystem) fontGeneration() uint64 {
+	return w.TextSystem.fontGeneration.Load()
+}
+
 func (w *WindowTextSystem) layoutIndex() LineLayoutIndex {
 	return w.lineLayoutCache.layoutIndex()
 }
@@ -620,6 +624,10 @@ func (w *WindowTextSystem) reuseLayouts(start, end LineLayoutIndex) {
 
 func (w *WindowTextSystem) truncateLayouts(index LineLayoutIndex) {
 	w.lineLayoutCache.truncateLayouts(index)
+}
+
+func (w *WindowTextSystem) lastFrameWrappedLineCount() int {
+	return w.lineLayoutCache.lastFrameWrappedLineCount()
 }
 
 func sameDecoration(last *DecorationRun, run *TextRun) bool {

@@ -305,7 +305,9 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
-		style := i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+		style := window.acquireStyleScratch()
+		defer window.releaseStyleScratch(style)
+		*style = i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
 
 		if elementState.IsSome() {
 			es := elementState.AsMut()
@@ -329,16 +331,16 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			}
 		}
 
-		return window.WithTextStyle(optionalTextStyle(&style), func(window *Window) R {
-			return window.WithContentMask(optionalOverflowMask(&style, bounds, window.RemSize()), func(window *Window) R {
+		return window.WithTextStyle(optionalTextStyle(style), func(window *Window) R {
+			return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 				hitbox := None[Hitbox]()
-				if i.shouldInsertHitbox(&style, window, cx) {
+				if i.shouldInsertHitbox(style, window, cx) {
 					hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
 				}
 
-				scrollOffset := i.clampScrollPosition(bounds, &style, window, cx)
+				scrollOffset := i.clampScrollPosition(bounds, style, window, cx)
 				return window.withElementOpacity(style.Opacity, func(window *Window) R {
-					return f(&style, scrollOffset, hitbox, window, cx)
+					return f(style, scrollOffset, hitbox, window, cx)
 				})
 			})
 		}), elementState
@@ -440,7 +442,9 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 	window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (struct{}, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 
-		style := i.computeStyleInternal(hitbox, interactiveElementStateRef(&elementState), window, cx)
+		style := window.acquireStyleScratch()
+		defer window.releaseStyleScratch(style)
+		*style = i.computeStyleInternal(hitbox, interactiveElementStateRef(&elementState), window, cx)
 
 		if debugSelector, ok := i.debugSelector.Get(); ok {
 			window.nextFrame.recordDebugBounds(debugSelector, bounds)
@@ -459,15 +463,15 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 
 		window.withElementOpacity(style.Opacity, func(window *Window) struct{} {
 			style.Paint(bounds, window, cx, func(window *Window, cx *App) {
-				window.WithTextStyle(optionalTextStyle(&style), func(window *Window) struct{} {
-					return window.WithContentMask(optionalOverflowMask(&style, bounds, window.RemSize()), func(window *Window) struct{} {
+				window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
+					return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 						return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
 							if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
 								window.nextFrame.tabStops.insert(&focusHandle)
 							}
 							if hitbox != nil {
 								if gpuiutil.DebugAssertions {
-									i.paintDebugInfo(globalID, hitbox, &style, window, cx)
+									i.paintDebugInfo(globalID, hitbox, style, window, cx)
 								}
 
 								if drag, ok := cx.activeDrag.Get(); ok {
@@ -487,7 +491,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 								}
 
 								i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
-								i.paintScrollListener(hitbox, &style, window, cx)
+								i.paintScrollListener(hitbox, style, window, cx)
 							}
 
 							i.paintKeyboardListeners(window, cx)
@@ -505,7 +509,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 								}
 							}
 
-							f(&style, window, cx)
+							f(style, window, cx)
 
 							if hitbox != nil {
 								if gpuiutil.DebugAssertions {

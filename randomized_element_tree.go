@@ -749,6 +749,14 @@ func (t *RandomizedElementTree) AlternateElementColor(elementID uint64, cx *Cont
 	return true
 }
 
+// ChurnElementIDs gives every element a new ID, as when a list's items are keyed by data that
+// changes every frame, and re-renders the whole tree. Each element's state is lost but its
+// layout and paint are as before.
+func (t *RandomizedElementTree) ChurnElementIDs(cx *Context[RandomizedElementTree]) {
+	t.snapshot.renderOptions.idGeneration++
+	cx.Notify()
+}
+
 // InsertChild generates and inserts an element below a seeded random parent without
 // synchronizing or notifying persistent child entities.
 func (t *RandomizedElementTree) InsertChild() RandomizedElementTreeMutation {
@@ -1107,10 +1115,13 @@ func (t *RandomizedElementTree) Render(_ *Window, _ *Context[RandomizedElementTr
 		Children(children...)
 }
 
+const randomizedIDGenerationShift = 32
+
 type randomizedRenderOptions struct {
-	cachedViews bool
-	hoverStyles bool
-	paths       bool
+	cachedViews  bool
+	hoverStyles  bool
+	paths        bool
+	idGeneration uint64
 }
 
 type randomizedElementEntity struct {
@@ -1375,7 +1386,7 @@ func renderRandomizedNodeBody(node *randomizedElementNode, entities map[uint64]E
 	).Absolute().SizeFull()
 
 	return NewDiv().
-		ID(ElementIDNamedInteger("randomized-element", node.id)).
+		ID(ElementIDNamedInteger("randomized-element", node.id|options.idGeneration<<randomizedIDGenerationShift)).
 		Flex().
 		FlexShrink0().
 		When(style.vertical, func(e element) element { return e.FlexCol() }).

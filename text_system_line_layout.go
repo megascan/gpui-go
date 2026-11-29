@@ -526,9 +526,13 @@ func (c *LineLayoutCache) finishFrame() {
 	currentFrame.usedWrappedLines = currentFrame.usedWrappedLines[:0]
 }
 
+func (c *LineLayoutCache) lastFrameWrappedLineCount() int {
+	return len(c.state.previousFrame.usedWrappedLines)
+}
+
 func (c *LineLayoutCache) layoutWrappedLine(text string, fontSize Pixels, runs []FontRun, wrapWidth Option[Pixels], maxLines Option[int]) *WrappedLineLayout {
 	c.clearIfFontGenerationChanged()
-	key := newLineLayoutCacheKey(text, fontSize, runs, wrapWidth, None[Pixels]())
+	key := newLineLayoutCacheKey(text, fontSize, runs, wrapWidth, maxLines, None[Pixels]())
 
 	if layout, ok := c.state.currentFrame.wrappedLines[key]; ok {
 		return layout
@@ -556,7 +560,7 @@ func (c *LineLayoutCache) layoutWrappedLine(text string, fontSize Pixels, runs [
 
 func (c *LineLayoutCache) layoutLine(text string, fontSize Pixels, runs []FontRun, forceWidth Option[Pixels]) *LineLayout {
 	c.clearIfFontGenerationChanged()
-	key := newLineLayoutCacheKey(text, fontSize, runs, None[Pixels](), forceWidth)
+	key := newLineLayoutCacheKey(text, fontSize, runs, None[Pixels](), None[int](), forceWidth)
 
 	if layout, ok := c.state.currentFrame.lines[key]; ok {
 		return layout
@@ -625,10 +629,11 @@ type lineLayoutCacheKey struct {
 	fontSize   Pixels
 	runs       string
 	wrapWidth  Option[Pixels]
+	maxLines   Option[int]
 	forceWidth Option[Pixels]
 }
 
-func newLineLayoutCacheKey(text string, fontSize Pixels, runs []FontRun, wrapWidth, forceWidth Option[Pixels]) lineLayoutCacheKey {
+func newLineLayoutCacheKey(text string, fontSize Pixels, runs []FontRun, wrapWidth Option[Pixels], maxLines Option[int], forceWidth Option[Pixels]) lineLayoutCacheKey {
 	encoded := make([]byte, 0, len(runs)*16)
 	for _, run := range runs {
 		encoded = binary.LittleEndian.AppendUint64(encoded, uint64(run.Len))
@@ -639,6 +644,7 @@ func newLineLayoutCacheKey(text string, fontSize Pixels, runs []FontRun, wrapWid
 		fontSize:   fontSize,
 		runs:       string(encoded),
 		wrapWidth:  canonicalOptionPixels(wrapWidth),
+		maxLines:   OptionFrom(maxLines.Get()),
 		forceWidth: canonicalOptionPixels(forceWidth),
 	}
 }
