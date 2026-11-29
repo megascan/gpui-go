@@ -128,6 +128,8 @@ func runExample() {
 | D-FEATURE | Cargo features are always compiled in or switched at run time, except the profiler (`-tags gpui_profiler`). |
 | D-TOKIO | `gpui_tokio` is not ported. Use `BackgroundExecutor.Spawn` for blocking work. |
 | D-HOTRELOAD | Hot reload is not ported. |
+| D-BORDERAA | On rounded elements an opaque border is also painted into the background quad, so they have no halo of the background colour outside their border. |
+| D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

@@ -283,8 +283,8 @@ Go target: `window.go` (package `gpui`), tests in `window_test.go`
 | `Window::with_tab_group` | method | 4913 |  | `(Window).WithTabGroup` | done |
 | `Window::defer_draw` | method | 4932 |  | `(Window).DeferDraw` | done |
 | `Window::paint_layer` | method | 4965 |  | `(Window).PaintLayer` | done |
-| `Window::paint_drop_shadows` | method | 4979 |  | `(Window).PaintDropShadows` | done |
-| `Window::paint_inset_shadows` | method | 5019 |  | `(Window).PaintInsetShadows` | done |
+| `Window::paint_drop_shadows` | method | 4979 |  | `(Window).PaintDropShadows` | dev:D-SHADOWSPREAD |
+| `Window::paint_inset_shadows` | method | 5019 |  | `(Window).PaintInsetShadows` | dev:D-SHADOWSPREAD |
 | `Window::paint_quad` | method | 5112 |  | `(Window).PaintQuad` | done |
 | `Window::paint_path` | method | 5224 |  | `(Window).PaintPath` | done |
 | `Window::paint_underline` | method | 5242 |  | `(Window).PaintUnderline` | done |
@@ -525,3 +525,4 @@ Go target: `window_prompts.go` (package `gpui`)
 | D-SPRANGE | `Window.PaintUnderlineWithExclusions` takes `[]ScaledPixelsRange{Start, End ScaledPixels}` for upstream's `&[Range<ScaledPixels>]` | `gpui/src/window.rs:3620-3626` | D-RANGE covers `Range<usize>` only; Go has no generic std range type |
 | D-A11YHASH | `A11ySubtreeBuilder.SyntheticNodeID` hashes the parent id and `gpui.Hash(key)` with FxHasher instead of std `DefaultHasher` (SipHash-1-3), so synthetic node ids differ numerically from upstream; uniqueness and stability per parent and key are the same | `gpui/src/window/a11y.rs:335` | Go has no std SipHash-1-3 and keys are generic, not `impl Hash` |
 | D-FRAMEBORROW | The `on_request_frame` callback also defers (like `draw_in_progress`) when the App is already borrowed | `gpui/src/window.rs:on_request_frame` | a platform that pumps messages inside an App update (Windows COM calls such as toast `Show`/`Hide` from a click handler) otherwise logs `RefCell already borrowed` for every pumped frame; upstream logs the same error and skips the frame |
+| D-SHADOWSPREAD | Shadow shape corner radii follow CSS Backgrounds 3 for spread: a drop shadow's radius r becomes r + spread, an inset shadow's hole radius r − spread, floored at 0 and clamped to half the shape; when the shape grows and r < spread the added amount is spread·(1 + (r/spread − 1)³), and a zero radius stays square | `gpui/src/window.rs:4979-5070` | upstream keeps the element's radii on a dilated drop-shadow shape, so a spread ring around a circle or pill becomes a rounded square, and an inset shadow with negative spread rounds a square corner (still so on zed main, 2026-11-29) |
