@@ -301,6 +301,19 @@ func spinner() gpui.IntoElement {
 
 The callback receives `delta` from 0 to 1 and returns the element styled for that point. Add easing with `.WithEasing(gpui.EaseInOut)` and friends. [examples/animation](../../examples/animation/main.go) has more.
 
+### Transforms
+
+`Scale`, `ScaleXY`, `Translate` and `TransformOrigin` move and resize an element and everything inside it when it is painted, like CSS `transform` (Go-only, D-ELEMENTTRANSFORM). Layout doesn't change, so animating them never reflows the window:
+
+```go
+gpui.WithAnimation(menu, "menu-open", gpui.NewAnimation(150*time.Millisecond).WithEasing(gpui.EaseOutQuint()),
+	func(m *gpui.Stateful[*gpui.Div], t float32) *gpui.Stateful[*gpui.Div] {
+		return m.TransformOrigin(0.5, 0).Scale(0.95 + 0.05*t).Opacity(t)
+	})
+```
+
+A pressed button can scale in its `Active` refinement, through the same `BindStyled` helper the hover examples use: `Active(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(s).Scale(0.97) })`. Hitboxes follow the transform, so clicks and hover land on what you see. Clips of ancestors are not scaled. Children rendered through `Deferred` paint outside the scope and are not transformed: put the transform on the div inside the `Deferred`. Text and images are scaled from their rasterised size, so they can look soft while scaled up.
+
 `cx.ReduceMotion()` tells animations to render their final frame. It follows the system setting: the desktop portal's `reduced-motion` (or GNOME's `enable-animations`) on Linux, "Animation effects" on Windows, "Reduce motion" on macOS and `prefers-reduced-motion` on the web, and updates when the setting changes. `cx.SetReduceMotion(v)` overrides it (an in-app setting, say) until `cx.FollowSystemReduceMotion()`; `cx.SystemReduceMotion()` reads the system value. Upstream has no system feed (D-OSREDUCEMOTION).
 
 ## Popovers and overlays

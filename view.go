@@ -335,6 +335,7 @@ type viewElementCacheKey struct {
 	contentMask ContentMask[Pixels]
 	textStyle   TextStyle
 	opacity     float32
+	transform   affine2
 }
 
 func renderView(view View, window *Window, cx *App) AnyElement {
@@ -468,6 +469,7 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 			contentMask := window.ContentMask()
 			textStyle := window.TextStyle()
 			opacity := window.elementOpacity()
+			transform := window.transformCacheKey()
 
 			if state, ok := elementState.Get(); ok {
 				_, dirty := window.dirtyViews[entityID]
@@ -475,6 +477,7 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 					state.cacheKey.contentMask == contentMask &&
 					state.cacheKey.textStyle == textStyle &&
 					math.Float32bits(state.cacheKey.opacity) == math.Float32bits(opacity) &&
+					state.cacheKey.transform == transform &&
 					!dirty &&
 					!window.refreshing {
 					prepaintStart := window.prepaintIndex()
@@ -509,6 +512,7 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 					contentMask: contentMask,
 					textStyle:   textStyle,
 					opacity:     opacity,
+					transform:   transform,
 				},
 			}
 		})

@@ -1268,6 +1268,7 @@ type Window struct {
 	elementOffsetStack         []Point[Pixels]
 	currentElementOpacity      float32
 	contentMaskStack           []ContentMask[Pixels]
+	transformStack             []windowTransform
 	requestedAutoscroll        Option[Bounds[Pixels]]
 	lastTextInputConfiguration Option[TextInputConfiguration]
 	focusedTextInput           Option[FocusID]

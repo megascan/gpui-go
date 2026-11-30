@@ -2240,7 +2240,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 	w.invalidator.debugAssertPaint()
 
 	scaleFactor := w.ScaleFactor()
-	contentMask := w.ContentMask()
+	path, contentMask := w.transformPath(path, w.ContentMask())
 	opacity := w.elementOpacity()
 	w.nextFrame.scene.InsertPrimitive(NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(opacity)))
 }

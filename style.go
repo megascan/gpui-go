@@ -216,6 +216,8 @@ type Style struct {
 	MouseCursor Option[CursorStyle]
 	// Opacity is the opacity of this element.
 	Opacity Option[float32]
+	// Transform scales and translates the element at paint time (D-ELEMENTTRANSFORM).
+	Transform Option[ElementTransform]
 	// GridCols is the grid columns of this element.
 	GridCols Option[GridTemplate]
 	// GridRows is the grid rows of this element.
@@ -769,6 +771,7 @@ func DefaultStyle() Style {
 		Text:                  TextStyleRefinement{},
 		MouseCursor:           None[CursorStyle](),
 		Opacity:               None[float32](),
+		Transform:             None[ElementTransform](),
 		GridRows:              None[GridTemplate](),
 		GridCols:              None[GridTemplate](),
 		GridLocation:          None[GridLocation](),
