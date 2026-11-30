@@ -239,6 +239,18 @@ type WaylandPopupSurfaceState struct {
 	xdgPopup            *wlproto.XdgPopup
 	options             gpui.PopupOptions
 	nextRepositionToken uint32
+	placement           gpui.Bounds[gpui.Pixels]
+	placed              bool
+	unchanged           bool
+}
+
+func (s *WaylandPopupSurfaceState) place(placement gpui.Bounds[gpui.Pixels]) bool {
+	if s.placed && s.placement == placement {
+		return false
+	}
+	s.placement = placement
+	s.placed = true
+	return true
 }
 
 func buildPopupPositioner(globals *Globals, options *gpui.PopupOptions, size gpui.Size[gpui.Pixels], parentGeometry gpui.Bounds[gpui.Pixels]) *wlproto.XdgPositioner {
@@ -265,6 +277,9 @@ func buildPopupPositioner(globals *Globals, options *gpui.PopupOptions, size gpu
 	positioner.SetGravity(waylandGravity(options.Gravity))
 	positioner.SetConstraintAdjustment(waylandConstraintAdjustment(options.ConstraintAdjustment))
 	positioner.SetOffset(options.Offset.X.ToI32(), options.Offset.Y.ToI32())
+	if positioner.Version() >= wlproto.XdgPositionerSetReactiveSinceVersion {
+		positioner.SetReactive()
+	}
 	return positioner
 }
 
@@ -913,6 +928,13 @@ func (p WaylandWindowStatePtr) HandleXdgSurfaceEvent(event XdgSurfaceEvent) {
 	}
 	serial := configureEvent.Serial
 	state := p.state
+	if popup := state.surfaceState.popup; popup != nil && popup.unchanged {
+		popup.unchanged = false
+		if state.inProgressConfigure.IsNone() {
+			state.surfaceState.ackConfigure(serial)
+			return
+		}
+	}
 	if windowControls, ok := state.inProgressWindowControls.Get(); ok {
 		state.inProgressWindowControls = gpui.None[gpui.WindowControls]()
 		state.windowControls = windowControls
@@ -1163,6 +1185,16 @@ func (p WaylandWindowStatePtr) HandleLayersurfaceEvent(event ZwlrLayerSurfaceV1E
 func (p WaylandWindowStatePtr) HandlePopupEvent(event XdgPopupEvent) bool {
 	switch event := event.(type) {
 	case XdgPopupEventConfigure:
+		if popup := p.state.surfaceState.popup; popup != nil {
+			placement := gpui.NewBounds(
+				gpui.NewPoint(gpui.Px(float32(event.X)), gpui.Px(float32(event.Y))),
+				gpui.NewSize(gpui.Px(float32(event.Width)), gpui.Px(float32(event.Height))),
+			)
+			popup.unchanged = !popup.place(placement)
+			if popup.unchanged {
+				return false
+			}
+		}
 		size := gpui.None[gpui.Size[gpui.Pixels]]()
 		if event.Width > 0 && event.Height > 0 {
 			size = gpui.Some(gpui.NewSize(gpui.Px(float32(event.Width)), gpui.Px(float32(event.Height))))
@@ -1488,19 +1520,41 @@ func (w *WaylandWindow) ContentSize() gpui.Size[gpui.Pixels] {
 	return w.ptr.state.bounds.Size
 }
 
+func (w *WaylandWindow) repositionPopup(size gpui.Size[gpui.Pixels]) {
+	state := w.ptr.state
+	if state.surfaceState.popup == nil || !w.ptr.IsConfigured() {
+		return
+	}
+	parentGeometry := gpui.Bounds[gpui.Pixels]{}
+	if parent, ok := state.parent.Get(); ok {
+		parentGeometry = parent.WindowGeometry()
+	}
+	state.surfaceState.repositionPopup(state.globals, size, parentGeometry)
+}
+
+// RepositionPopup asks the compositor to place an anchored popup again against its parent's
+// current position; a no-op for other windows.
+func (w *WaylandWindow) RepositionPopup() {
+	w.repositionPopup(w.ptr.state.bounds.Size)
+}
+
+// PopupPlacement returns where the compositor placed an anchored popup, relative to its
+// parent's window geometry, and whether it has been placed yet.
+func (w *WaylandWindow) PopupPlacement() (gpui.Bounds[gpui.Pixels], bool) {
+	popup := w.ptr.state.surfaceState.popup
+	if popup == nil || !popup.placed {
+		return gpui.Bounds[gpui.Pixels]{}, false
+	}
+	return popup.placement, true
+}
+
 // Resize asks for a new window size.
 func (w *WaylandWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	state := w.ptr.state
 	statePtr := w.ptr
 
 	if state.surfaceState.popup != nil {
-		if statePtr.IsConfigured() {
-			parentGeometry := gpui.Bounds[gpui.Pixels]{}
-			if parent, ok := state.parent.Get(); ok {
-				parentGeometry = parent.WindowGeometry()
-			}
-			state.surfaceState.repositionPopup(state.globals, size, parentGeometry)
-		}
+		w.repositionPopup(size)
 		return
 	}
 

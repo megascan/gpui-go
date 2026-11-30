@@ -730,6 +730,34 @@ func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
 }
 
+type popupPlatformWindow interface {
+	RepositionPopup()
+	PopupPlacement() (Bounds[Pixels], bool)
+}
+
+// RepositionPopup asks the platform to place an anchored popup window again with its
+// PopupOptions against the parent's current position, re-running the constraint adjustment
+// (flip, slide, resize). Compositors that ignore reactive positioners, such as Hyprland, never
+// re-place a popup when its parent moves, so call this while the popup is open (a 100 ms poll is
+// enough) to keep it on-screen. An unchanged placement does not redraw the popup. A no-op for
+// other windows and on platforms without native popups.
+func (w *Window) RepositionPopup() {
+	if p, ok := w.platformWindow.(popupPlatformWindow); ok {
+		p.RepositionPopup()
+	}
+}
+
+// PopupPlacement returns where the platform last placed an anchored popup window, relative to
+// the parent window's origin, so a caller can tell whether a constraint adjustment flipped it.
+// ok is false before the first placement, for other windows and on platforms without native
+// popups.
+func (w *Window) PopupPlacement() (placement Bounds[Pixels], ok bool) {
+	if p, ok := w.platformWindow.(popupPlatformWindow); ok {
+		return p.PopupPlacement()
+	}
+	return Bounds[Pixels]{}, false
+}
+
 // IsFullscreen reports whether the window is fullscreen.
 func (w *Window) IsFullscreen() bool {
 	return w.platformWindow.IsFullscreen()

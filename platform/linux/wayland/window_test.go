@@ -113,3 +113,36 @@ func TestWindow_FixedToplevelSize(t *testing.T) {
 		t.Fatalf("empty = %v", got)
 	}
 }
+
+func TestWindowPopupPlacement_ReportsOnlyChanges(t *testing.T) {
+	popup := &WaylandPopupSurfaceState{}
+	right := gpui.NewBounds(gpui.NewPoint(gpui.Px(420), gpui.Px(0)), gpui.NewSize(gpui.Px(300), gpui.Px(712)))
+	left := gpui.NewBounds(gpui.NewPoint(gpui.Px(-300), gpui.Px(0)), gpui.NewSize(gpui.Px(300), gpui.Px(712)))
+	if !popup.place(right) {
+		t.Fatal("first placement reported unchanged")
+	}
+	if popup.place(right) {
+		t.Fatal("identical placement reported changed")
+	}
+	if !popup.place(left) {
+		t.Fatal("flipped placement reported unchanged")
+	}
+	if popup.placement != left || !popup.placed {
+		t.Fatalf("placement = %v, placed = %v", popup.placement, popup.placed)
+	}
+}
+
+func TestWindowPopupPlacement_UnchangedConfigureSkipsRedraw(t *testing.T) {
+	right := gpui.NewBounds(gpui.NewPoint(gpui.Px(420), gpui.Px(0)), gpui.NewSize(gpui.Px(300), gpui.Px(712)))
+	popup := &WaylandPopupSurfaceState{placement: right, placed: true}
+	state := &WaylandWindowState{surfaceState: WaylandSurfaceState{popup: popup}}
+	ptr := WaylandWindowStatePtr{state: state}
+	ptr.HandlePopupEvent(XdgPopupEventConfigure{X: 420, Y: 0, Width: 300, Height: 712})
+	if !popup.unchanged || state.inProgressConfigure.IsSome() {
+		t.Fatalf("unchanged = %v, configure pending = %v", popup.unchanged, state.inProgressConfigure.IsSome())
+	}
+	ptr.HandlePopupEvent(XdgPopupEventConfigure{X: -300, Y: 0, Width: 300, Height: 712})
+	if popup.unchanged || !state.inProgressConfigure.IsSome() {
+		t.Fatal("moved popup did not queue a configure")
+	}
+}
