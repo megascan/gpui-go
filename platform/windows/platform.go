@@ -1966,7 +1966,7 @@ func isWindowCloaked(hwnd HWND) bool {
 	if err := win32.DwmGetWindowAttribute(hwnd, win32.DWMWA_CLOAKED, unsafe.Pointer(&cloaked), uint32(unsafe.Sizeof(cloaked))); err != nil {
 		return false
 	}
-	return cloaked != 0
+	return cloaked&(win32.DWM_CLOAKED_SHELL|win32.DWM_CLOAKED_INHERITED) != 0
 }
 
 func isWindowShown(hwnd HWND) bool {

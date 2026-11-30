@@ -31,6 +31,8 @@ const (
 	DWMSBT_TABBEDWINDOW                 = 4
 	DWMWA_SYSTEMBACKDROP_TYPE           = 38
 	DWMWA_CLOAKED                       = 14
+	DWM_CLOAKED_SHELL                   = 0x2
+	DWM_CLOAKED_INHERITED               = 0x4
 	EVENT_OBJECT_CLOAKED                = 0x8017
 	EVENT_OBJECT_UNCLOAKED              = 0x8018
 	WINEVENT_OUTOFCONTEXT               = 0

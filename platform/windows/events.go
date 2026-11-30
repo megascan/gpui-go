@@ -1186,7 +1186,7 @@ func (w *WindowsWindowInner) handleInputLanguageChanged() msgResult {
 func (w *WindowsWindowInner) handleWindowVisibilityChanged(handle HWND, wparam win32.WPARAM) msgResult {
 	w.reportVisibility()
 	if wparam == 1 {
-		w.drawWindow(handle, false)
+		w.drawWindow(handle, true)
 	}
 	return unhandled
 }

@@ -31,6 +31,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 - Wayland: invisibility is whatever the compositor signals (no frame callbacks, `suspended`); throttled or failed-presentation retries use a timer at the fastest entered output's refresh, not a frame callback, so they are refresh-rate but not vblank-aligned.
 - macOS: the CVDisplayLink fallback (no CAMetalDisplayLink, before macOS 14) still ticks every vblank while the window is visible, as upstream; only the Metal display link pauses when idle.
 - Hidden windows: an app that calls `Notify` on a timer still wakes the platform once per notify (Wayland runs one skipped frame, X11/Windows only set a flag); the frame handler skips it, but it is not zero work.
+- While a window is hidden, `OnNextFrame` callbacks are held until it is visible again; code that waits on a next frame stalls while minimized (consequence of no frames when invisible).
 - Sustained high-rate input no longer keeps X11/Windows presenting every vblank when nothing is dirty (upstream presented through the per-vblank loop); it now matches Wayland and macOS.
 
 ## TEXTINPUT
