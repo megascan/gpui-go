@@ -22,7 +22,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 ## MOTION-OVERLAYS
 
 - ReduceMotion OS feed is verified on Linux (portal + GNOME fallback) only; Windows `SPI_GETCLIENTAREAANIMATION` + `WM_SETTINGCHANGE`, macOS `accessibilityDisplayShouldReduceMotion` observer and web `matchMedia` need a real host.
-- D-SHADOWCLIP shader edits: WGSL is checked by naga (WebGL GLSL by glslangValidator); the Metal and HLSL edits are uncompiled until a macOS/Windows host or CI builds them.
+- D-SHADOWCLIP shader edits: WGSL translated by glslgen/naga and verified on Vulkan (examples/motion screenshot), WebGL GLSL and HLSL (`glslangValidator -V -D`) compile; Metal is uncompiled until a macOS host or CI builds it.
 - D-ELEMENTTRANSFORM: `Deferred` children, native views and listeners that test layout bounds instead of a hitbox are not transformed; non-uniform scale scales radii and blur by the smaller factor; no rotation. Anchored tooltip placement uses the untransformed element bounds.
 - D-PRESENCE: `InteractiveText` and other custom elements that do not check `Window.IsInert` still take input while exiting.
 - D-TOOLTIPOPTS: Escape dismissal registers one keystroke interceptor per element with `DismissOnEscape`; fine for toolbars, wasteful for long lists.
