@@ -310,6 +310,23 @@ The callback receives `delta` from 0 to 1 and returns the element styled for tha
 				))
 ```
 
+To drop a menu or card from a trigger, put the anchored element inside the trigger and attach it to its parent. No wrapper or target bounds are needed, and the parent's alignment (a centring flex parent) does not move it (D-ANCHOREDPARENT):
+
+```go
+gpui.NewDiv().ID("trigger").Child(label).Child(gpui.NewDeferred(
+	gpui.NewAnchored().
+		AttachToParent(gpui.AnchorBottomRight).
+		Anchor(gpui.AnchorTopRight).
+		Offset(gpui.NewPoint(gpui.Px(0), gpui.Px(4))).
+		ClampToWindowWithMargin(gpui.Edges[gpui.Pixels]{Top: gpui.Px(8), Right: gpui.Px(8), Bottom: gpui.Px(8), Left: gpui.Px(8)}).
+		Child(menu),
+))
+```
+
+- `AttachToParent(corner)` puts the element's `Anchor` corner on `corner` of the parent's padding box and flips to the other side when that side has more room, as `Attach` does.
+- `PositionModeLocal` with `Position`/`Attach` measures from where the anchored element would sit in flow (the static position, as upstream), so inside a centring flex parent it starts at the parent's centre. Use `AttachToParent` when you mean the parent's box.
+- `SnapToWindowWithMargin` adds its margin only once the element crosses the window edge. `ClampToWindowWithMargin` keeps it inside the window inset by the margin, overflowing or not (D-ANCHOREDCLAMP).
+
 ## Custom painting
 
 `gpui.NewCanvas` takes a prepaint function and a paint function that draw straight into the window. See [examples/gradient](../../examples/gradient/main.go) and [examples/painting](../../examples/painting/main.go).

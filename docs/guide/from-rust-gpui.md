@@ -134,6 +134,8 @@ func runExample() {
 | D-FOCUSREVEAL | Keyboard focus changes scroll the focused element into view inside its scrolling divs; `window.ScrollIntoView(handle)` does it on demand, `ScrollPadding` on the container keeps a margin, `window.SetScrollFocusIntoView(false)` turns it off. |
 | D-RESIZEDONE | `window.ResizeThen(size, cx, applied)` resizes and calls back once the platform applied a size (or after `ResizeTimeout`), with the size the window got. |
 | D-HITBOXLISTENER | `window.OnHitboxMouseEvent(hitbox, listener)` is `OnMouseEvent` that runs only while the hitbox is hovered (clipped by its content mask, blocked by elements above). |
+| D-ANCHOREDPARENT | `Anchored.AttachToParent(corner)` attaches to the parent element's box without a wrapper or target bounds. |
+| D-ANCHOREDCLAMP | `Anchored.ClampToWindowWithMargin(edges)` keeps the element inside the window inset by the margin even when it does not overflow. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 
