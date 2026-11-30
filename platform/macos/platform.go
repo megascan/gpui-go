@@ -79,6 +79,7 @@ func buildClasses() {
 			{Cmd: objc.Sel("onScreenParametersChange:"), Fn: notification(onScreenParametersChange)},
 			{Cmd: objc.Sel("onSystemSleep:"), Fn: notification(onSystemSleep)},
 			{Cmd: objc.Sel("onSystemWake:"), Fn: notification(onSystemWake)},
+			{Cmd: objc.Sel("onAccessibilityDisplayOptionsChange:"), Fn: notification(onAccessibilityDisplayOptionsChange)},
 		}
 		appDelegateClass, err = objc.RegisterClass("GPUIApplicationDelegate", objc.GetClass("NSResponder"), nil, nil, methods)
 		if err != nil {
@@ -114,6 +115,7 @@ type macPlatformState struct {
 	onDisplaysChanged              func()
 	onSystemSleep                  func()
 	onSystemWake                   func()
+	onReduceMotionChange           func()
 	systemPowerObserversRegistered bool
 	quit                           func() bool
 	menuCommand                    func(action gpui.Action)
@@ -958,6 +960,19 @@ func (p *MacPlatform) OnThermalStateChange(callback func()) {
 	}
 }
 
+// ReduceMotion reports System Settings > Accessibility > Display > Reduce motion
+// (NSWorkspace.accessibilityDisplayShouldReduceMotion).
+func (p *MacPlatform) ReduceMotion() bool {
+	return objc.Send[bool](sharedWorkspace(), objc.Sel("accessibilityDisplayShouldReduceMotion"))
+}
+
+// OnReduceMotionChange registers the callback run when the accessibility display options change.
+func (p *MacPlatform) OnReduceMotionChange(callback func()) {
+	p.mu.Lock()
+	p.state.onReduceMotionChange = callback
+	p.mu.Unlock()
+}
+
 // OnSystemSleep registers the callback run when the system is about to sleep.
 func (p *MacPlatform) OnSystemSleep(callback func()) {
 	p.mu.Lock()
@@ -1309,6 +1324,9 @@ func didFinishLaunching(this objc.ID) {
 	objc.SendVoid(notificationCenter, objc.Sel("addObserver:selector:name:object:"), this, objc.Sel("onKeyboardLayoutChange:"), name, objc.Nil)
 	objc.SendVoid(notificationCenter, objc.Sel("addObserver:selector:name:object:"), this, objc.Sel("onScreenParametersChange:"), nsString("NSApplicationDidChangeScreenParametersNotification"), objc.Nil)
 
+	workspaceCenter := objc.Send[objc.ID](sharedWorkspace(), objc.Sel("notificationCenter"))
+	objc.SendVoid(workspaceCenter, objc.Sel("addObserver:selector:name:object:"), this, objc.Sel("onAccessibilityDisplayOptionsChange:"), appkit.Constant("NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification"), objc.Nil)
+
 	platform.mu.Lock()
 	if (platform.state.onSystemSleep != nil || platform.state.onSystemWake != nil) && !platform.state.systemPowerObserversRegistered {
 		registerSystemPowerObservers(this)
@@ -1393,6 +1411,24 @@ func onScreenParametersChange(this objc.ID) {
 			platform.mu.Lock()
 			if platform.state.onDisplaysChanged == nil {
 				platform.state.onDisplaysChanged = callback
+			}
+			platform.mu.Unlock()
+		}
+	})
+}
+
+func onAccessibilityDisplayOptionsChange(this objc.ID) {
+	platform := getMacPlatform(this)
+	gcd.MainQueue().Async(func() {
+		platform.mu.Lock()
+		callback := platform.state.onReduceMotionChange
+		platform.state.onReduceMotionChange = nil
+		platform.mu.Unlock()
+		if callback != nil {
+			callback()
+			platform.mu.Lock()
+			if platform.state.onReduceMotionChange == nil {
+				platform.state.onReduceMotionChange = callback
 			}
 			platform.mu.Unlock()
 		}

@@ -107,3 +107,56 @@ func TestXdgDesktopPortal_ForwardsInitialAndChangedSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestXdgDesktopPortal_ReduceMotionPrefersAppearanceKeyOverGnome(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		values map[[2]string]godbus.Variant
+		want   bool
+	}{
+		{"appearance reduce", map[[2]string]godbus.Variant{
+			{appearanceNamespace, reducedMotionKey}: godbus.MakeVariant(uint32(1)),
+			{gnomeInterface, enableAnimationsKey}:   godbus.MakeVariant(true),
+		}, true},
+		{"appearance no preference", map[[2]string]godbus.Variant{
+			{appearanceNamespace, reducedMotionKey}: godbus.MakeVariant(uint32(0)),
+			{gnomeInterface, enableAnimationsKey}:   godbus.MakeVariant(false),
+		}, false},
+		{"gnome fallback", map[[2]string]godbus.Variant{
+			{gnomeInterface, enableAnimationsKey}: godbus.MakeVariant(false),
+		}, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.values[[2]string{gnomeWMPreferences, "button-layout"}] = godbus.MakeVariant("close:")
+			address := startTestBus(t)
+			server := connectTestBus(t, address)
+			if err := server.Export(fakeSettings{values: c.values}, portalPath, portalSettings); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := server.RequestName(portalService, godbus.NameFlagDoNotQueue); err != nil {
+				t.Fatal(err)
+			}
+			events := make(chan Event, 16)
+			source := NewXDPEventSource(connectTestBus(t, address), func(e Event) { events <- e })
+			defer source.Close()
+			var motion []EventReduceMotion
+			deadline := time.After(10 * time.Second)
+			for done := false; !done; {
+				select {
+				case e := <-events:
+					switch e := e.(type) {
+					case EventReduceMotion:
+						motion = append(motion, e)
+					case EventButtonLayout:
+						done = true
+					}
+				case <-deadline:
+					t.Fatal("initial settings not forwarded")
+				}
+			}
+			if len(motion) != 1 || motion[0].Reduce != c.want {
+				t.Fatalf("reduce-motion events = %v, want one with Reduce=%v", motion, c.want)
+			}
+		})
+	}
+}

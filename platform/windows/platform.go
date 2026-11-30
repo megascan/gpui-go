@@ -105,6 +105,7 @@ type platformCallbacks struct {
 	systemWake             gpui.Option[func()]
 	lowPowerModeChange     gpui.Option[func()]
 	displaysChanged        gpui.Option[func()]
+	reduceMotionChange     gpui.Option[func()]
 }
 
 func newWindowsPlatformState(directxDevices *DirectXDevices) WindowsPlatformState {
@@ -548,6 +549,17 @@ func (p *WindowsPlatform) KeyboardMapper() gpui.PlatformKeyboardMapper {
 // OnKeyboardLayoutChange registers the keyboard layout change callback.
 func (p *WindowsPlatform) OnKeyboardLayoutChange(callback func()) {
 	p.inner.state.callbacks.keyboardLayoutChange = gpui.Some(callback)
+}
+
+// ReduceMotion reports whether client-area animations are turned off
+// (SPI_GETCLIENTAREAANIMATION, Settings > Accessibility > Visual effects > Animation effects).
+func (p *WindowsPlatform) ReduceMotion() bool {
+	return systemReduceMotion()
+}
+
+// OnReduceMotionChange registers the callback run when the animation setting changes.
+func (p *WindowsPlatform) OnReduceMotionChange(callback func()) {
+	p.inner.state.callbacks.reduceMotionChange = gpui.Some(callback)
 }
 
 // OnThermalStateChange ignores the callback: Windows reports no thermal state.
@@ -1266,6 +1278,7 @@ func (i *windowsPlatformInner) handleMsg(handle HWND, msg uint32, wparam win32.W
 		WM_GPUI_DOCK_MENU_ACTION,
 		WM_GPUI_KEYBOARD_LAYOUT_CHANGED,
 		WM_GPUI_DISPLAYS_CHANGED,
+		WM_GPUI_REDUCE_MOTION_CHANGED,
 		WM_GPUI_GPU_DEVICE_LOST:
 		result = i.handleGpuiEvents(msg, wparam, lparam)
 	case win32.WM_POWERBROADCAST:
@@ -1302,6 +1315,9 @@ func (i *windowsPlatformInner) handleGpuiEvents(message uint32, wparam win32.WPA
 		return i.handleKeyboardLayoutChange()
 	case WM_GPUI_DISPLAYS_CHANGED:
 		return i.handleDisplaysChanged()
+	case WM_GPUI_REDUCE_MOTION_CHANGED:
+		withCallback(&i.state.callbacks.reduceMotionChange, func(callback func()) { callback() })
+		return gpui.Some[uintptr](0)
 	case WM_GPUI_GPU_DEVICE_LOST:
 		return i.handleDeviceLost(lparam)
 	}

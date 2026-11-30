@@ -1058,6 +1058,7 @@ type App struct {
 	mode                       gpuiMode
 	cursorHideMode             CursorHideMode
 	reduceMotion               bool
+	reduceMotionOverride       Option[bool]
 	syncedAnimationEpoch       scheduler.Instant
 	powerMode                  PowerMode
 	accessibilityForceDisabled bool
@@ -1159,7 +1160,8 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		quitMode:                   QuitModeDefault,
 		quitting:                   false,
 		cursorHideMode:             CursorHideModeOnTypingAndAction,
-		reduceMotion:               false,
+		reduceMotion:               platform.ReduceMotion(),
+		reduceMotionOverride:       None[bool](),
 		syncedAnimationEpoch:       syncedAnimationEpoch,
 		powerMode:                  powerMode,
 		accessibilityForceDisabled: false,
@@ -1202,6 +1204,14 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 			cx := app.BorrowMut()
 			defer cx.Release()
 			cx.textScaleFactorObservers.retain(func(callback *handler) bool { return (*callback)(cx.App) })
+		}
+	})
+
+	platform.OnReduceMotionChange(func() {
+		if app := weakApp.Value(); app != nil {
+			cx := app.BorrowMut()
+			defer cx.Release()
+			cx.systemReduceMotionChanged()
 		}
 	})
 
@@ -1446,12 +1456,42 @@ func (cx *App) IsCursorVisible() bool {
 }
 
 // ReduceMotion returns whether non-essential animations should be rendered in a static state.
+// It follows the system preference (SystemReduceMotion) until SetReduceMotion overrides it
+// (D-OSREDUCEMOTION).
 func (cx *App) ReduceMotion() bool {
 	return cx.reduceMotion
 }
 
 // SetReduceMotion sets whether non-essential animations should be rendered in a static state.
+// The value overrides the system preference, including later changes to it, until
+// FollowSystemReduceMotion is called.
 func (cx *App) SetReduceMotion(reduceMotion bool) {
+	cx.reduceMotionOverride = Some(reduceMotion)
+	cx.applyReduceMotion(reduceMotion)
+}
+
+// SystemReduceMotion returns the platform's reduced-motion preference: the desktop portal or
+// GNOME's enable-animations on Linux, SPI_GETCLIENTAREAANIMATION on Windows, Reduce Motion on
+// macOS and iOS, prefers-reduced-motion on the web. Platforms without one report false.
+func (cx *App) SystemReduceMotion() bool {
+	return cx.platform.ReduceMotion()
+}
+
+// FollowSystemReduceMotion drops a SetReduceMotion override, so ReduceMotion follows the
+// system preference again, including its later changes.
+func (cx *App) FollowSystemReduceMotion() {
+	cx.reduceMotionOverride = None[bool]()
+	cx.applyReduceMotion(cx.platform.ReduceMotion())
+}
+
+func (cx *App) systemReduceMotionChanged() {
+	if cx.reduceMotionOverride.IsSome() {
+		return
+	}
+	cx.applyReduceMotion(cx.platform.ReduceMotion())
+}
+
+func (cx *App) applyReduceMotion(reduceMotion bool) {
 	if cx.reduceMotion != reduceMotion {
 		cx.reduceMotion = reduceMotion
 		cx.RefreshWindows()

@@ -52,6 +52,7 @@ type PlatformHandlers struct {
 	ValidateAppMenuCommand func(action gpui.Action) bool
 	KeyboardLayoutChange   func()
 	TextScaleFactorChange  func()
+	ReduceMotionChange     func()
 	SystemSleep            func()
 	SystemWake             func()
 	PowerModeChange        func()
@@ -118,6 +119,7 @@ type LinuxCommon struct {
 	AutoHideScrollbars   bool
 	ButtonLayout         gpui.WindowButtonLayout
 	TextScaleFactor      float32
+	ReduceMotion         bool
 	Callbacks            PlatformHandlers
 	Signal               LoopSignal
 	Menus                []gpui.OwnedMenu
@@ -1216,4 +1218,21 @@ func AwaitIdleSleepPrevention(s *scheduler.Scope, guardRx *scheduler.OneshotRece
 		}),
 	)
 	return guard, err
+}
+
+// SetReduceMotion stores the desktop's reduced-motion preference and runs the change callback
+// when it differs from the stored one.
+func (c *LinuxCommon) SetReduceMotion(reduce bool) {
+	if c.ReduceMotion == reduce {
+		return
+	}
+	c.ReduceMotion = reduce
+	callback := c.Callbacks.ReduceMotionChange
+	c.Callbacks.ReduceMotionChange = nil
+	if callback != nil {
+		callback()
+		if c.Callbacks.ReduceMotionChange == nil {
+			c.Callbacks.ReduceMotionChange = callback
+		}
+	}
 }

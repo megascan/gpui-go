@@ -67,3 +67,12 @@ func (m *MouseWheelSettings) updateWheelScrollLines() {
 		m.WheelScrollLines = value
 	}
 }
+
+func systemReduceMotion() bool {
+	var enabled int32
+	err := win32.SystemParametersInfoW(win32.SPI_GETCLIENTAREAANIMATION, 0, unsafe.Pointer(&enabled), 0)
+	if _, ok := gpuiutil.Result(struct{}{}, err).LogErr(); !ok {
+		return false
+	}
+	return enabled == 0
+}

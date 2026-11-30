@@ -284,6 +284,8 @@ func spinner() gpui.IntoElement {
 
 The callback receives `delta` from 0 to 1 and returns the element styled for that point. Add easing with `.WithEasing(gpui.EaseInOut)` and friends. [examples/animation](../../examples/animation/main.go) has more.
 
+`cx.ReduceMotion()` tells animations to render their final frame. It follows the system setting: the desktop portal's `reduced-motion` (or GNOME's `enable-animations`) on Linux, "Animation effects" on Windows, "Reduce motion" on macOS and `prefers-reduced-motion` on the web, and updates when the setting changes. `cx.SetReduceMotion(v)` overrides it (an in-app setting, say) until `cx.FollowSystemReduceMotion()`; `cx.SystemReduceMotion()` reads the system value. Upstream has no system feed (D-OSREDUCEMOTION).
+
 ## Popovers and overlays
 
 `gpui.NewDeferred` paints its child after everything else, and `gpui.NewAnchored` positions it relative to a point and keeps it inside the window. Together they make popovers and menus. From [examples/anchor](../../examples/anchor/main.go):

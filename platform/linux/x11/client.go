@@ -651,6 +651,8 @@ func (c X11Client) handleXDPEvent(event dbus.Event) {
 		for _, window := range c.s.windows {
 			window.window.SetButtonLayout()
 		}
+	case dbus.EventReduceMotion:
+		c.withCommon(func(common *common.LinuxCommon) { common.SetReduceMotion(ev.Reduce) })
 	case dbus.EventCursorTheme, dbus.EventCursorSize:
 	case dbus.EventTextScaleFactor:
 	}
