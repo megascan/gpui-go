@@ -358,8 +358,11 @@ func TestPlatformPromptAndFormats(t *testing.T) {
 	if v, ok := options.InactiveFrameInterval.Get(); ok {
 		t.Fatalf("inactive = %v", v)
 	}
-	if v, _ := options.ThermalFrameInterval.Get(); v != 16667*time.Microsecond {
+	if v, ok := options.ThermalFrameInterval.Get(); ok {
 		t.Fatalf("thermal = %v", v)
+	}
+	if v, ok := options.LowPowerFrameInterval.Get(); ok {
+		t.Fatalf("low power = %v", v)
 	}
 	if options.Kind != (WindowKindNormal{}) || !options.Titlebar.IsSome() {
 		t.Fatalf("options = %+v", options)

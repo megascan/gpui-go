@@ -837,6 +837,11 @@ func (p WaylandWindowStatePtr) completeFrame() {
 		return
 	}
 
+	if state.visibility == gpui.WindowVisibilityHidden && (loop != frameLoopPresentationFailed || state.presentation != presentationStateRetryAfterPresent) {
+		*p.frameLoop = frameLoopParked
+		return
+	}
+
 	if state.presentation.requiresPresentation() {
 		if loop == frameLoopPresentationFailed && state.presentation == presentationStateRetryAfterPresent {
 			if state.pendingFrameCallback == nil {

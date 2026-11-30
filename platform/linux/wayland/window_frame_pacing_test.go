@@ -61,3 +61,28 @@ func TestWindow_FrameRetryFollowsTheFastestEnteredOutput(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 }
+
+func TestWindow_SuspendedWindowParksInsteadOfRetrying(t *testing.T) {
+	loop := frameLoopParked
+	scheduledAt := gpui.None[scheduler.Instant]()
+	draws := 0
+	var p WaylandWindowStatePtr
+	p = WaylandWindowStatePtr{
+		state:     &WaylandWindowState{visibility: gpui.WindowVisibilityHidden},
+		frameLoop: &loop,
+		callbacks: &Callbacks{requestFrame: func(gpui.RequestFrameOptions) {
+			draws++
+			p.ScheduleFrame()
+		}},
+		scheduledFrameAt: &scheduledAt,
+	}
+	p.state.redrawRequested = true
+	p.Frame(gpui.None[scheduler.Instant](), gpui.FrameRequestSourceLocalSchedule)
+	if loop != frameLoopParked {
+		t.Fatalf("suspended window left the loop in state %v", loop)
+	}
+	p.RetryTimerFired(time.Now())
+	if draws != 1 {
+		t.Fatalf("%d frames while suspended, want 1", draws)
+	}
+}

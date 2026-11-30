@@ -155,6 +155,7 @@ type DirectManipulationHandler struct {
 type directManipulationShared struct {
 	scaleFactor   float32
 	pendingEvents []gpui.PlatformInput
+	manipulating  bool
 }
 
 // NewDirectManipulationHandler activates DirectManipulation on window.
@@ -260,6 +261,10 @@ func (h *DirectManipulationHandler) update() {
 	}
 }
 
+func (h *DirectManipulationHandler) active() bool {
+	return h.shared.manipulating || len(h.shared.pendingEvents) != 0
+}
+
 func (h *DirectManipulationHandler) drainEvents() []gpui.PlatformInput {
 	events := h.shared.pendingEvents
 	h.shared.pendingEvents = nil
@@ -352,6 +357,7 @@ func (e *directManipulationEventHandler) onViewportStatusChanged(viewport *iDire
 	if current == previous {
 		return com.S_OK
 	}
+	e.shared.manipulating = current == directmanipulationRunning || current == directmanipulationInertia
 
 	if current == directmanipulationRunning && previous == directmanipulationInertia {
 		e.endGesture()

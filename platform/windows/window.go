@@ -50,6 +50,8 @@ type WindowsWindowState struct {
 
 	callbacks             Callbacks
 	frameSignal           *gpui.PlatformFrameSignal
+	frameRequested        *atomic.Bool
+	vsyncWake             chan struct{}
 	inputHandler          *gpui.PlatformInputHandler
 	imeEnabled            bool
 	pendingSurrogate      gpui.Option[uint16]
@@ -140,6 +142,7 @@ func newWindowsWindowState(
 		scaleFactor:             scaleFactor,
 		minSize:                 minSize,
 		frameSignal:             gpui.NewPlatformFrameSignal(),
+		frameRequested:          new(atomic.Bool),
 		imeEnabled:              true,
 		renderer:                renderer,
 		clickState:              *clickState,
@@ -199,9 +202,23 @@ func (s *WindowsWindowState) contentSize() gpui.Size[gpui.Pixels] {
 	return s.logicalSize
 }
 
+func requestVsyncFrame(frameRequested *atomic.Bool, wake chan struct{}) {
+	frameRequested.Store(true)
+	if wake == nil {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *WindowsWindowState) requestVsyncFrame() {
+	requestVsyncFrame(s.frameRequested, s.vsyncWake)
+}
+
 func (w *WindowsWindowInner) visibility() gpui.WindowVisibility {
-	isVisible := win32.IsWindowVisible(w.hwnd) && !win32.IsIconic(w.hwnd)
-	if isVisible {
+	if isWindowShown(w.hwnd) {
 		return gpui.WindowVisibilityVisible
 	}
 	return gpui.WindowVisibilityHidden
@@ -822,7 +839,18 @@ func (w *WindowsWindow) IsActive() bool {
 	return w.inner.hwnd == win32.GetActiveWindow()
 }
 
-// Visibility reports whether the window is shown and not minimized.
+// ScheduleFrame asks the vsync thread to invalidate the window on the next composition (D-WINIDLE).
+func (w *WindowsWindow) ScheduleFrame() {
+	w.inner.state.requestVsyncFrame()
+}
+
+// FrameWaker returns a function that asks the vsync thread for the next frame.
+func (w *WindowsWindow) FrameWaker() func() {
+	frameRequested, wake := w.inner.state.frameRequested, w.inner.state.vsyncWake
+	return func() { requestVsyncFrame(frameRequested, wake) }
+}
+
+// Visibility reports whether the window is shown, not minimized and not cloaked.
 func (w *WindowsWindow) Visibility() gpui.WindowVisibility {
 	return w.inner.visibility()
 }

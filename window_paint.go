@@ -46,6 +46,9 @@ func (w *Window) refreshVisibility(cx *App) {
 		w.visibilityObservers.retain(func(callback *func(visibility WindowVisibility, window *Window, cx *App) bool) bool {
 			return (*callback)(visibility, w, cx)
 		})
+		if visibility == WindowVisibilityVisible && (w.invalidator.isDirty() || *w.needsPresent || len(*w.nextFrameCallbacks) != 0 || w.sceneAnimationInterval.IsSome()) {
+			w.platformWindow.ScheduleFrame()
+		}
 	}
 	if profilerFeatureEnabled && (w.invalidator.isDirty() || *w.needsPresent) {
 		recordFramePending(w.handle.WindowID(), scheduler.InstantNow())

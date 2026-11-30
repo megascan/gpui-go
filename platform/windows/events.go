@@ -301,6 +301,7 @@ func (w *WindowsWindowInner) handleSizeChange(deviceSize gpui.Size[gpui.DevicePi
 		if err := w.state.renderer.Resize(deviceSize); err != nil {
 			slog.Error(fmt.Sprintf("Failed to resize renderer, invalidating devices: %v", err))
 			w.state.invalidateDevices.Store(true)
+			w.state.requestVsyncFrame()
 		}
 	}
 	if callback := w.state.callbacks.resize; callback != nil {
@@ -1238,6 +1239,7 @@ func (w *WindowsWindowInner) handleDeviceLost(lparam win32.LPARAM) msgResult {
 
 func (w *WindowsWindowInner) handleDmPointerHitTest(wparam win32.WPARAM) msgResult {
 	w.state.directManipulation.onPointerHitTest(wparam)
+	w.state.requestVsyncFrame()
 	return unhandled
 }
 
@@ -1291,6 +1293,9 @@ func (w *WindowsWindowInner) drawWindow(handle HWND, forceRender bool) msgResult
 	})
 
 	w.state.callbacks.requestFrame = requestFrame
+	if w.state.directManipulation.active() {
+		w.state.requestVsyncFrame()
+	}
 	w.updateImeEnabled(handle)
 	logLastError(win32.ValidateRect(handle, nil), "ValidateRect")
 

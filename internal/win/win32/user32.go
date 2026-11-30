@@ -757,3 +757,25 @@ func WindowFromPoint(pt POINT) HWND {
 	r, _, _ := procWindowFromPoint.Call(PackPoint(pt))
 	return HWND(r)
 }
+
+var (
+	procSetWinEventHook = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent  = user32.NewProc("UnhookWinEvent")
+)
+
+// HWINEVENTHOOK is a handle to a WinEvent hook.
+type HWINEVENTHOOK uintptr
+
+// SetWinEventHook registers callback for the WinEvents in [eventMin, eventMax].
+func SetWinEventHook(eventMin, eventMax uint32, module HINSTANCE, callback uintptr, processID, threadID, flags uint32) (HWINEVENTHOOK, error) {
+	r, _, err := procSetWinEventHook.Call(uintptr(eventMin), uintptr(eventMax), uintptr(module), callback, uintptr(processID), uintptr(threadID), uintptr(flags))
+	if r == 0 {
+		return 0, lastError(err)
+	}
+	return HWINEVENTHOOK(r), nil
+}
+
+// UnhookWinEvent removes a WinEvent hook.
+func UnhookWinEvent(hook HWINEVENTHOOK) error {
+	return boolResult(procUnhookWinEvent.Call(uintptr(hook)))
+}

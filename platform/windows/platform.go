@@ -32,8 +32,9 @@ import (
 )
 
 type trackedWindow struct {
-	handle      SafeHwnd
-	frameSignal *gpui.PlatformFrameSignal
+	handle         SafeHwnd
+	frameSignal    *gpui.PlatformFrameSignal
+	frameRequested *atomic.Bool
 }
 
 func (w *trackedWindow) asRaw() HWND {
@@ -44,6 +45,14 @@ type trackedWindows struct {
 	mu      sync.RWMutex
 	windows []trackedWindow
 	dropped atomic.Bool
+	wake    chan struct{}
+}
+
+func (t *trackedWindows) wakeVsync() {
+	select {
+	case t.wake <- struct{}{}:
+	default:
+	}
 }
 
 // WindowsPlatform is the Win32 Platform. Close is its drop.
@@ -53,6 +62,7 @@ type WindowsPlatform struct {
 	rawWindowHandles          *trackedWindows
 	initialWindowing          gpui.Option[gpui.WindowingRequest]
 	vsyncStop                 *atomic.Bool
+	cloakHook                 win32.HWINEVENTHOOK
 	headless                  bool
 	icon                      win32.HICON
 	backgroundExecutor        gpui.BackgroundExecutor
@@ -183,7 +193,7 @@ func NewWindowsPlatform(headless bool) (*WindowsPlatform, error) {
 	} else {
 		validationNumber = uintptr(rand.Uint32())
 	}
-	rawWindowHandles := &trackedWindows{}
+	rawWindowHandles := &trackedWindows{wake: make(chan struct{}, 1)}
 
 	registerPlatformWindowClass()
 	context := &platformWindowCreateContext{
@@ -219,6 +229,7 @@ func NewWindowsPlatform(headless bool) (*WindowsPlatform, error) {
 			gpuiutil.LogErr(win32.DestroyWindow(handle))
 		}
 		rawWindowHandles.dropped.Store(true)
+		rawWindowHandles.wakeVsync()
 		if closer, ok := textSystem.(interface{ Close() }); ok {
 			closer.Close()
 		}
@@ -424,6 +435,7 @@ func (p *WindowsPlatform) detachGPU() {
 	if stop := p.vsyncStop; stop != nil {
 		p.vsyncStop = nil
 		stop.Store(true)
+		p.rawWindowHandles.wakeVsync()
 	}
 	p.inner.state.vsyncDevices = nil
 	devices := p.inner.state.directxDevices
@@ -449,7 +461,15 @@ func (p *WindowsPlatform) beginVsyncThread() {
 	go func() {
 		defer directxDevice.Release()
 		vsyncProvider := NewVSyncProvider()
+		idle := false
 		for {
+			if idle {
+				<-allWindows.wake
+				if stop.Load() || allWindows.dropped.Load() {
+					break
+				}
+			}
+			idle = true
 			signalSource := vsyncProvider.WaitForVsync()
 			signalAt, hasSignal := gpui.PlatformFrameSignalCapture(scheduler.InstantNow)
 			if stop.Load() {
@@ -459,6 +479,7 @@ func (p *WindowsPlatform) beginVsyncThread() {
 				if err := handleGpuDeviceLost(directxDevice, platformWindow.AsRaw(), validationNumber, allWindows, stop); err != nil {
 					slog.Error(fmt.Sprintf("Device lost: %v", err))
 					invalidateDevices.Store(true)
+					idle = false
 					continue
 				}
 			}
@@ -468,12 +489,16 @@ func (p *WindowsPlatform) beginVsyncThread() {
 			allWindows.mu.RLock()
 			for i := range allWindows.windows {
 				hwnd := &allWindows.windows[i]
+				if !isWindowShown(hwnd.asRaw()) {
+					hwnd.frameSignal.Take()
+					continue
+				}
+				if !hwnd.frameRequested.Swap(false) {
+					continue
+				}
+				idle = false
 				if hasSignal {
-					if win32.IsWindowVisible(hwnd.asRaw()) && !win32.IsIconic(hwnd.asRaw()) {
-						hwnd.frameSignal.Record(signalAt, signalSource)
-					} else {
-						hwnd.frameSignal.Take()
-					}
+					hwnd.frameSignal.Record(signalAt, signalSource)
 				}
 				if !win32.RedrawWindow(hwnd.asRaw(), nil, 0, win32.RDW_INVALIDATE) && win32.IsWindow(hwnd.asRaw()) {
 					gpuiutil.LogErr(errors.New("RedrawWindow failed"))
@@ -584,6 +609,7 @@ func (p *WindowsPlatform) Run(onFinishLaunching func()) {
 	if !p.headless {
 		p.connectInitially()
 	}
+	p.installCloakHook()
 	onFinishLaunching()
 
 	var msg win32.MSG
@@ -776,11 +802,16 @@ func (p *WindowsPlatform) OpenWindow(handle gpui.AnyWindowHandle, options gpui.W
 	}
 	hwnd := HWND(window.GetRawHandle())
 	p.rawWindowHandles.mu.Lock()
+	window.inner.state.vsyncWake = p.rawWindowHandles.wake
 	p.rawWindowHandles.windows = append(p.rawWindowHandles.windows, trackedWindow{
-		handle:      SafeHwndFrom(hwnd),
-		frameSignal: window.inner.state.frameSignal,
+		handle:         SafeHwndFrom(hwnd),
+		frameSignal:    window.inner.state.frameSignal,
+		frameRequested: window.inner.state.frameRequested,
 	})
 	p.rawWindowHandles.mu.Unlock()
+	if window.inner.state.frameRequested.Load() {
+		p.rawWindowHandles.wakeVsync()
+	}
 	return window, nil
 }
 
@@ -1184,6 +1215,11 @@ func (p *WindowsPlatform) Close() {
 	if stop := p.vsyncStop; stop != nil {
 		p.vsyncStop = nil
 		stop.Store(true)
+		p.rawWindowHandles.wakeVsync()
+	}
+	if hook := p.cloakHook; hook != 0 {
+		p.cloakHook = 0
+		gpuiutil.LogErr(win32.UnhookWinEvent(hook))
 	}
 	p.inner.state.vsyncDevices = nil
 	if notification, ok := p.suspendResumeNotification.Take().Get(); ok {
@@ -1196,6 +1232,7 @@ func (p *WindowsPlatform) Close() {
 		gpuiutil.LogErr(fmt.Errorf("Destroying platform window: %w", err))
 	}
 	p.rawWindowHandles.dropped.Store(true)
+	p.rawWindowHandles.wakeVsync()
 	com.OleUninitialize()
 	if devices := p.inner.state.directxDevices; devices != nil {
 		p.inner.state.directxDevices = nil
@@ -1922,4 +1959,40 @@ func utf16PtrSlice(p *uint16) []uint16 {
 		n++
 	}
 	return unsafe.Slice(p, n)
+}
+
+func isWindowCloaked(hwnd HWND) bool {
+	var cloaked uint32
+	if err := win32.DwmGetWindowAttribute(hwnd, win32.DWMWA_CLOAKED, unsafe.Pointer(&cloaked), uint32(unsafe.Sizeof(cloaked))); err != nil {
+		return false
+	}
+	return cloaked != 0
+}
+
+func isWindowShown(hwnd HWND) bool {
+	return win32.IsWindowVisible(hwnd) && !win32.IsIconic(hwnd) && !isWindowCloaked(hwnd)
+}
+
+var cloakEventCallback = sync.OnceValue(func() uintptr {
+	return xwin.NewCallback(func(_, _, hwnd, idObject, _, _, _ uintptr) uintptr {
+		if int32(idObject) != win32.OBJID_WINDOW {
+			return 0
+		}
+		if inner, ok := windowFromHwnd(HWND(hwnd)); ok {
+			inner.reportVisibility()
+		}
+		return 0
+	})
+})
+
+func (p *WindowsPlatform) installCloakHook() {
+	if p.headless || p.cloakHook != 0 {
+		return
+	}
+	hook, err := win32.SetWinEventHook(win32.EVENT_OBJECT_CLOAKED, win32.EVENT_OBJECT_UNCLOAKED, 0, cloakEventCallback(), xwin.GetCurrentProcessId(), 0, win32.WINEVENT_OUTOFCONTEXT)
+	if err != nil {
+		gpuiutil.LogErr(fmt.Errorf("SetWinEventHook for cloak changes: %w", err))
+		return
+	}
+	p.cloakHook = hook
 }
