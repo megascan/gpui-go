@@ -136,6 +136,7 @@ func runExample() {
 | D-HITBOXLISTENER | `window.OnHitboxMouseEvent(hitbox, listener)` is `OnMouseEvent` that runs only while the hitbox is hovered (clipped by its content mask, blocked by elements above). |
 | D-ANCHOREDPARENT | `Anchored.AttachToParent(corner)` attaches to the parent element's box without a wrapper or target bounds. |
 | D-ANCHOREDCLAMP | `Anchored.ClampToWindowWithMargin(edges)` keeps the element inside the window inset by the margin even when it does not overflow. |
+| D-TEXTTOOLTIP | `gpui.TextTooltip(text, style)` builds a text tooltip view for `Tooltip`/`HoverableTooltip`. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

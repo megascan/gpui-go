@@ -128,6 +128,8 @@ func button(id string, label string, onClick func(event *gpui.ClickEvent, window
 
 `Hover` works on any element. `Active`, `OnClick`, `Tooltip`, `OnDrag` and scrolling need an id, so they only exist after `ID`.
 
+A plain text tooltip needs no view type: `.Tooltip(gpui.TextTooltip("Copy", nil))`. Pass a `func(box *gpui.Div) *gpui.Div` instead of nil to restyle the box (D-TEXTTOOLTIP).
+
 ## Conditional styling
 
 `When` applies a function only if a condition is true. `WhenSome` applies it only if an `Option` has a value:

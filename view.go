@@ -590,3 +590,27 @@ func optionUnwrapMut[T any](o *Option[T]) *T {
 	}
 	return v
 }
+
+// TextTooltip returns a builder for Tooltip and HoverableTooltip that shows text, so a plain
+// string tooltip needs no view type of its own. style restyles the box; nil keeps the default
+// (translucent black, white small text, padding, rounded corners) (D-TEXTTOOLTIP).
+func TextTooltip(text SharedString, style func(box *Div) *Div) func(window *Window, cx *App) AnyView {
+	return func(_ *Window, cx *App) AnyView {
+		return AnyViewFromEntity(cx.New(func(*Context[textTooltipView]) *textTooltipView {
+			return &textTooltipView{text: text, style: style}
+		}))
+	}
+}
+
+type textTooltipView struct {
+	text  SharedString
+	style func(box *Div) *Div
+}
+
+func (v *textTooltipView) Render(*Window, *Context[textTooltipView]) IntoElement {
+	box := NewDiv().Px2().Py1().RoundedMd().Bg(Black().Opacity(0.85)).TextColor(White()).TextSm().Child(v.text)
+	if v.style != nil {
+		box = v.style(box)
+	}
+	return box
+}

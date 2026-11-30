@@ -74,7 +74,7 @@ Fix: bind it to a `gpui.Styled` with the small `styled` helper from [Elements an
 
 Element `OnAction` wants `func(action A, window, cx)` with the action by value. `cx.Listener` produces `func(action *A, window, cx)`.
 
-Fix: the `actionListener` adapter from [Actions, keymaps and focus](actions-keymaps-focus.md#handle-actions).
+Fix: `cx.ListenerValue`, which takes the argument by value (it also fits `OnHover`'s `func(hovered bool, window, cx)`), or the `actionListener` adapter from [Actions, keymaps and focus](actions-keymaps-focus.md#handle-actions).
 
 ### Context-generic code
 

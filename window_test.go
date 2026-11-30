@@ -2952,3 +2952,39 @@ func TestWindow_HitboxMouseListenerRespectsClipping(t *testing.T) {
 		}
 	})
 }
+
+type textTooltipTestView struct {
+	hovered []bool
+}
+
+func (v *textTooltipTestView) Render(_ *Window, cx *Context[textTooltipTestView]) IntoElement {
+	return NewDiv().Size(Px(400)).Child(
+		NewDiv().ID("target").W(Px(100)).H(Px(30)).
+			OnHover(cx.ListenerValue(func(this *textTooltipTestView, hovered bool, _ *Window, _ *Context[textTooltipTestView]) {
+				this.hovered = append(this.hovered, hovered)
+			})).
+			Tooltip(TextTooltip("Hello", func(box *Div) *Div { return box.DebugSelector(func() string { return "TIP" }) })),
+	)
+}
+
+func TestWindow_TextTooltipAndListenerValue(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(*Window, *Context[textTooltipTestView]) *textTooltipTestView { return &textTooltipTestView{} })
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(NewPoint(Px(50), Px(15)), None[MouseButton](), Modifiers{})
+		tc.Cx().Executor().AdvanceClock(defaultTooltipShowDelay)
+		cx.RunUntilParked()
+		if _, ok := cx.DebugBounds("TIP"); !ok {
+			t.Fatal("text tooltip not shown")
+		}
+		cx.SimulateMouseMove(NewPoint(Px(300), Px(300)), None[MouseButton](), Modifiers{})
+		cx.RunUntilParked()
+		var hovered []bool
+		cx.Update(func(_ *Window, cx *App) { hovered = view.Read(cx).hovered })
+		if !slices.Equal(hovered, []bool{true, false}) {
+			t.Fatalf("hover events = %v, want [true false]", hovered)
+		}
+	})
+}
