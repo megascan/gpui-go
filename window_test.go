@@ -2460,3 +2460,361 @@ func TestWindow_SpreadCornerRadii(t *testing.T) {
 		}
 	}
 }
+
+type focusNavView struct {
+	handles map[string]FocusHandle
+	order   []string
+	onKey   func(event *KeyDownEvent, window *Window, cx *App)
+}
+
+func newFocusNavView(cx *Context[focusNavView], createOrder []string, paintOrder []string) *focusNavView {
+	v := &focusNavView{handles: map[string]FocusHandle{}, order: paintOrder}
+	for _, key := range createOrder {
+		v.handles[key] = cx.FocusHandle().WithTabStop(true)
+	}
+	return v
+}
+
+func (v *focusNavView) Drop(*App) {
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *focusNavView) Render(*Window, *Context[focusNavView]) IntoElement {
+	root := NewDiv().Size(Px(400)).Flex().FlexCol()
+	if v.onKey != nil {
+		root = root.OnKeyDown(v.onKey)
+	}
+	for _, key := range v.order {
+		root = root.Child(NewDiv().H(Px(20)).TrackFocus(v.handles[key]))
+	}
+	return root
+}
+
+func focusNavFocusedKey(v *focusNavView, window *Window) string {
+	for key, h := range v.handles {
+		if h.IsFocused(window) {
+			return key
+		}
+	}
+	return ""
+}
+
+func TestWindow_EqualTabIndicesFollowPaintOrder(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"body1", "body2", "header"}, []string{"header", "body1", "body2"})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var got []string
+		for range 4 {
+			cx.Update(func(window *Window, cx *App) { window.FocusNext(cx) })
+			cx.RunUntilParked()
+			cx.Update(func(window *Window, cx *App) { got = append(got, focusNavFocusedKey(view.Read(cx), window)) })
+		}
+		want := []string{"header", "body1", "body2", "header"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("FocusNext order = %v, want %v", got, want)
+		}
+	})
+}
+
+func focusNavKeys(t *testing.T, cx *VisualTestContext, view Entity[focusNavView], keys ...string) []string {
+	t.Helper()
+	var got []string
+	for _, k := range keys {
+		cx.SimulateKeystrokes(k)
+		cx.Update(func(window *Window, cx *App) { got = append(got, focusNavFocusedKey(view.Read(cx), window)) })
+	}
+	return got
+}
+
+func TestWindow_TabMovesFocusByDefault(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		got := focusNavKeys(t, cx, view, "tab", "tab", "shift-tab", "shift-tab", "shift-tab")
+		want := []string{"a", "b", "a", "c", "b"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("focus after keys = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestWindow_TabNavigationCanBeDisabled(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(window *Window, cx *Context[focusNavView]) *focusNavView {
+			window.SetTabNavigation(false)
+			return newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if got := focusNavKeys(t, cx, view, "tab"); got[0] != "" {
+			t.Fatalf("focus = %q with tab navigation off, want none", got[0])
+		}
+		cx.Update(func(window *Window, _ *App) {
+			if window.TabNavigation() {
+				t.Fatal("TabNavigation() = true after SetTabNavigation(false)")
+			}
+		})
+	})
+}
+
+func TestWindow_HandledTabDoesNotMoveFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tabs := 0
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			v := newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+			v.onKey = func(event *KeyDownEvent, _ *Window, cx *App) {
+				if event.Keystroke.Key == "tab" {
+					tabs++
+					cx.StopPropagation()
+				}
+			}
+			return v
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).handles["a"], cx) })
+		cx.RunUntilParked()
+
+		if got := focusNavKeys(t, cx, view, "tab"); got[0] != "a" || tabs != 1 {
+			t.Fatalf("focus = %q, listener saw %d tabs; want a, 1", got[0], tabs)
+		}
+	})
+}
+
+func TestWindow_TabBindingWinsOverDefault(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+		})
+		defer view.Release()
+		actions := 0
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{NewKeyBinding("tab", interactiveTestAction{}, None[string]())})
+			cx.OnAction(func(interactiveTestAction, *App) { actions++ })
+		})
+		cx.RunUntilParked()
+
+		if got := focusNavKeys(t, cx, view, "tab"); got[0] != "" || actions != 1 {
+			t.Fatalf("focus = %q, actions = %d; want none, 1", got[0], actions)
+		}
+	})
+}
+
+type revealView struct {
+	renders int
+	handles []FocusHandle
+	scroll  ScrollHandle
+	padding Edges[Pixels]
+}
+
+func newRevealView(cx *Context[revealView], n int, padding Edges[Pixels]) *revealView {
+	v := &revealView{scroll: NewScrollHandle(), padding: padding}
+	for range n {
+		v.handles = append(v.handles, cx.FocusHandle().WithTabStop(true))
+	}
+	return v
+}
+
+func (v *revealView) Drop(*App) {
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *revealView) Render(*Window, *Context[revealView]) IntoElement {
+	v.renders++
+	list := NewDiv().ID("list").W(Px(200)).H(Px(100)).Flex().FlexCol().OverflowYScroll().TrackScroll(v.scroll).ScrollPadding(v.padding)
+	for _, h := range v.handles {
+		list = list.Child(NewDiv().H(Px(40)).FlexShrink0().TrackFocus(h))
+	}
+	return NewDiv().Size(Px(400)).Child(list)
+}
+
+func revealOffsets(t *testing.T, cx *VisualTestContext, view Entity[revealView], keys ...string) []Pixels {
+	t.Helper()
+	var got []Pixels
+	for _, k := range keys {
+		cx.SimulateKeystrokes(k)
+		cx.Update(func(_ *Window, cx *App) { got = append(got, view.Read(cx).scroll.Offset().Y) })
+	}
+	return got
+}
+
+func TestWindow_KeyboardFocusScrollsIntoView(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[revealView]) *revealView {
+			return newRevealView(cx, 10, Edges[Pixels]{Bottom: Px(20)})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		got := revealOffsets(t, cx, view, "tab", "tab", "tab", "tab", "shift-tab", "shift-tab", "shift-tab")
+		want := []Pixels{0, 0, -40, -80, -80, -40, 0}
+		if !slices.Equal(got, want) {
+			t.Fatalf("scroll offsets = %v, want %v", got, want)
+		}
+	})
+}
+
+func TestWindow_MouseFocusDoesNotScrollButScrollIntoViewDoes(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[revealView]) *revealView {
+			return newRevealView(cx, 10, Edges[Pixels]{})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		offset := func() Pixels {
+			return cx.UpdateR(func(_ *Window, cx *App) Pixels { return view.Read(cx).scroll.Offset().Y })
+		}
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).handles[5], cx) })
+		cx.RunUntilParked()
+		if got := offset(); got != 0 {
+			t.Fatalf("offset after mouse-modality focus = %v, want 0", got)
+		}
+		cx.Update(func(window *Window, cx *App) { window.ScrollIntoView(view.Read(cx).handles[5]) })
+		cx.RunUntilParked()
+		if got := offset(); got != Px(-140) {
+			t.Fatalf("offset after ScrollIntoView = %v, want -140", got)
+		}
+		cx.Update(func(window *Window, cx *App) { window.ScrollIntoView(view.Read(cx).handles[9]) })
+		cx.RunUntilParked()
+		if got := offset(); got != Px(-300) {
+			t.Fatalf("offset after ScrollIntoView(last) = %v, want -300", got)
+		}
+	})
+}
+
+func TestWindow_ScrollFocusIntoViewCanBeDisabled(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(window *Window, cx *Context[revealView]) *revealView {
+			window.SetScrollFocusIntoView(false)
+			return newRevealView(cx, 10, Edges[Pixels]{})
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		got := revealOffsets(t, cx, view, "tab", "tab", "tab", "tab")
+		if !slices.Equal(got, []Pixels{0, 0, 0, 0}) {
+			t.Fatalf("scroll offsets = %v with reveal off, want all 0", got)
+		}
+	})
+}
+
+type revealNestedView struct {
+	handles []FocusHandle
+	outer   ScrollHandle
+	inner   ScrollHandle
+}
+
+func (v *revealNestedView) Drop(*App) {
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *revealNestedView) Render(*Window, *Context[revealNestedView]) IntoElement {
+	inner := NewDiv().ID("inner").W(Px(200)).H(Px(100)).FlexShrink0().Flex().FlexCol().OverflowYScroll().TrackScroll(v.inner)
+	for _, h := range v.handles {
+		inner = inner.Child(NewDiv().H(Px(40)).FlexShrink0().TrackFocus(h))
+	}
+	outer := NewDiv().ID("outer").W(Px(200)).H(Px(100)).Flex().FlexCol().OverflowYScroll().TrackScroll(v.outer).
+		Child(NewDiv().H(Px(150)).FlexShrink0()).
+		Child(inner)
+	return NewDiv().Size(Px(400)).Child(outer)
+}
+
+func TestWindow_ScrollIntoViewAdjustsNestedContainers(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[revealNestedView]) *revealNestedView {
+			v := &revealNestedView{outer: NewScrollHandle(), inner: NewScrollHandle()}
+			for range 5 {
+				v.handles = append(v.handles, cx.FocusHandle())
+			}
+			return v
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.Update(func(window *Window, cx *App) { window.ScrollIntoView(view.Read(cx).handles[3]) })
+		cx.RunUntilParked()
+		cx.Update(func(_ *Window, cx *App) {
+			v := view.Read(cx)
+			if inner, outer := v.inner.Offset().Y, v.outer.Offset().Y; inner != Px(-60) || outer != Px(-150) {
+				t.Fatalf("inner, outer offsets = %v, %v; want -60, -150", inner, outer)
+			}
+		})
+	})
+}
+
+type revealCachedRoot struct {
+	list    Entity[revealView]
+	counter Entity[revealCounter]
+}
+
+type revealCounter struct{ n int }
+
+func (c *revealCounter) Render(*Window, *Context[revealCounter]) IntoElement {
+	return NewDiv().H(Px(10)).W(Px(float32(10 + c.n%2)))
+}
+
+func (r *revealCachedRoot) Drop(*App) {
+	r.list.Release()
+	r.counter.Release()
+}
+
+func (r *revealCachedRoot) Render(*Window, *Context[revealCachedRoot]) IntoElement {
+	var listStyle, counterStyle StyleRefinement
+	divTestStyled(&listStyle).W(Px(400))
+	divTestStyled(&listStyle).H(Px(200))
+	divTestStyled(&counterStyle).H(Px(10))
+	return NewDiv().Size(Px(400)).Flex().FlexCol().
+		Child(r.counter.Clone().Cached(counterStyle)).
+		Child(r.list.Clone().Cached(listStyle))
+}
+
+func TestWindow_ScrollIntoViewSurvivesReusedCachedView(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		root, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[revealCachedRoot]) *revealCachedRoot {
+			return &revealCachedRoot{
+				list:    cx.New(func(cx *Context[revealView]) *revealView { return newRevealView(cx, 10, Edges[Pixels]{}) }),
+				counter: cx.New(func(*Context[revealCounter]) *revealCounter { return &revealCounter{} }),
+			}
+		})
+		defer root.Release()
+		cx.RunUntilParked()
+
+		var list Entity[revealView]
+		renders := 0
+		cx.Update(func(_ *Window, cx *App) {
+			list = root.Read(cx).list.Clone()
+			renders = list.Read(cx).renders
+			root.Read(cx).counter.Update(cx, func(c *revealCounter, cx *Context[revealCounter]) { c.n++; cx.Notify() })
+		})
+		defer list.Release()
+		cx.RunUntilParked()
+		gotRenders, targets := 0, 0
+		cx.Update(func(window *Window, cx *App) {
+			gotRenders, targets = list.Read(cx).renders, len(window.renderedFrame.focusTargets)
+		})
+		if gotRenders != renders || targets != 10 {
+			t.Fatalf("list renders %d -> %d, focus targets %d; want reused (no render) with 10 targets", renders, gotRenders, targets)
+		}
+
+		got := revealOffsets(t, cx, list, "tab", "tab", "tab")
+		if want := []Pixels{0, 0, -20}; !slices.Equal(got, want) {
+			t.Fatalf("scroll offsets = %v, want %v", got, want)
+		}
+	})
+}

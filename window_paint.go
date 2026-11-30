@@ -319,8 +319,117 @@ func (w *Window) Focus(handle FocusHandle, cx *App) {
 	w.syncNativeViewFocus()
 	w.focusGeneration++
 	w.clearPendingKeystrokes(cx)
+	if !w.revealFocusDisabled && w.lastInputModality == inputModalityKeyboard {
+		w.scrollIntoView(handle.id)
+	}
 
 	w.Refresh()
+}
+
+// ScrollIntoView scrolls every scroll container around the element that tracks handle, innermost
+// first, by the least amount that makes the element visible inside the container's
+// ScrollPadding, as the browser's scrollIntoView({block: "nearest", inline: "nearest"}) does.
+// An element taller or wider than the container is aligned to its start. It uses the element's
+// bounds from the last frame; an element that was not painted yet is revealed after the next
+// frame. Only scrolling div containers (OverflowScroll) are adjusted, not list elements
+// (D-FOCUSREVEAL).
+func (w *Window) ScrollIntoView(handle FocusHandle) {
+	w.scrollIntoView(handle.id)
+}
+
+// SetScrollFocusIntoView turns off (or back on) scrolling the focused element into view when
+// focus moves while the last input came from the keyboard. It is on by default (D-FOCUSREVEAL).
+func (w *Window) SetScrollFocusIntoView(enabled bool) {
+	w.revealFocusDisabled = !enabled
+}
+
+// ScrollFocusIntoView reports whether keyboard focus changes scroll the focused element into
+// view.
+func (w *Window) ScrollFocusIntoView() bool {
+	return !w.revealFocusDisabled
+}
+
+func (w *Window) scrollIntoView(id FocusID) {
+	if !w.revealFocusTarget(id) {
+		w.pendingReveal = Some(id)
+	}
+}
+
+func (w *Window) revealFocusTarget(id FocusID) bool {
+	targets := w.renderedFrame.focusTargets
+	for i := len(targets) - 1; i >= 0; i-- {
+		if targets[i].id != id {
+			continue
+		}
+		if targets[i].reveal() {
+			w.Refresh()
+		}
+		return true
+	}
+	return false
+}
+
+func (w *Window) revealPendingFocus() {
+	if id, ok := w.pendingReveal.Take().Get(); ok {
+		w.revealFocusTarget(id)
+	}
+}
+
+type revealScroller struct {
+	offset   *Point[Pixels]
+	captured Point[Pixels]
+	max      Point[Pixels]
+	viewport Bounds[Pixels]
+	scrollX  bool
+	scrollY  bool
+}
+
+type focusTarget struct {
+	id        FocusID
+	bounds    Bounds[Pixels]
+	scrollers []revealScroller
+}
+
+func (t *focusTarget) reveal() bool {
+	rect := t.bounds
+	for _, s := range t.scrollers {
+		rect.Origin = rect.Origin.Add(s.offset.Sub(s.captured))
+	}
+	changed := false
+	for k := len(t.scrollers) - 1; k >= 0; k-- {
+		s := t.scrollers[k]
+		viewport := s.viewport
+		for _, outer := range t.scrollers[:k] {
+			viewport.Origin = viewport.Origin.Add(outer.offset.Sub(outer.captured))
+		}
+		old := *s.offset
+		next := old
+		if s.scrollX {
+			next.X = clampPixels(old.X+revealDelta(rect.Left(), rect.Right(), viewport.Left(), viewport.Right()), -s.max.X, Px(0.))
+		}
+		if s.scrollY {
+			next.Y = clampPixels(old.Y+revealDelta(rect.Top(), rect.Bottom(), viewport.Top(), viewport.Bottom()), -s.max.Y, Px(0.))
+		}
+		if next == old {
+			continue
+		}
+		*s.offset = next
+		rect.Origin = rect.Origin.Add(next.Sub(old))
+		changed = true
+	}
+	return changed
+}
+
+func revealDelta(start, end, viewStart, viewEnd Pixels) Pixels {
+	switch {
+	case start < viewStart && end > viewEnd:
+		return 0
+	case start < viewStart || end-start > viewEnd-viewStart:
+		return viewStart - start
+	case end > viewEnd:
+		return viewEnd - end
+	}
+	return 0
 }
 
 // Blur removes focus from all elements within the window.
@@ -1302,6 +1411,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	w.resetCursorStyle(cx)
 	w.refreshing = false
 	w.invalidator.setPhase(drawPhaseNone)
+	w.revealPendingFocus()
 	if w.focus != focusBeforeListeners {
 		w.Refresh()
 	}
@@ -1667,6 +1777,7 @@ func (w *Window) prepaintIndex() prepaintStateIndex {
 		deferredDrawsIndex:         len(w.nextFrame.deferredDraws),
 		dispatchTreeIndex:          w.nextFrame.dispatchTree.len(),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
+		focusTargetsIndex:          len(w.nextFrame.focusTargets),
 		lineLayoutIndex:            w.textSystem.layoutIndex(),
 	}
 }
@@ -1679,6 +1790,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
+	w.nextFrame.focusTargets = append(w.nextFrame.focusTargets, w.renderedFrame.focusTargets[start.focusTargetsIndex:end.focusTargetsIndex]...)
 	w.textSystem.reuseLayouts(start.lineLayoutIndex, end.lineLayoutIndex)
 
 	reusedSubtree := w.nextFrame.dispatchTree.reuseSubtree(

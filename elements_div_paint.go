@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"time"
 	"weak"
 
@@ -298,6 +299,14 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		}
 	}
 
+	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && len(window.revealScrollers) != 0 {
+		window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
+			id:        focusHandle.id,
+			bounds:    bounds,
+			scrollers: slices.Clone(window.revealScrollers),
+		})
+	}
+
 	if i.reportActiveDescendantFocus && window.a11y.isActive() {
 		if globalID != nil {
 			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
@@ -338,7 +347,18 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 					hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
 				}
 
-				scrollOffset := i.clampScrollPosition(bounds, style, window, cx)
+				scrollOffset, scrollMax := i.clampScrollPosition(bounds, style, window, cx)
+				if i.scrollOffset != nil {
+					window.revealScrollers = append(window.revealScrollers, revealScroller{
+						offset:   i.scrollOffset,
+						captured: scrollOffset,
+						max:      scrollMax,
+						viewport: bounds.Extend(i.scrollPadding.Map(func(edge Pixels) Pixels { return -edge })),
+						scrollX:  style.Overflow.X == OverflowScroll,
+						scrollY:  style.Overflow.Y == OverflowScroll,
+					})
+					defer func() { window.revealScrollers = window.revealScrollers[:len(window.revealScrollers)-1] }()
+				}
 				return window.withElementOpacity(style.Opacity, func(window *Window) R {
 					return f(style, scrollOffset, hitbox, window, cx)
 				})
@@ -393,9 +413,9 @@ func clampPixels(value, min, max Pixels) Pixels {
 	return value
 }
 
-func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style, window *Window, _ *App) Point[Pixels] {
+func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style, window *Window, _ *App) (Point[Pixels], Point[Pixels]) {
 	if i.scrollOffset == nil {
-		return Point[Pixels]{}
+		return Point[Pixels]{}, Point[Pixels]{}
 	}
 	scrollOffset := i.scrollOffset
 	scrollToBottom := false
@@ -428,7 +448,7 @@ func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style,
 		scrollHandle.state.bounds = bounds
 	}
 
-	return *scrollOffset
+	return *scrollOffset, scrollMax
 }
 
 // Paint paints this element according to this interactivity state's configured styles and binds
