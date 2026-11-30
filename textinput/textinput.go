@@ -93,6 +93,7 @@ type TextInput struct {
 	selecting  bool
 
 	caretOn    bool
+	imeStale   bool
 	wasFocused bool
 	epoch      uint64
 	blinking   bool
@@ -147,9 +148,11 @@ func (t *TextInput) Text() string { return t.model.Text() }
 // Model returns the editing model for reading; change it through TextInput methods.
 func (t *TextInput) Model() Model { return t.model }
 
-// SetText replaces the text and puts the caret at the end. It does not emit ChangedEvent.
+// SetText replaces the text and puts the caret at the end. It does not emit ChangedEvent; the
+// platform IME is told about the change on the next render.
 func (t *TextInput) SetText(text string, cx *gpui.Context[TextInput]) {
 	t.model.SetText(text)
+	t.imeStale = true
 	t.touch()
 	cx.Notify()
 }
@@ -216,6 +219,10 @@ func (t *TextInput) state(window *gpui.Window) State {
 // Render renders the input.
 func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpui.IntoElement {
 	state := t.state(window)
+	if t.imeStale {
+		t.imeStale = false
+		window.NotifyTextInputChanged(t.focus)
+	}
 	if state.Focused && !t.wasFocused {
 		t.touch()
 	}
@@ -329,7 +336,7 @@ func onKeyDown(weak gpui.WeakEntity[TextInput], ev *gpui.KeyDownEvent, window *g
 func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.Context[TextInput]) bool {
 	k := ev.Keystroke
 	m := k.Modifiers
-	if _, _, ok := t.model.Marked(); ok || m.Function {
+	if _, _, ok := t.model.Marked(); ok {
 		return false
 	}
 	mac := cx.PlatformInfo().IsMac()

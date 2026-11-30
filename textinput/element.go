@@ -91,16 +91,18 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 	fontSize := style.FontSize.ToPixels(window.RemSize())
 	line := window.TextSystem().ShapeLine(gpui.SharedString(text), fontSize, runs, gpui.None[gpui.Pixels]())
 
+	focused := t.focus.IsFocused(window)
 	caretW := t.style.CaretWidth
 	if caretW <= 0 {
 		caretW = gpui.Px(1.5)
 	}
-	focused := t.focus.IsFocused(window)
 	scroll := gpui.Px(0)
 	caretX := gpui.Px(0)
 	if t.model.Text() != "" {
 		caretX = line.XForIndex(t.model.Head())
-		scroll = scrollFor(caretX, line.Width(), bounds.Size.Width-caretW, t.scroll)
+		if focused {
+			scroll = scrollFor(caretX, line.Width(), bounds.Size.Width-caretW, t.scroll)
+		}
 	}
 	origin := bounds.Left() - scroll
 	state := textPrepaint{ok: true, line: line, lineText: text, scroll: scroll, focused: focused, selecting: t.selecting}

@@ -11,10 +11,11 @@ func TestForm_TypeAndSubmit(t *testing.T) {
 		view, cx := tc.Cx().AddWindowView(NewForm)
 		defer view.Release()
 		cx.SimulateInput("Night mode")
-		cx.SimulateKeystrokes("ctrl-backspace enter")
+		cx.SimulateKeystrokes("ctrl-backspace enter down")
 		cx.Update(func(_ *gpui.Window, cx *gpui.App) {
-			if got := view.Read(cx).saved; got != "Night " {
-				t.Fatalf("saved = %q, want %q", got, "Night ")
+			f := view.Read(cx)
+			if f.saved != "Night " || !f.jumped {
+				t.Fatalf("saved = %q, jumped = %v", f.saved, f.jumped)
 			}
 		})
 	})

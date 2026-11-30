@@ -12,6 +12,7 @@ type Form struct {
 	subs   []gpui.Subscription
 	saved  string
 	closed bool
+	jumped bool
 }
 
 // NewForm builds the form and focuses the field.
@@ -45,6 +46,19 @@ func NewForm(window *gpui.Window, cx *gpui.Context[Form]) *Form {
 			cx.Notify()
 		}),
 	)
+	weak := cx.WeakEntity()
+	name.Update(cx, func(t *textinput.TextInput, _ *gpui.Context[textinput.TextInput]) {
+		t.SetKeyInterceptor(func(ev *gpui.KeyDownEvent, _ *gpui.Window, cx *gpui.App) bool {
+			if ev.Keystroke.Key != "down" {
+				return false
+			}
+			_ = weak.Update(cx, func(f *Form, cx *gpui.Context[Form]) {
+				f.jumped = true
+				cx.Notify()
+			})
+			return true
+		})
+	})
 	name.Read(cx.App).Focus(window, cx.App)
 	return f
 }

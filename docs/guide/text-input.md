@@ -27,7 +27,7 @@ name := cx.New(func(cx *gpui.Context[textinput.TextInput]) *textinput.TextInput 
 | `AriaLabel` | accessible name |
 | `NoTabStop`, `TabIndex` | tab navigation (the field is a tab stop by default) |
 
-Change it later with `SetText` (no `ChangedEvent`), `SetPlaceholder`, `SetMaxRunes`, `SetStyle`, `SetAriaLabel`, `SelectAll`, `SetSelection` and `Focus`, all through `input.Update`.
+Change it later with `SetText` (no `ChangedEvent`; the IME is updated on the next render), `SetPlaceholder`, `SetMaxRunes`, `SetStyle`, `SetAriaLabel`, `SelectAll`, `SetSelection` and `Focus`, all through `input.Update`.
 
 ## Events
 
@@ -46,7 +46,7 @@ cx.Subscribe(name, func(f *Form, _ gpui.Entity[textinput.TextInput], ev *textinp
 
 ## Keys
 
-The input handles keys in its own key-down listener, so the app needs no key bindings:
+The input handles keys in its own key-down listener, so the app does not need to register any key bindings for it:
 
 | Keys (Linux, Windows) | macOS | Action |
 |---|---|---|
@@ -62,17 +62,30 @@ The input handles keys in its own key-down listener, so the app needs no key bin
 
 Pasted text has its line breaks removed and tabs turned into spaces. Typed text goes through the platform input handler, which is also how IME preedit and commit arrive. Tab, Up, Down and any key the input does not use keep propagating, so focus navigation and the app's own keys still work.
 
-To handle a key before the input does, install an interceptor. Return true to consume the key:
+To handle a key before the input does, install an interceptor. Return true to consume the key. The form in the snippet moves on when Down is pressed:
 
 ```go
-input.Update(cx, func(t *textinput.TextInput, _ *gpui.Context[textinput.TextInput]) {
-	t.SetKeyInterceptor(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) bool {
-		return ev.Keystroke.Key == "down" && moveToFirstResult(window, cx)
+weak := cx.WeakEntity()
+name.Update(cx, func(t *textinput.TextInput, _ *gpui.Context[textinput.TextInput]) {
+	t.SetKeyInterceptor(func(ev *gpui.KeyDownEvent, _ *gpui.Window, cx *gpui.App) bool {
+		if ev.Keystroke.Key != "down" {
+			return false
+		}
+		_ = weak.Update(cx, func(f *Form, cx *gpui.Context[Form]) {
+			f.jumped = true
+			cx.Notify()
+		})
+		return true
 	})
 })
 ```
 
 The interceptor runs outside the input's update, so it may update the input. `CaptureKeyDown` on an ancestor element also sees keys first.
+
+Two dispatch rules matter for hosts:
+
+- Key bindings run before any key-down listener. A binding on Enter, Escape or a letter that matches while the field is focused takes the key away from the field, so scope such bindings to a key context the field is not in, or check focus in the handler.
+- A typed character reaches the platform input handler only after every key-down listener on the focus path has let it through. An ancestor's `OnKeyDown` therefore sees each character typed into the field. If the ancestor uses plain letters as shortcuts, skip them while a field is focused.
 
 ## Mouse
 
