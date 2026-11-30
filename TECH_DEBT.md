@@ -17,6 +17,16 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
+| TEXTINPUT | textinput | gaps in the single-line text input |
+
+## TEXTINPUT
+
+Package textinput (Go-only, no upstream file) still lacks:
+- Undo/redo, multi-line editing, password masking, read-only/disabled state, right-to-left caret movement (movement is logical; bidi visual order untested).
+- Accessibility: value, placeholder, label and SetValue only. Caret and selection are not exposed (no text-run child nodes), so ActionSetTextSelection and ActionReplaceSelectedText are not handled.
+- Drag selection extends by grapheme, not by word after a double click.
+- IME tested only through EntityInputHandler calls in unit tests and SimulateInput. YOU: check preedit, commit and candidate window placement with fcitx5/ibus on Wayland and X11, and with Windows IME and macOS input sources.
+- Keys are matched in an OnKeyDown listener, not as rebindable actions; hosts change behaviour through SetKeyInterceptor.
 
 ## L-WGPUVER
 

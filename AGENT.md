@@ -32,6 +32,9 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Git: branch feat/port (base dev); only exit/CI stages commit and push, only paths of stages with a `.done` file; never `git add -A`, force-push or Co-Authored-By. Apple/iOS paths first committed by M4-ci-macos, Windows by M4-ci-windows.
 - Known limits: L-GLYPH, L-JPEG, L-SVGTEXT, L-WGPUVER, L-WEBTHREADS (cite as `dev:L-x` / `n/a:L-x`).
 
+## Go-only packages
+- `textinput/`: single-line text input (TextInput view + pure Model). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
+
 ## State after M0-exit
 - Headless core complete: root package, scheduler, sumtree, collections, gpuiutil, refineable, a11y, jsonschema, internal/{taffy,lyon,etagere}. M0 parity rows are done / dev / n/a or `blocked:<M3 stage>` (profiler journal/hang, bench context, root capture, inspector reflection).
 - `stubs.go` holds only profiler-hang, journal, debug-overlay and visual-test symbols; M3-root-capture deletes it.
