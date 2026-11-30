@@ -2818,3 +2818,83 @@ func TestWindow_ScrollIntoViewSurvivesReusedCachedView(t *testing.T) {
 		}
 	})
 }
+
+type resizeThenView struct{}
+
+func (*resizeThenView) Render(*Window, *Context[resizeThenView]) IntoElement { return NewDiv() }
+
+func TestWindow_ResizeThenCallsBackWhenThePlatformAppliesTheSize(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(*Window, *Context[resizeThenView]) *resizeThenView { return &resizeThenView{} })
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var calls []Size[Pixels]
+		want := NewSize(Px(321), Px(234))
+		cx.Update(func(window *Window, cx *App) {
+			window.ResizeThen(want, cx, func(size Size[Pixels], _ *Window, _ *App) { calls = append(calls, size) })
+		})
+		cx.RunUntilParked()
+		if len(calls) != 0 {
+			t.Fatalf("applied ran before the platform resized: %v", calls)
+		}
+		cx.SimulateResize(want)
+		cx.RunUntilParked()
+		cx.SimulateResize(NewSize(Px(500), Px(500)))
+		cx.RunUntilParked()
+		if !slices.Equal(calls, []Size[Pixels]{want}) {
+			t.Fatalf("applied calls = %v, want one with %v", calls, want)
+		}
+	})
+}
+
+func TestWindow_ResizeThenReportsAConstrainedSize(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(*Window, *Context[resizeThenView]) *resizeThenView { return &resizeThenView{} })
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var calls []Size[Pixels]
+		got := NewSize(Px(300), Px(200))
+		cx.Update(func(window *Window, cx *App) {
+			window.ResizeThen(NewSize(Px(900), Px(900)), cx, func(size Size[Pixels], _ *Window, _ *App) { calls = append(calls, size) })
+		})
+		cx.SimulateResize(got)
+		cx.RunUntilParked()
+		if !slices.Equal(calls, []Size[Pixels]{got}) {
+			t.Fatalf("applied calls = %v, want one with %v", calls, got)
+		}
+	})
+}
+
+func TestWindow_ResizeThenToTheCurrentSizeAndTimeout(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(*Window, *Context[resizeThenView]) *resizeThenView { return &resizeThenView{} })
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var current Size[Pixels]
+		var same, refused []Size[Pixels]
+		cx.Update(func(window *Window, cx *App) {
+			current = window.ViewportSize()
+			window.ResizeThen(current, cx, func(size Size[Pixels], _ *Window, _ *App) { same = append(same, size) })
+		})
+		cx.RunUntilParked()
+		if !slices.Equal(same, []Size[Pixels]{current}) {
+			t.Fatalf("same-size applied calls = %v, want one with %v", same, current)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			window.ResizeThen(NewSize(Px(10), Px(10)), cx, func(size Size[Pixels], _ *Window, _ *App) { refused = append(refused, size) })
+		})
+		cx.RunUntilParked()
+		if len(refused) != 0 {
+			t.Fatalf("applied ran before the timeout: %v", refused)
+		}
+		tc.Cx().Executor().AdvanceClock(ResizeTimeout)
+		cx.RunUntilParked()
+		if len(refused) != 1 {
+			t.Fatalf("applied calls after the timeout = %v, want one", refused)
+		}
+	})
+}

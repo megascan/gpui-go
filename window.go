@@ -1311,6 +1311,7 @@ type Window struct {
 	revealFocusDisabled        bool
 	revealScrollers            []revealScroller
 	pendingReveal              Option[FocusID]
+	resizeWaiters              []*resizeWaiter
 	touchGestures              *touchGestureRecognizer
 	touchPredictionEnabled     bool
 	longPressTimer             *Task[struct{}]

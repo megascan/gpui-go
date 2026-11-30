@@ -749,6 +749,7 @@ func (w *Window) BoundsChanged(cx *App) {
 	w.Refresh()
 
 	w.boundsObservers.retain(func(callback *anyObserver) bool { return (*callback)(w, cx) })
+	w.resolveResizeWaiters(cx)
 }
 
 func windowDisplayChanged(handle AnyWindowHandle, cx *App) {
@@ -837,6 +838,60 @@ func (w *Window) PaintedUnderlines() []Underline {
 // Resize sets the content size of the window.
 func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
+}
+
+// ResizeTimeout is how long ResizeThen waits for the platform to apply a size before it calls
+// back with the size the window has.
+const ResizeTimeout = time.Second
+
+// ResizeThen asks the platform for a new content size, like Resize, and calls applied once the
+// platform has applied a size: on the first bounds change that leaves the size the window had
+// when ResizeThen was called (Wayland configure, X11 ConfigureNotify, Windows WM_SIZE). The size
+// passed is the window's content size then, which can differ from size when the compositor or
+// window manager constrains it. When the window already has size, applied runs after the current
+// effect cycle. When nothing changes within ResizeTimeout (a tiling compositor refusing the
+// size), applied runs with the unchanged size. applied runs at most once (D-RESIZEDONE).
+func (w *Window) ResizeThen(size Size[Pixels], cx *App, applied func(size Size[Pixels], window *Window, cx *App)) {
+	if w.viewportSize == size {
+		handle := w.handle
+		cx.Defer(func(cx *App) {
+			_ = handle.Update(cx, func(_ AnyView, window *Window, cx *App) { applied(window.viewportSize, window, cx) })
+		})
+		w.platformWindow.Resize(size)
+		return
+	}
+	waiter := &resizeWaiter{from: w.viewportSize, applied: applied}
+	waiter.timeout = w.spawnWindowTask(cx, func(cx *AsyncWindowContext) {
+		_, _ = cx.BackgroundExecutor().Timer(ResizeTimeout).Await(cx)
+		_ = cx.Update(func(window *Window, cx *App) { window.resolveResizeWaiter(waiter, cx) })
+	})
+	w.resizeWaiters = append(w.resizeWaiters, waiter)
+	w.platformWindow.Resize(size)
+}
+
+type resizeWaiter struct {
+	from    Size[Pixels]
+	applied func(size Size[Pixels], window *Window, cx *App)
+	timeout *Task[struct{}]
+	done    bool
+}
+
+func (w *Window) resolveResizeWaiter(waiter *resizeWaiter, cx *App) {
+	if waiter.done {
+		return
+	}
+	waiter.done = true
+	w.resizeWaiters = slices.DeleteFunc(w.resizeWaiters, func(other *resizeWaiter) bool { return other == waiter })
+	waiter.applied(w.viewportSize, w, cx)
+}
+
+func (w *Window) resolveResizeWaiters(cx *App) {
+	for _, waiter := range slices.Clone(w.resizeWaiters) {
+		if w.viewportSize != waiter.from {
+			waiter.timeout.Cancel()
+			w.resolveResizeWaiter(waiter, cx)
+		}
+	}
 }
 
 // IsFullscreen reports whether the window is fullscreen.
