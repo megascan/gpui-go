@@ -561,6 +561,19 @@ func (s *WaylandWindowState) PrimaryOutputScale() int32 {
 	return scale
 }
 
+func outputsFrameRetryInterval(outputs map[ObjectID]Output) time.Duration {
+	interval := time.Duration(0)
+	for _, output := range outputs {
+		if refresh, ok := output.RefreshInterval.Get(); ok && refresh > 0 && (interval == 0 || refresh < interval) {
+			interval = refresh
+		}
+	}
+	if interval == 0 {
+		return frameRetryInterval
+	}
+	return interval
+}
+
 // Inset returns the client-side decoration inset.
 func (s *WaylandWindowState) Inset() gpui.Pixels {
 	switch s.decorations {
@@ -835,13 +848,13 @@ func (p WaylandWindowStatePtr) completeFrame() {
 		}
 
 		*p.frameLoop = frameLoopRetryScheduled
-		state.client.ScheduleFrameRetry(&state.surface.Proxy)
+		state.client.ScheduleFrameRetry(&state.surface.Proxy, outputsFrameRetryInterval(state.outputs))
 		return
 	}
 
 	if loop == frameLoopRescheduleRequested || state.redrawRequested {
 		*p.frameLoop = frameLoopRetryScheduled
-		state.client.ScheduleFrameRetry(&state.surface.Proxy)
+		state.client.ScheduleFrameRetry(&state.surface.Proxy, outputsFrameRetryInterval(state.outputs))
 		return
 	}
 

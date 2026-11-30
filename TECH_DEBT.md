@@ -21,6 +21,14 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | MOTION-OVERLAYS | root, platform, shaders | gaps in the Elf #2/#14/#18/#19/#20 fixes (transforms, presence, tooltips, reduce motion, clipped shadows) |
 | FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 | ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
+| FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
+
+## FRAME-PACING
+
+- X11 and Windows wake every vblank while a window is visible even when nothing animates (X11 refresh timer, Windows vsync thread + RedrawWindow), as upstream; the frame callback returns without drawing, but an idle window is not fully asleep. Wayland, macOS and web park.
+- X11: RandR CRTC rates are re-read only on RRScreenChange/RRCrtcChange; a window spanning two monitors follows the one it overlaps most. Under Xwayland a fully hidden window that still reports Visible can block in Fifo present (upstream has the same).
+- Windows: the vsync thread paces every window on `DwmFlush`, and its early-return fallback sleeps the primary monitor's interval (`DwmGetCompositionTimingInfo(0)`). A window on a secondary monitor with a different refresh rate may follow the primary's composition rate; unverified (OWNER-CHECKS FRAME PACING). Upstream uses the same scheme.
+- Wayland: throttled or failed-presentation retries use a timer at the fastest entered output's refresh, not a frame callback, so they are refresh-rate but not vblank-aligned. Animation frames themselves are frame-callback paced.
 
 ## TEXTINPUT
 

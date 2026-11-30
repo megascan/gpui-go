@@ -183,6 +183,7 @@ type X11ClientState struct {
 	resourceDatabase               *xrm.Database
 	atoms                          XcbAtoms
 	windows                        map[xproto.Window]*windowRef
+	crtcRefreshRates               gpui.Option[[]crtcRefreshRate]
 	mouseFocusedWindow             gpui.Option[xproto.Window]
 	keyboardFocusedWindow          gpui.Option[xproto.Window]
 	xkb                            *xkb.State
@@ -388,7 +389,9 @@ func X11ConnectionAttach(handle *common.LoopHandle, linuxCommon *common.LinuxCom
 	_ = xext.InitSync(conn.X)
 	dri3Err := xext.InitDri3(conn.X)
 	initExtensionsOnce.Unlock()
-	_ = randrErr
+	if randrErr == nil {
+		randr.SelectInput(conn.X, xproto.Setup(conn.X).Roots[0].Root, randr.NotifyMaskScreenChange|randr.NotifyMaskCrtcChange)
+	}
 
 	if xinputErr != nil {
 		return nil, fmt.Errorf("XInput XiQueryVersion failed: %w", xinputErr)
@@ -933,6 +936,12 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		if err := window.SetBounds(bounds); err != nil {
 			slog.Error(fmt.Errorf("X11: Failed to set window bounds: %w", err).Error())
+		}
+		c.s.updateRefreshRate(ev.Window)
+	case randr.ScreenChangeNotifyEvent, randr.NotifyEvent:
+		c.s.crtcRefreshRates = gpui.None[[]crtcRefreshRate]()
+		for xWindow := range c.s.windows {
+			c.s.updateRefreshRate(xWindow)
 		}
 	case xproto.PropertyNotifyEvent:
 		window, ok := c.getWindow(ev.Window)
@@ -1800,31 +1809,8 @@ func (s *X11ClientState) updateRefreshLoop(xWindow xproto.Window) {
 		}
 		windowRef.refreshState = &refreshState{periodic: true, refreshRate: rs.refreshRate, eventLoopToken: token}
 	default:
-		screenResources, err := checkedReply("Failed to get screen resources", replyOf(randr.GetScreenResourcesCurrent(s.conn.X, xWindow).Reply()))
-		if err != nil {
-			slog.Error(err.Error())
-			return
-		}
-		var modeInfo *randr.ModeInfo
-		for _, crtc := range screenResources.Crtcs {
-			crtcInfo, err := randr.GetCrtcInfo(s.conn.X, crtc, xproto.TimeCurrentTime).Reply()
-			if err != nil || crtcInfo == nil {
-				continue
-			}
-			for i := range screenResources.Modes {
-				if screenResources.Modes[i].Id == uint32(crtcInfo.Mode) {
-					modeInfo = &screenResources.Modes[i]
-					break
-				}
-			}
-			if modeInfo != nil {
-				break
-			}
-		}
-		var refreshRate time.Duration
-		if modeInfo != nil {
-			refreshRate = ModeRefreshRate(modeInfo)
-		} else {
+		refreshRate, ok := s.windowRefreshRate(xWindow).Get()
+		if !ok {
 			slog.Error("Failed to get screen mode info from xrandr, defaulting to 60hz refresh rate.")
 			refreshRate = time.Duration(1_000_000/60) * time.Microsecond
 		}
@@ -1833,6 +1819,108 @@ func (s *X11ClientState) updateRefreshLoop(xWindow xproto.Window) {
 		if !ok {
 			return
 		}
+		windowRef.refreshState = &refreshState{periodic: true, refreshRate: refreshRate, eventLoopToken: token}
+	}
+}
+
+type crtcRefreshRate struct {
+	bounds      gpui.Bounds[int32]
+	refreshRate time.Duration
+}
+
+func (s *X11ClientState) refreshRates() []crtcRefreshRate {
+	if rates, ok := s.crtcRefreshRates.Get(); ok {
+		return rates
+	}
+	root := xproto.Setup(s.conn.X).Roots[s.xRootIndex].Root
+	screenResources, err := checkedReply("Failed to get screen resources", replyOf(randr.GetScreenResourcesCurrent(s.conn.X, root).Reply()))
+	if err != nil {
+		slog.Error(err.Error())
+		s.crtcRefreshRates = gpui.Some[[]crtcRefreshRate](nil)
+		return nil
+	}
+	var rates []crtcRefreshRate
+	for _, crtc := range screenResources.Crtcs {
+		crtcInfo, err := randr.GetCrtcInfo(s.conn.X, crtc, xproto.TimeCurrentTime).Reply()
+		if err != nil || crtcInfo == nil || crtcInfo.Mode == 0 {
+			continue
+		}
+		for i := range screenResources.Modes {
+			if screenResources.Modes[i].Id == uint32(crtcInfo.Mode) {
+				rates = append(rates, crtcRefreshRate{
+					bounds: gpui.Bounds[int32]{
+						Origin: gpui.Point[int32]{X: int32(crtcInfo.X), Y: int32(crtcInfo.Y)},
+						Size:   gpui.Size[int32]{Width: int32(crtcInfo.Width), Height: int32(crtcInfo.Height)},
+					},
+					refreshRate: ModeRefreshRate(&screenResources.Modes[i]),
+				})
+				break
+			}
+		}
+	}
+	s.crtcRefreshRates = gpui.Some(rates)
+	return rates
+}
+
+func (s *X11ClientState) windowRefreshRate(xWindow xproto.Window) gpui.Option[time.Duration] {
+	rates := s.refreshRates()
+	if len(rates) == 0 {
+		return gpui.None[time.Duration]()
+	}
+	if len(rates) == 1 {
+		return gpui.Some(rates[0].refreshRate)
+	}
+	root := xproto.Setup(s.conn.X).Roots[s.xRootIndex].Root
+	geometry, err := xproto.GetGeometry(s.conn.X, xproto.Drawable(xWindow)).Reply()
+	if err != nil {
+		return gpui.Some(rates[0].refreshRate)
+	}
+	origin, err := xproto.TranslateCoordinates(s.conn.X, xWindow, root, 0, 0).Reply()
+	if err != nil {
+		return gpui.Some(rates[0].refreshRate)
+	}
+	return gpui.Some(refreshRateForBounds(rates, gpui.Bounds[int32]{
+		Origin: gpui.Point[int32]{X: int32(origin.DstX), Y: int32(origin.DstY)},
+		Size:   gpui.Size[int32]{Width: int32(geometry.Width), Height: int32(geometry.Height)},
+	}))
+}
+
+func refreshRateForBounds(rates []crtcRefreshRate, bounds gpui.Bounds[int32]) time.Duration {
+	best, bestArea := rates[0].refreshRate, int64(0)
+	for _, rate := range rates {
+		width := min(bounds.Origin.X+bounds.Size.Width, rate.bounds.Origin.X+rate.bounds.Size.Width) - max(bounds.Origin.X, rate.bounds.Origin.X)
+		height := min(bounds.Origin.Y+bounds.Size.Height, rate.bounds.Origin.Y+rate.bounds.Size.Height) - max(bounds.Origin.Y, rate.bounds.Origin.Y)
+		if width <= 0 || height <= 0 {
+			continue
+		}
+		if area := int64(width) * int64(height); area > bestArea || (area == bestArea && rate.refreshRate < best) {
+			best, bestArea = rate.refreshRate, area
+		}
+	}
+	return best
+}
+
+func (s *X11ClientState) updateRefreshRate(xWindow xproto.Window) {
+	windowRef, ok := s.windows[xWindow]
+	if !ok || windowRef.refreshState == nil {
+		return
+	}
+	rates := s.refreshRates()
+	if len(rates) == 0 || (len(rates) == 1 && rates[0].refreshRate == windowRef.refreshState.refreshRate) {
+		return
+	}
+	refreshRate, ok := s.windowRefreshRate(xWindow).Get()
+	if !ok || refreshRate == windowRef.refreshState.refreshRate {
+		return
+	}
+	rs := windowRef.refreshState
+	if !rs.periodic {
+		windowRef.refreshState = &refreshState{refreshRate: refreshRate}
+		return
+	}
+	s.loopHandle.Remove(rs.eventLoopToken)
+	token := s.startRefreshLoop(xWindow, refreshRate)
+	if windowRef, ok := s.windows[xWindow]; ok {
 		windowRef.refreshState = &refreshState{periodic: true, refreshRate: refreshRate, eventLoopToken: token}
 	}
 }
