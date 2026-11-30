@@ -281,7 +281,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		})
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
 		window.SetFocusHandle(focusHandle, cx)
 
 		if window.a11y.isActive() {
@@ -334,7 +334,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
-					if i.shouldInsertHitbox(style, window, cx) {
+					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
 						hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
 					}
 
@@ -468,7 +468,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 					window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
 						return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 							return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
-								if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+								if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
 									window.nextFrame.tabStops.insert(&focusHandle)
 								}
 								if hitbox != nil {
@@ -496,9 +496,11 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 									i.paintScrollListener(hitbox, style, window, cx)
 								}
 
-								i.paintKeyboardListeners(window, cx)
+								if !window.IsInert() {
+									i.paintKeyboardListeners(window, cx)
+								}
 
-								if window.a11y.isActive() {
+								if window.a11y.isActive() && !window.IsInert() {
 									if globalID != nil {
 										if len(i.a11yActionListeners) != 0 {
 											nodeID := globalID.accesskitNodeID()

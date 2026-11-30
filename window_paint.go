@@ -1587,8 +1587,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 					return w.withRenderedView(currentView, func(window *Window) struct{} {
 						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
-								element.Prepaint(window, cx)
-								return struct{}{}
+								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+									element.Prepaint(window, cx)
+									return struct{}{}
+								})
 							})
 						})
 					})
@@ -1631,8 +1633,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 				return w.withRenderedView(deferredDraw.currentView, func(window *Window) struct{} {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
 						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
-							element.Paint(window, cx)
-							return struct{}{}
+							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+								element.Paint(window, cx)
+								return struct{}{}
+							})
 						})
 					})
 				})
@@ -2034,6 +2038,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		prepaintRange:    prepaintStateRange{},
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
+		inert:            w.IsInert(),
 	})
 }
 

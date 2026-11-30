@@ -132,6 +132,7 @@ func runExample() {
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 | D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
 | D-ELEMENTTRANSFORM | `Scale`, `Translate` and `TransformOrigin` transform any div at paint time; hit testing follows. |
+| D-PRESENCE | `NewPresence` animates an element out after it is removed, without taking input while it leaves. |
 | D-TOOLTIPOPTS | `TooltipOptions` adds focus-opened, Escape-dismissed tooltips anchored to their element, and a grace period for re-showing. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.

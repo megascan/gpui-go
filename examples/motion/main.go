@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"time"
 
 	"github.com/megascan/gpui-go"
@@ -20,7 +21,9 @@ var (
 // MotionExample shows the Go-only motion and overlay features: element transforms, anchored
 // keyboard tooltips and the system reduced-motion setting.
 type MotionExample struct {
-	buttons [3]gpui.FocusHandle
+	buttons  [3]gpui.FocusHandle
+	menuOpen bool
+	choice   string
 }
 
 // Drop releases the focus handles.
@@ -129,6 +132,59 @@ func (m *MotionExample) tooltips() *gpui.Div {
 	)
 }
 
+func (m *MotionExample) dropdown(cx *gpui.Context[MotionExample]) *gpui.Div {
+	item := func(label string) *gpui.Stateful[*gpui.Div] {
+		return gpui.NewDiv().
+			ID(label).
+			Px3().
+			Py1p5().
+			RoundedMd().
+			TextSm().
+			Hover(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(s).Bg(cardLine) }).
+			ChildText(label).
+			OnClick(cx.Listener(func(this *MotionExample, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[MotionExample]) {
+				this.choice, this.menuOpen = label, false
+				cx.Notify()
+			}))
+	}
+	menu := gpui.NewPresence("menu", m.menuOpen, func(state gpui.PresenceState) *gpui.Div {
+		return gpui.NewDiv().Absolute().Top(gpui.Px(40)).Left0().Child(gpui.NewDeferred(gpui.NewAnchored().Child(
+			gpui.NewDiv().
+				ID("menu-card").
+				Occlude().
+				W(gpui.Px(180)).
+				P1().
+				RoundedLg().
+				Bg(cardBg).
+				Border1().
+				BorderColor(cardLine).
+				ShadowLg().
+				Opacity(state.Visibility).
+				TransformOrigin(0.5, 0).
+				Scale(0.95 + 0.05*state.Visibility).
+				Child(item("Linear")).
+				Child(item("Ease out")).
+				Child(item("Spring")),
+		)))
+	})
+	trigger := gpui.NewDiv().
+		ID("trigger").
+		Px3().
+		Py1p5().
+		RoundedMd().
+		Bg(cardLine).
+		TextSm().
+		Active(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(s).Scale(0.96) }).
+		ChildText("Easing: " + m.choice).
+		OnClick(cx.Listener(func(this *MotionExample, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[MotionExample]) {
+			this.menuOpen = !this.menuOpen
+			cx.Notify()
+		}))
+	return section("Presence: the menu scales and fades out after it is closed").Child(
+		gpui.NewDiv().Relative().Flex().FlexCol().ItemsStart().Child(trigger).Child(menu),
+	)
+}
+
 // Render renders the view.
 func (m *MotionExample) Render(_ *gpui.Window, cx *gpui.Context[MotionExample]) gpui.IntoElement {
 	motion := "Reduce motion: off (system setting)"
@@ -156,11 +212,12 @@ func (m *MotionExample) Render(_ *gpui.Window, cx *gpui.Context[MotionExample]) 
 		TextColor(textMain).
 		Child(m.transforms()).
 		Child(m.tooltips()).
+		Child(m.dropdown(cx)).
 		Child(gpui.NewDiv().TextXs().TextColor(textMuted).ChildText(motion))
 }
 
 func newMotionExample(cx *gpui.Context[MotionExample]) *MotionExample {
-	m := &MotionExample{}
+	m := &MotionExample{choice: "Ease out", menuOpen: os.Getenv("MOTION_MENU_OPEN") != ""}
 	for i := range m.buttons {
 		m.buttons[i] = cx.FocusHandle().WithTabStop(true).WithTabIndex(i)
 	}

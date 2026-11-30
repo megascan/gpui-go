@@ -989,6 +989,7 @@ type deferredDraw struct {
 	prepaintRange    prepaintStateRange
 	paintRange       paintRange
 	accessedEntities collections.HashSet[EntityID]
+	inert            bool
 }
 
 type elementStateKey struct {
@@ -1269,6 +1270,7 @@ type Window struct {
 	currentElementOpacity      float32
 	contentMaskStack           []ContentMask[Pixels]
 	transformStack             []windowTransform
+	inertDepth                 int
 	requestedAutoscroll        Option[Bounds[Pixels]]
 	lastTextInputConfiguration Option[TextInputConfiguration]
 	focusedTextInput           Option[FocusID]
