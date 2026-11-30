@@ -122,3 +122,83 @@ func TestApp_SetAntialiasIsTheDefaultThatStyleAntialiasOverrides(t *testing.T) {
 		})
 	})
 }
+
+type windowAntialiasCanvasView struct{}
+
+func (*windowAntialiasCanvasView) Render(_ *Window, _ *Context[windowAntialiasCanvasView]) IntoElement {
+	return NewCanvas(func(Bounds[Pixels], *Window, *App) struct{} { return struct{}{} },
+		func(bounds Bounds[Pixels], _ struct{}, window *Window, _ *App) {
+			window.PaintQuad(NewQuad(bounds, CornersAll(Px(4.)), White().ToBackground(), Edges[Pixels]{}, Hsla{}, BorderStyleSolid))
+		}).Size(Px(20.)).Antialias(false)
+}
+
+func TestCanvas_AntialiasOffReachesItsPaintCallback(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(*Window, *Context[windowAntialiasCanvasView]) *windowAntialiasCanvasView {
+			return &windowAntialiasCanvasView{}
+		})
+		windowTestMust(cx.updateWindow(window.AnyWindowHandle, func(_ AnyView, window *Window, cx *App) {
+			window.Draw(cx).Clear(cx)
+			quads := window.PaintedQuads()
+			if len(quads) == 0 || quads[0].Background.pad == 0 {
+				t.Fatalf("canvas quads = %+v", quads)
+			}
+		}))
+	})
+}
+
+type windowAntialiasCachedRoot struct {
+	antialias bool
+	child     Entity[windowTestCachedChild]
+}
+
+func (r *windowAntialiasCachedRoot) Render(_ *Window, _ *Context[windowAntialiasCachedRoot]) IntoElement {
+	var childStyle StyleRefinement
+	divTestStyled(&childStyle).Size(Px(100.))
+	return NewDiv().Size(Px(200.)).Antialias(r.antialias).Child(r.child.Clone().Cached(childStyle))
+}
+
+func TestWindow_CachedViewFollowsInheritedAntialias(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		child := cx.New(func(*Context[windowTestCachedChild]) *windowTestCachedChild { return &windowTestCachedChild{} })
+		window := cx.AddWindow(func(*Window, *Context[windowAntialiasCachedRoot]) *windowAntialiasCachedRoot {
+			return &windowAntialiasCachedRoot{antialias: true, child: child.Clone()}
+		})
+		defer func() {
+			_ = window.Update(cx, func(root *windowAntialiasCachedRoot, _ *Window, _ *Context[windowAntialiasCachedRoot]) {
+				root.child.Release()
+			})
+			child.Release()
+		}()
+		draw := func(antialias bool) (aliased bool, renders int) {
+			t.Helper()
+			windowTestMust(window.Update(cx, func(root *windowAntialiasCachedRoot, _ *Window, cx *Context[windowAntialiasCachedRoot]) {
+				root.antialias = antialias
+				cx.Notify()
+			}))
+			windowTestMust(cx.updateWindow(window.AnyWindowHandle, func(_ AnyView, window *Window, cx *App) {
+				window.Draw(cx).Clear(cx)
+				quads := window.renderedFrame.scene.Quads
+				if len(quads) != 1 {
+					t.Fatalf("quads = %d", len(quads))
+				}
+				aliased, renders = quads[0].Background.pad != 0, child.Read(cx).renders
+			}))
+			return aliased, renders
+		}
+		if aliased, renders := draw(true); aliased || renders != 1 {
+			t.Fatalf("first frame: aliased %v, renders %d", aliased, renders)
+		}
+		if aliased, renders := draw(true); aliased || renders != 1 {
+			t.Fatalf("unchanged frame re-rendered the cached child: aliased %v, renders %d", aliased, renders)
+		}
+		if aliased, _ := draw(false); !aliased {
+			t.Fatal("cached child kept its anti-aliased primitives after the parent turned anti-aliasing off")
+		}
+		if aliased, _ := draw(true); aliased {
+			t.Fatal("cached child stayed aliased after the parent turned anti-aliasing back on")
+		}
+	})
+}

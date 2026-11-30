@@ -25,8 +25,12 @@ func renderAntialiasScene(t *testing.T, width, height float32, scale float32, se
 	var renderer *WgpuHeadlessRenderer
 	cx := gpui.HeadlessAppContextWithPlatform(gpui.NewNoopTextSystem(), gpui.NoAssets{}, func() (gpui.PlatformHeadlessRenderer, error) {
 		r, err := NewWgpuHeadlessRenderer()
+		if err != nil {
+			return nil, err
+		}
 		renderer = r
-		return r, err
+		t.Cleanup(r.Destroy)
+		return r, nil
 	})
 	defer cx.Close()
 	if setup != nil {
@@ -97,6 +101,9 @@ func TestAntialias_OpaqueBorderLeavesNoFillOutsideIt(t *testing.T) {
 			})
 			if border := img.RGBAAt(50, 42); border.R < 200 || border.G > 4 {
 				t.Fatalf("border pixel %v", border)
+			}
+			if over := img.RGBAAt(42, 50); over.R < 200 || over.B > 30 {
+				t.Fatalf("border pixel over the content %v: the border must stay on top", over)
 			}
 			for _, p := range ringPixels(img, 50, 50, 8.5, 11) {
 				if p.G > 4 {
@@ -227,5 +234,53 @@ func TestAntialias_OffPaintsOnlyHardEdges(t *testing.T) {
 			}
 			f.Close()
 		}
+	}
+}
+
+func TestAntialias_ContentInTheCornersStaysUnderTheBorder(t *testing.T) {
+	img := renderAntialiasScene(t, 200, 200, 1, nil, func() gpui.IntoElement {
+		return antialiasPage(antialiasAt(100, 100, gpui.NewDiv().Size(gpui.Px(40.)).Rounded(gpui.Px(12.)).Bg(gpui.White()).
+			Border(gpui.Px(2.)).BorderColor(gpui.Red()).Child(gpui.NewDiv().SizeFull().Bg(gpui.Blue()))))
+	})
+	if inside := img.RGBAAt(120, 120); inside.B < 200 || inside.R > 30 {
+		t.Fatalf("content pixel %v", inside)
+	}
+	for _, p := range []image.Point{{104, 104}, {135, 104}, {104, 135}, {135, 135}} {
+		if c := img.RGBAAt(p.X, p.Y); c.R < 200 || c.B > 30 {
+			t.Fatalf("corner ring pixel %v is %v: the border must cover the content's square corner", p, c)
+		}
+	}
+}
+
+func TestAntialias_CompositeQuadHasNoSeamsAtFractionalScales(t *testing.T) {
+	for _, scale := range []float32{1.25, 1.5} {
+		img := renderAntialiasScene(t, 200, 200, scale, nil, func() gpui.IntoElement {
+			return antialiasPage(antialiasAt(20, 20, gpui.NewDiv().W(gpui.Px(60.)).H(gpui.Px(50.)).Rounded(gpui.Px(10.)).
+				Bg(gpui.White().Opacity(0.5)).Border(gpui.Px(3.)).BorderColor(gpui.Red().Opacity(0.5))))
+		})
+		s := float64(scale)
+		px := func(v float64) int { return int(math.Round(v * s)) }
+		uniform := func(name string, points []image.Point) {
+			t.Helper()
+			first := img.RGBAAt(points[0].X, points[0].Y)
+			for _, p := range points[1:] {
+				if c := img.RGBAAt(p.X, p.Y); absDiff(c.R, first.R) > 1 || absDiff(c.G, first.G) > 1 || absDiff(c.B, first.B) > 1 {
+					t.Fatalf("scale %v %s: %v is %v, %v is %v", scale, name, points[0], first, p, c)
+				}
+			}
+		}
+		var row, column, ring []image.Point
+		for x := px(23) + 2; x < px(77)-2; x++ {
+			row = append(row, image.Pt(x, px(45)))
+		}
+		for y := px(23) + 2; y < px(67)-2; y++ {
+			column = append(column, image.Pt(px(50), y))
+		}
+		for x := px(31); x < px(69); x++ {
+			ring = append(ring, image.Pt(x, px(21.5)))
+		}
+		uniform("interior row", row)
+		uniform("interior column", column)
+		uniform("top border", ring)
 	}
 }

@@ -677,6 +677,12 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 		cx.SetGlobal(DebugBelow{})
 	}
 
+	if enabled, ok := s.Antialias.Get(); ok {
+		previous := window.currentElementAliased
+		window.currentElementAliased = !enabled
+		defer func() { window.currentElementAliased = previous }()
+	}
+
 	if s.Debug || cx.HasGlobal[DebugBelow]() {
 		window.PaintQuad(Outline(bounds, Red(), BorderStyleSolid))
 	}
