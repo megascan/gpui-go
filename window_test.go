@@ -2550,13 +2550,15 @@ func TestWindow_TabMovesFocusByDefault(t *testing.T) {
 
 type focusNavPresenceView struct {
 	focusNavView
-	showB bool
+	showB    bool
+	bExiting bool
 }
 
 func (v *focusNavPresenceView) Render(*Window, *Context[focusNavPresenceView]) IntoElement {
-	b := NewPresence("b", v.showB, func(PresenceState) *Div {
+	b := NewPresence("b", v.showB, func(state PresenceState) *Div {
+		v.bExiting = state.Exiting && state.Visibility > 0
 		return NewDiv().H(Px(20)).TrackFocus(v.handles["b"])
-	}).Exit(NewAnimation(time.Second))
+	}).Exit(NewAnimation(time.Second)).Initial(false)
 	return NewDiv().Size(Px(400)).Flex().FlexCol().
 		Child(NewDiv().H(Px(20)).TrackFocus(v.handles["a"])).
 		Child(b).
@@ -2595,6 +2597,9 @@ func TestWindow_TabSkipsExitingPresence(t *testing.T) {
 			})
 		})
 		cx.RunUntilParked()
+		if !cx.UpdateR(func(_ *Window, cx *App) bool { return view.Read(cx).bExiting }) {
+			t.Fatal("b is not exiting")
+		}
 		if got, want := keys("tab", "tab"), []string{"c", "a"}; !slices.Equal(got, want) {
 			t.Fatalf("exiting: focus after keys = %v, want %v", got, want)
 		}
