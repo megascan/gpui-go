@@ -209,3 +209,17 @@ func TestClient_AttachDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClient_RefreshRateFollowsTheWindowsCrtc(t *testing.T) {
+	rect := func(x, y, w, h int32) gpui.Bounds[int32] {
+		return gpui.Bounds[int32]{Origin: gpui.Point[int32]{X: x, Y: y}, Size: gpui.Size[int32]{Width: w, Height: h}}
+	}
+	rates := []crtcRefreshRate{
+		{bounds: rect(0, 0, 2560, 1440), refreshRate: 4 * time.Millisecond},
+		{bounds: rect(2560, 0, 1920, 1080), refreshRate: 5 * time.Millisecond},
+	}
+	eq(t, refreshRateForBounds(rates, rect(100, 100, 500, 500)), 4*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(2700, 100, 500, 500)), 5*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(2400, 100, 500, 500)), 5*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(9000, 9000, 500, 500)), 4*time.Millisecond)
+}

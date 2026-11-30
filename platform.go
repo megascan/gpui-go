@@ -2677,7 +2677,7 @@ type WindowOptions struct {
 	// custom titlebar (macOS only).
 	AppOwnsTitlebarDrag bool
 	// InactiveFrameInterval is the minimum frame interval while inactive without sustained
-	// high-rate input; None disables the limit.
+	// high-rate input; None, the default (D-FRAMEPACING), disables the limit.
 	InactiveFrameInterval Option[time.Duration]
 	// LowPowerFrameInterval is the minimum frame interval in Low Power Mode; None disables the limit.
 	LowPowerFrameInterval Option[time.Duration]
@@ -2790,7 +2790,7 @@ func WindowBoundsCentered(displayID Option[DisplayID], size Size[Pixels], cx *Ap
 	return WindowBoundsWindowed(BoundsCentered(displayID, size, cx))
 }
 
-// DefaultWindowOptions returns upstream's default window options.
+// DefaultWindowOptions returns upstream's default window options, except that inactive windows are not frame-limited (D-FRAMEPACING).
 func DefaultWindowOptions() WindowOptions {
 	return WindowOptions{
 		WindowBounds:          None[WindowBounds](),
@@ -2800,7 +2800,7 @@ func DefaultWindowOptions() WindowOptions {
 		Kind:                  WindowKindNormal{},
 		IsMovable:             true,
 		AppOwnsTitlebarDrag:   false,
-		InactiveFrameInterval: Some(33_333 * time.Microsecond),
+		InactiveFrameInterval: None[time.Duration](),
 		LowPowerFrameInterval: Some(33_333 * time.Microsecond),
 		ThermalFrameInterval:  Some(16_667 * time.Microsecond),
 		IsResizable:           true,

@@ -35,6 +35,9 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 ## Anti-aliasing
 - D-BORDERAA: `Style.Paint` paints background + border as one compositing quad; the post-content border pass runs only when content reaches the border ring. D-DEFAULTAA: `Style.Antialias` / `App.SetAntialias` opt-out, crisp flag carried in existing alignment words (no layout change). Any new anti-aliased edge in a shader goes through `edge_coverage(d, aliased)` in all of WGSL, HLSL and Metal; pixel tests in render/wgpu/antialias_test.go (headless GPU).
 
+## Frame pacing
+- `RequestAnimationFrame` must run at exactly the display refresh, vsync-paced, never uncapped or under a fixed cap. Wayland: Mailbox + one draw per wl frame callback; X11: Fifo + refresh timer at the window's CRTC rate (D-X11REFRESH); Windows: DwmFlush vsync thread; macOS: display link; web: rAF. Inactive windows are not throttled (D-FRAMEPACING). Measure with `examples/frame_pacing` (logs fps per second).
+
 ## Go-only packages
 - `textinput/`: single-line text input (TextInput view + pure Model). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
 

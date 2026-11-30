@@ -156,3 +156,8 @@ Folded: M1-linux-platform, M1-linux-screencap, M1-wayland-window, M3-a11y-atspi-
 
 - YOU: on Windows (D3D11) and macOS (Metal), `go run ./examples/antialias`: the top row has smooth edges with no light ring around the borders, the bottom row (`Antialias(false)`) has hard stair-stepped edges on every sample (borders, dashes, spread shadow, rounded image, path, wavy line). Compare with docs/port/screenshots/go-only/antialias.png.
 - YOU: on the web build (WebGPU and the WebGL2 fallback), the same check with an `Antialias(false)` element.
+
+## FRAME PACING (fix/vsync-pacing)
+
+- YOU: on Windows, `FRAME_PACING_SECONDS=5 go run ./examples/frame_pacing` with the window on a high-refresh monitor (120/144/240 Hz), then drag it to a monitor with a different rate and run again: the logged fps matches that monitor's refresh, never above it, no tearing. If a secondary monitor's rate differs from the primary's and fps follows the primary, DwmFlush pacing is the cause (upstream parity, see TECH_DEBT FRAME-PACING).
+- YOU: on macOS (CVDisplayLink / CAMetalDisplayLink) and in a browser (web build, requestAnimationFrame), the same example logs fps equal to the display refresh (ProMotion: 120).
