@@ -183,7 +183,7 @@ func (e *Editor) Render(_ *gpui.Window, cx *gpui.Context[Editor]) gpui.IntoEleme
 - On any element: `OnMouseDown(button, f)`, `OnMouseUp`, `OnAnyMouseDown`, `OnMouseDownOut`, `OnMouseMove`, `OnMouseExit`, `OnScrollWheel`, `OnKeyDown`, `OnKeyUp`, `OnModifiersChanged`, `Occlude()`.
 - After `ID`: `OnClick(func(*gpui.ClickEvent, *gpui.Window, *gpui.App))`, `OnAuxClick`, `OnHover(func(bool, ...))`.
 - A `KeyDownEvent` carries `Keystroke` with `Key`, `KeyChar gpui.Option[string]` and `Modifiers`, plus `IsHeld`.
-- Real text input with IME, selection and a caret needs `EntityInputHandler`. Port examples/input rather than collecting `OnKeyDown` characters.
+- For a text field use `textinput.TextInput` (package `github.com/megascan/gpui-go/textinput`, guide docs/guide/text-input.md): `cx.New(func(cx *gpui.Context[textinput.TextInput]) *textinput.TextInput { return textinput.New(cx, textinput.Options{...}) })`, render with `Child(input.Clone())`, subscribe to `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; `SetKeyInterceptor` sees keys first. It covers IME, selection, clipboard, caret blink and a11y. Never collect `OnKeyDown` characters by hand. For a custom editor, implement `EntityInputHandler` as examples/input does.
 
 ## Drag and drop
 
