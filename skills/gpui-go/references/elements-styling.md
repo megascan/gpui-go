@@ -317,6 +317,8 @@ func WithTooltip(text string) *gpui.Stateful[*gpui.Div] {
 }
 ```
 
+For keyboard users add `.TrackFocus(handle).TooltipOptions(gpui.AnchoredTooltipOptions())`: shown at once on keyboard focus, Escape closes it, placed below the element (flips above, stays 8px inside the window), no delay within 300ms of another tooltip. The zero `gpui.TooltipOptions{}` is upstream's hover-only tooltip at the cursor.
+
 ## Animation
 
 Animations are free functions, not methods (D-ANIMEXT):

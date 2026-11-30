@@ -128,6 +128,23 @@ func button(id string, label string, onClick func(event *gpui.ClickEvent, window
 
 `Hover` works on any element. `Active`, `OnClick`, `Tooltip`, `OnDrag` and scrolling need an id, so they only exist after `ID`.
 
+## Tooltips
+
+`Tooltip(builder)` shows a view after the mouse rests on the element for 500ms, just below and right of the cursor, as in Zed. `TooltipOptions` adds what an accessible tooltip needs (Go-only, D-TOOLTIPOPTS):
+
+```go
+gpui.NewDiv().
+	ID("save").
+	TrackFocus(saveHandle).
+	Child("Save").
+	Tooltip(func(_ *gpui.Window, cx *gpui.App) gpui.AnyView {
+		return gpui.AnyViewFromEntity(cx.New(func(*gpui.Context[Tip]) *Tip { return &Tip{Text: "Save (Ctrl+S)"} }))
+	}).
+	TooltipOptions(gpui.AnchoredTooltipOptions())
+```
+
+`AnchoredTooltipOptions` opens the tooltip at once when the element gets keyboard focus (it needs `TrackFocus` or `Focusable`), closes it on Escape, centres it 6px below the element, flips it above when it doesn't fit, keeps it 8px inside the window and skips the delay when another tooltip was visible in the last 300ms. Set the fields of `gpui.TooltipOptions` yourself for other values; its zero value is upstream's behaviour. A tooltip dismissed with Escape stays closed until the element is neither hovered nor focused.
+
 ## Conditional styling
 
 `When` applies a function only if a condition is true. `WhenSome` applies it only if an `Option` has a value:

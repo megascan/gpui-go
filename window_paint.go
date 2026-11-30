@@ -1503,7 +1503,9 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		bounds := NewBounds(mousePosition.Add(NewPoint(Px(1.), Px(1.))), tooltipSize)
 		windowBounds := Bounds[Pixels]{Origin: Point[Pixels]{}, Size: w.ViewportSize()}
 
-		if bounds.Right() > windowBounds.Right() {
+		if anchor, ok := tooltipRequest.tooltip.Anchor.Get(); ok {
+			bounds = anchoredTooltipBounds(anchor, tooltipSize, windowBounds.Size)
+		} else if bounds.Right() > windowBounds.Right() {
 			newX := mousePosition.X - bounds.Size.Width - Px(1.)
 			if newX >= 0 {
 				bounds.Origin.X = newX
@@ -1512,7 +1514,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			}
 		}
 
-		if bounds.Bottom() > windowBounds.Bottom() {
+		if tooltipRequest.tooltip.Anchor.IsNone() && bounds.Bottom() > windowBounds.Bottom() {
 			newY := mousePosition.Y - bounds.Size.Height - Px(1.)
 			if newY >= 0 {
 				bounds.Origin.Y = newY
@@ -1532,6 +1534,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		})
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
+		w.noteTooltipShown(cx)
 		return Some(element)
 	}
 	return None[AnyElement]()

@@ -1269,6 +1269,7 @@ type Interactivity struct {
 	hoverListenerMode           HoverListenerMode
 	tooltipBuilder              *tooltipBuilder
 	tooltipShowDelay            Option[time.Duration]
+	tooltipOptions              TooltipOptions
 	windowControl               Option[WindowControlArea]
 	hitboxBehavior              HitboxBehavior
 	tabIndex                    Option[int]

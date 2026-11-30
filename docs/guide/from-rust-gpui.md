@@ -131,6 +131,7 @@ func runExample() {
 | D-BORDERAA | On rounded elements an opaque border is also painted into the background quad, so they have no halo of the background colour outside their border. |
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 | D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
+| D-TOOLTIPOPTS | `TooltipOptions` adds focus-opened, Escape-dismissed tooltips anchored to their element, and a grace period for re-showing. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

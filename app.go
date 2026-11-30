@@ -3487,6 +3487,9 @@ type AnyTooltip struct {
 	// CheckVisibleAndUpdate checks, given the bounds of the tooltip, whether it should still be
 	// visible and updates its state accordingly.
 	CheckVisibleAndUpdate func(bounds Bounds[Pixels], window *Window, cx *App) bool
+	// Anchor, when set, places the tooltip against an element instead of at MousePosition
+	// (D-TOOLTIPOPTS).
+	Anchor Option[TooltipAnchor]
 }
 
 // InputPreference is whether a keystroke should prefer character input or key bindings.

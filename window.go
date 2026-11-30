@@ -1279,6 +1279,7 @@ type Window struct {
 	nextNativeViewID           uint64
 	nextTooltipID              TooltipID
 	tooltipBounds              Option[tooltipBounds]
+	lastTooltipShownAt         Option[scheduler.Instant]
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
