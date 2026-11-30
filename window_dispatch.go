@@ -836,7 +836,41 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 	}
 
 	w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, matchResult.contextStack, cx)
+	w.defaultTabNavigation(event, cx)
 	w.pendingInputChanged(cx)
+}
+
+func (w *Window) defaultTabNavigation(event any, cx *App) {
+	keyDown, ok := event.(*KeyDownEvent)
+	if !ok || w.tabNavigationDisabled || !cx.propagateEvent || w.defaultPrevented {
+		return
+	}
+	ks := keyDown.Keystroke
+	if ks.Key != "tab" || ks.Modifiers.Control || ks.Modifiers.Alt || ks.Modifiers.Platform || ks.Modifiers.Function {
+		return
+	}
+	if w.renderedFrame.tabStops.tabStopCount() == 0 {
+		return
+	}
+	if ks.Modifiers.Shift {
+		w.FocusPrev(cx)
+	} else {
+		w.FocusNext(cx)
+	}
+	cx.propagateEvent = false
+}
+
+// SetTabNavigation turns the default Tab and Shift-Tab focus traversal on or off. It is on
+// by default: a Tab key down that no binding or key listener handled moves
+// focus to the next tab stop (Shift-Tab to the previous) when the window has tab stops.
+// Bind "tab" or stop propagation in OnKeyDown to handle Tab yourself (D-TABNAV).
+func (w *Window) SetTabNavigation(enabled bool) {
+	w.tabNavigationDisabled = !enabled
+}
+
+// TabNavigation reports whether default Tab and Shift-Tab focus traversal is on.
+func (w *Window) TabNavigation() bool {
+	return !w.tabNavigationDisabled
 }
 
 func (w *Window) newPendingInputTimeout(duration time.Duration, cx *App) pendingInputTimeout {

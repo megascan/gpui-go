@@ -136,7 +136,7 @@ func (e *Editor) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 
 - Implementing `FocusHandle(cx *gpui.App) gpui.FocusHandle` makes the view `gpui.Focusable`. That enables `entity.FocusHandle(cx)`, `VisualTestContext.Focus(view)` and `cx.FocusView`. Return a `Clone()`, because the caller releases it.
 - Focusing: `h.Focus(window, cx)`, `window.Focus(h, cx)`, `window.FocusNext(cx)`/`FocusPrev(cx)`. Query with `h.IsFocused(window)`, `h.ContainsFocused(window, cx)` and `window.Focused(cx)` (release it).
-- Tab order: `cx.FocusHandle().WithTabIndex(1).WithTabStop(true)` on the handle, or `TabIndex(n)`/`TabStop(true)`/`TabGroup()` on the element.
+- Tab order: `cx.FocusHandle().WithTabStop(true)` on the handle, or `TabStop(true)`/`TabIndex(n)`/`TabGroup()` on the element. Equal indices follow paint (tree) order, so leave the index at 0 unless overriding. Tab/Shift-Tab move focus by default when no binding or key listener handles them (D-TABNAV); opt out per window with `window.SetTabNavigation(false)`.
 - Focus the initial view in `OpenWindow`'s builder:
 
 ```go

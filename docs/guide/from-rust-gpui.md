@@ -130,6 +130,7 @@ func runExample() {
 | D-HOTRELOAD | Hot reload is not ported. |
 | D-BORDERAA | On rounded elements an opaque border is also painted into the background quad, so they have no halo of the background colour outside their border. |
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
+| D-TABNAV | Tab and Shift-Tab move focus between tab stops when nothing else handles the key. `window.SetTabNavigation(false)` turns it off. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

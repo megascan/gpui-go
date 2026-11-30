@@ -1303,6 +1303,7 @@ type Window struct {
 	inputRateTracker           *inputRateTracker
 	windowProfiler             *WindowProfiler
 	lastInputModality          inputModality
+	tabNavigationDisabled      bool
 	touchGestures              *touchGestureRecognizer
 	touchPredictionEnabled     bool
 	longPressTimer             *Task[struct{}]

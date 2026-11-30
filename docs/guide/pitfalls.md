@@ -166,6 +166,18 @@ Work through the chain:
 
 `window.BindingsForAction(action)` shows which bindings would trigger an action.
 
+### Tab order from a counter
+
+Tab stops with the same tab index follow paint order, which is the element tree. Handing out `WithTabIndex(n)` from a counter that runs while `Render` builds elements ties the order to your build order instead: build the body before the header and Tab starts in the body.
+
+Fix: leave the index at 0 and set only `WithTabStop(true)`. Use explicit indices to override the tree order, and `TabGroup()` to keep a section's stops together.
+
+### Tab inserts nothing in a text input
+
+Tab moves focus by default (D-TABNAV), so a focused input handler never receives `"\t"` while the window has tab stops.
+
+Fix: an element that wants Tab binds `"tab"` in its key context or stops propagation in `OnKeyDown`. `window.SetTabNavigation(false)` turns the default off for a whole window.
+
 ### Reading a global that was never set
 
 `cx.Global[G]()` panics if `G` was not set. Use `cx.TryGlobal[G]()` when it may be missing, or set every global at startup.
