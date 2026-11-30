@@ -39,6 +39,7 @@ Package textinput (Go-only, no upstream file) still lacks:
 - `Window.reachesBorder` scans every primitive painted inside a bordered element with a background (early exit on the first hit), so nested bordered panels pay O(content) each per frame. Watch frame cost on deep trees of bordered cards.
 - Overflow-hidden clips are rectangular (as upstream): children of a rounded `OverflowHidden` parent keep square corners poking past it. Rounded content masks are a missing feature, not an anti-aliasing bug.
 - A blur-0 drop shadow the same shape as its element shows its colour in the element's anti-aliased edge pixels (as in CSS), and element opacity is applied per primitive, not as a group (as upstream).
+- platform/apple/shaders_scene_gen.go (scene.h) was edited by hand to name the four `aliased` fields; regenerating it with metalhdr from an upstream `_ref` brings back `pad` and fails `TestMetalhdr_SceneHeaderMatchesGoLayout` (as `SpriteAnimationId animation` would). metalhdr needs a rename table for Go-only fields.
 - `Antialias(false)` does not reach glyphs, SVG icons (atlas-rasterised), blurred shadow falloff or background patterns.
 
 ## MOTION-OVERLAYS

@@ -592,7 +592,7 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                 constant Shadow *shadows
                                 [[buffer(ShadowInputIndex_Shadows)]]) {
   Shadow shadow = shadows[input.shadow_id];
-  bool aliased = shadow.pad != 0u;
+  bool aliased = shadow.aliased != 0u;
 
   float alpha;
   if (shadow.blur_radius == 0.) {
@@ -676,7 +676,7 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
   float distance_from_bottom_border = distance_in_pixels + half_thickness;
   float alpha = edge_coverage(
       max(-distance_from_bottom_border, distance_from_top_border),
-      underline.pad != 0u);
+      underline.aliased != 0u);
   return input.color * float4(1., 1., 1., alpha);
 }
 
@@ -778,7 +778,7 @@ fragment float4 polychrome_sprite_fragment(
   }
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-  color.a *= input.opacity * edge_coverage(distance, sprite.pad != 0u);
+  color.a *= input.opacity * edge_coverage(distance, sprite.aliased != 0u);
   return color;
 }
 
@@ -925,7 +925,7 @@ fragment float4 path_tile_fragment(
   coverage = paint.even_odd != 0u
                  ? 1.0 - abs(1.0 - fract(coverage * 0.5) * 2.0)
                  : saturate(coverage);
-  if (paint.pad != 0u) {
+  if (paint.aliased != 0u) {
     coverage = coverage >= 0.5 ? 1.0 : 0.0;
   }
 
