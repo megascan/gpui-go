@@ -31,7 +31,7 @@ var handWrittenStyledMethods = []string{
 	"RowSpanFull", "Debug", "DebugBelow",
 }
 
-var goOnlyStyledMethods = []string{"Scale", "ScaleXY", "Translate", "TransformOrigin"}
+var goOnlyStyledMethods = []string{"Scale", "ScaleXY", "Translate", "TransformOrigin", "Antialias"}
 
 func TestStyledGen_MethodSet(t *testing.T) {
 	f, err := os.Open("docs/port/parity/styled-methods.tsv")

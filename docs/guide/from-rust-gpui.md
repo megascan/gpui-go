@@ -128,7 +128,8 @@ func runExample() {
 | D-FEATURE | Cargo features are always compiled in or switched at run time, except the profiler (`-tags gpui_profiler`). |
 | D-TOKIO | `gpui_tokio` is not ported. Use `BackgroundExecutor.Spawn` for blocking work. |
 | D-HOTRELOAD | Hot reload is not ported. |
-| D-BORDERAA | On rounded elements an opaque border is also painted into the background quad, so they have no halo of the background colour outside their border. |
+| D-BORDERAA | An element's background and border are painted as one quad, so no background colour shows around the border. |
+| D-DEFAULTAA | `Antialias(false)` on any element, or `App.SetAntialias(false)` for the whole app, paints hard edges instead of anti-aliased ones. |
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 | D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
 | D-ELEMENTTRANSFORM | `Scale`, `Translate` and `TransformOrigin` transform any div at paint time; hit testing follows. |

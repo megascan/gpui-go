@@ -33,7 +33,8 @@ ClippedVertex clip_to_mask(float2 unit_vertex, Bounds_ScaledPixels bounds,
                            Bounds_ScaledPixels mask);
 float corner_dash_velocity(float dv1, float dv2);
 float dash_alpha(float t, float period, float length, float dash_velocity,
-                 float antialias_threshold);
+                 bool aliased);
+float edge_coverage(float distance, bool aliased);
 float quarter_ellipse_sdf(float2 point, float2 radii);
 float pick_corner_radius(float2 center_to_point, Corners_ScaledPixels corner_radii);
 float quad_sdf(float2 point, Bounds_ScaledPixels bounds,
@@ -117,6 +118,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
   float4 background = background_color(input.background, quad.background,
                                        quad.bounds, input.position.xy);
   bool unrounded = !has_rounded_corners(quad.corner_radii);
+  bool aliased = quad.background.pad != 0u;
 
   float2 size = float2(quad.bounds.size.width, quad.bounds.size.height);
   float2 half_size = size / 2.0;
@@ -372,7 +374,7 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
         float dash_count = floor(max_t);
         float dash_period = max_t / dash_count;
         border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity,
-                                     antialias_threshold);
+                                     aliased);
       } else if (unrounded) {
         // When there isn't enough space for the full gap between the
         // two start / end dashes of a straight border, reduce gap to
@@ -381,16 +383,16 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
         if (dash_gap > 0.0) {
           float dash_period = dash_length + dash_gap;
           border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity,
-                                       antialias_threshold);
+                                       aliased);
         }
       }
     }
 
-    border_color.a *= saturate(antialias_threshold - inner_sdf);
+    border_color.a *= edge_coverage(inner_sdf, aliased);
     color = over(background, border_color);
   }
 
-  return color * float4(1.0, 1.0, 1.0, saturate(antialias_threshold - outer_sdf));
+  return color * float4(1.0, 1.0, 1.0, edge_coverage(outer_sdf, aliased));
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
@@ -415,7 +417,7 @@ float corner_dash_velocity(float dv1, float dv2) {
 // `t` is within the dash when `fmod(t, period) < length`.
 float dash_alpha(
     float t, float period, float length, float dash_velocity,
-    float antialias_threshold) {
+    bool aliased) {
   float half_period = period / 2.0;
   float half_length = length / 2.0;
   // Value in [-half_period, half_period]
@@ -424,7 +426,7 @@ float dash_alpha(
   // Signed distance for the dash, negative values are inside the dash
   float signed_distance = abs(centered) - half_length;
   // Antialiased alpha based on the signed distance
-  return saturate(antialias_threshold - signed_distance / dash_velocity);
+  return edge_coverage(signed_distance / dash_velocity, aliased);
 }
 
 // This approximates distance to the nearest point to a quarter ellipse in a way
@@ -590,12 +592,13 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                 constant Shadow *shadows
                                 [[buffer(ShadowInputIndex_Shadows)]]) {
   Shadow shadow = shadows[input.shadow_id];
+  bool aliased = shadow.aliased != 0u;
 
   float alpha;
   if (shadow.blur_radius == 0.) {
     float distance = quad_sdf(input.position.xy, shadow.shape_bounds,
                               shadow.shape_corner_radii);
-    alpha = saturate(0.5 - distance);
+    alpha = edge_coverage(distance, aliased);
   } else {
     float2 origin = float2(shadow.shape_bounds.origin.x, shadow.shape_bounds.origin.y);
     float2 size = float2(shadow.shape_bounds.size.width, shadow.shape_bounds.size.height);
@@ -611,11 +614,11 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     alpha = 1. - alpha;
     float element_distance =
         quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-    alpha *= saturate(0.5 - element_distance);
+    alpha *= edge_coverage(element_distance, aliased);
   } else if (shadow.inset == 2u) {
     float element_distance =
         quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-    alpha *= saturate(0.5 + element_distance);
+    alpha *= edge_coverage(-element_distance, aliased);
   }
 
   return input.color * float4(1., 1., 1., alpha);
@@ -671,8 +674,9 @@ fragment float4 underline_fragment(UnderlineFragmentInput input [[stage_in]],
   float distance_in_pixels = distance * underline.bounds.size.height;
   float distance_from_top_border = distance_in_pixels - half_thickness;
   float distance_from_bottom_border = distance_in_pixels + half_thickness;
-  float alpha = saturate(
-      0.5 - max(-distance_from_bottom_border, distance_from_top_border));
+  float alpha = edge_coverage(
+      max(-distance_from_bottom_border, distance_from_top_border),
+      underline.aliased != 0u);
   return input.color * float4(1., 1., 1., alpha);
 }
 
@@ -774,7 +778,7 @@ fragment float4 polychrome_sprite_fragment(
   }
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-  color.a *= input.opacity * saturate(0.5 - distance);
+  color.a *= input.opacity * edge_coverage(distance, sprite.aliased != 0u);
   return color;
 }
 
@@ -921,6 +925,9 @@ fragment float4 path_tile_fragment(
   coverage = paint.even_odd != 0u
                  ? 1.0 - abs(1.0 - fract(coverage * 0.5) * 2.0)
                  : saturate(coverage);
+  if (paint.aliased != 0u) {
+    coverage = coverage >= 0.5 ? 1.0 : 0.0;
+  }
 
   if (coverage == 0.0) {
     return float4(0.0);
@@ -1228,6 +1235,16 @@ float4 distance_from_clip_rect_transformed(float2 unit_vertex, Bounds_ScaledPixe
                 clip_bounds.origin.x + clip_bounds.size.width - transformed_position.x,
                 transformed_position.y - clip_bounds.origin.y,
                 clip_bounds.origin.y + clip_bounds.size.height - transformed_position.y);
+}
+
+// Coverage of a pixel whose center is `distance` outside an edge: a 1-pixel
+// antialiased ramp, or a hard step for primitives painted with antialiasing
+// turned off.
+float edge_coverage(float distance, bool aliased) {
+  if (aliased) {
+    return distance < 0.0 ? 1.0 : 0.0;
+  }
+  return saturate(0.5 - distance);
 }
 
 float4 over(float4 below, float4 above) {

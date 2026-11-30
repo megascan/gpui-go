@@ -157,7 +157,7 @@ func assertUnderlinePrimitivesEq(actual, expected []Underline) {
 	}
 	for i := range actual {
 		a, e := actual[i], expected[i]
-		if a.Bounds != e.Bounds || a.ContentMask != e.ContentMask || a.Color != e.Color || a.Thickness != e.Thickness || a.Wavy != e.Wavy || a.Order != e.Order || a.Pad != e.Pad {
+		if a.Bounds != e.Bounds || a.ContentMask != e.ContentMask || a.Color != e.Color || a.Thickness != e.Thickness || a.Wavy != e.Wavy || a.Order != e.Order || a.Aliased != e.Aliased {
 			panic(fmt.Sprintf("underline %d = %+v, want %+v", i, a, e))
 		}
 	}

@@ -342,4 +342,6 @@ Exit animations (D-PRESENCE): `gpui.NewPresence(id, present, func(state gpui.Pre
 
 `cx.ReduceMotion()` follows the OS setting (D-OSREDUCEMOTION); `cx.SetReduceMotion(v)` overrides until `cx.FollowSystemReduceMotion()`; `cx.SystemReduceMotion()` reads the OS value.
 
+Edges are anti-aliased by default; background and border of one element paint as one quad, so no halo around borders (D-BORDERAA). `.Antialias(false)` gives hard edges for an element and its subtree (children can set `.Antialias(true)`), `cx.SetAntialias(false)` app-wide, `window.Antialias()` in custom elements; glyphs and SVG unaffected (D-DEFAULTAA).
+
 Drop shadows paint under the whole element like upstream; `gpui.NewBoxShadow(...).ClipOutside()` cuts them out of the border box like CSS, for transparent elements (D-SHADOWCLIP).

@@ -32,6 +32,9 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Git: branch feat/port (base dev); only exit/CI stages commit and push, only paths of stages with a `.done` file; never `git add -A`, force-push or Co-Authored-By. Apple/iOS paths first committed by M4-ci-macos, Windows by M4-ci-windows.
 - Known limits: L-GLYPH, L-JPEG, L-SVGTEXT, L-WGPUVER, L-WEBTHREADS (cite as `dev:L-x` / `n/a:L-x`).
 
+## Anti-aliasing
+- D-BORDERAA: `Style.Paint` paints background + border as one compositing quad; the post-content border pass runs only when content reaches the border ring. D-DEFAULTAA: `Style.Antialias` / `App.SetAntialias` opt-out, crisp flag carried in existing alignment words (no layout change). Any new anti-aliased edge in a shader goes through `edge_coverage(d, aliased)` in all of WGSL, HLSL and Metal; pixel tests in render/wgpu/antialias_test.go (headless GPU).
+
 ## Go-only packages
 - `textinput/`: single-line text input (TextInput view + pure Model). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
 

@@ -13,7 +13,7 @@ import (
 	"github.com/megascan/gpui-go/internal/apple/objc"
 )
 
-const shadersMetalSHA256 = "bb86d60f6e04c4ecf0994da41a9dfa4eb169679c6c93482b08fc956a28c292ec"
+const shadersMetalSHA256 = "422e70f24689d2f0af0ef799bf0144ba26f3aba7c2888e4ece40275dcac06ffe"
 
 func TestShaders_MetalSourceMatchesUpstream(t *testing.T) {
 	sum := sha256.Sum256([]byte(shadersMetal))

@@ -218,6 +218,9 @@ type Style struct {
 	Opacity Option[float32]
 	// Transform scales and translates the element at paint time (D-ELEMENTTRANSFORM).
 	Transform Option[ElementTransform]
+	// Antialias turns edge anti-aliasing of this element and its children on or off; None
+	// inherits from the parent, and the root from App.Antialias (D-DEFAULTAA).
+	Antialias Option[bool]
 	// GridCols is the grid columns of this element.
 	GridCols Option[GridTemplate]
 	// GridRows is the grid rows of this element.
@@ -674,6 +677,12 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 		cx.SetGlobal(DebugBelow{})
 	}
 
+	if enabled, ok := s.Antialias.Get(); ok {
+		previous := window.currentElementAliased
+		window.currentElementAliased = !enabled
+		defer func() { window.currentElementAliased = previous }()
+	}
+
 	if s.Debug || cx.HasGlobal[DebugBelow]() {
 		window.PaintQuad(Outline(bounds, Red(), BorderStyleSolid))
 	}
@@ -689,6 +698,10 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 			backgroundColor = Some(color)
 		}
 	}
+	borderVisible := s.isBorderVisible()
+	borderWidths := EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+	composite := false
+	var compositeStart, compositeEnd sceneMark
 	if color, ok := backgroundColor.Get(); ok && !color.IsTransparent() {
 		var borderColor Hsla
 		switch color.tag {
@@ -698,27 +711,33 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 			borderColor = color.colors[0].Color
 		}
 		borderColor.A = 0.
-		var borderWidths Edges[Pixels]
-		if s.underlaysBorder(cornerRadii, window) {
-			borderWidths = EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+		var compositeWidths Edges[Pixels]
+		if borderVisible {
+			composite = true
+			compositeWidths = borderWidths
 			borderColor = s.BorderColor.UnwrapOrDefault()
 		}
+		compositeStart = window.nextFrame.scene.mark()
 		window.PaintQuad(NewQuad(
 			bounds,
 			cornerRadii,
 			backgroundColor.UnwrapOrDefault(),
-			borderWidths,
+			compositeWidths,
 			borderColor,
 			s.BorderStyle,
 		))
+		compositeEnd = window.nextFrame.scene.mark()
 	}
 
+	contentStart := window.nextFrame.scene.mark()
 	window.PaintInsetShadows(bounds, cornerRadii, s.BoxShadow)
 
 	continuation(window, cx)
 
-	if s.isBorderVisible() {
-		borderWidths := EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+	if borderVisible && (!composite || window.reachesBorder(contentStart, bounds, cornerRadii, borderWidths)) {
+		if composite && !(s.BorderColor.UnwrapOrDefault().IsOpaque() && window.elementOpacity() >= 1) {
+			window.nextFrame.scene.updateQuads(compositeStart, compositeEnd, func(quad *Quad) { quad.BorderColor.A = 0 })
+		}
 		background := s.BorderColor.UnwrapOrDefault()
 		background.A = 0.
 		window.PaintQuad(NewQuad(
@@ -734,10 +753,6 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 	if s.DebugBelow {
 		cx.RemoveGlobal[DebugBelow]()
 	}
-}
-
-func (s *Style) underlaysBorder(cornerRadii Corners[Pixels], window *Window) bool {
-	return !cornerRadii.IsZero() && s.isBorderVisible() && s.BorderColor.UnwrapOrDefault().IsOpaque() && window.elementOpacity() >= 1
 }
 
 func (s *Style) isBorderVisible() bool {
@@ -783,6 +798,7 @@ func DefaultStyle() Style {
 		MouseCursor:           None[CursorStyle](),
 		Opacity:               None[float32](),
 		Transform:             None[ElementTransform](),
+		Antialias:             None[bool](),
 		GridRows:              None[GridTemplate](),
 		GridCols:              None[GridTemplate](),
 		GridLocation:          None[GridLocation](),

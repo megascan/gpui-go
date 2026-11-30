@@ -88,6 +88,20 @@ func colors() *gpui.Div {
 
 `gpui.Rgb(0xRRGGBB)` and `gpui.NewRgba(0xRRGGBBAA)` take hex values. `gpui.NewHsla(h, s, l, a)` takes values from 0 to 1. `Bg` also accepts gradients and patterns; see [examples/gradient](../../examples/gradient/main.go) and [examples/pattern](../../examples/pattern/main.go).
 
+### Anti-aliasing
+
+Rounded corners, borders, shadow edges, paths, wavy underlines and rounded images are anti-aliased. An element with a background and a border paints both in one pass, so no background colour shows around the border, including translucent borders, faded elements and scaled elements (D-BORDERAA).
+
+`Antialias(false)` paints hard, pixel-aligned edges for an element and everything inside it; a descendant can turn it back on with `Antialias(true)`. `cx.SetAntialias(false)` changes the default for every window (Go-only, D-DEFAULTAA):
+
+```go
+gpui.NewDiv().Antialias(false).Child(
+	gpui.NewDiv().Size(gpui.Px(32)).RoundedFull().Bg(gpui.White()),
+)
+```
+
+Text and SVG icons keep their anti-aliasing. In a custom element, `window.Antialias()` tells you the current setting. See [examples/antialias](../../examples/antialias/main.go).
+
 ## Hover and active styles
 
 `Hover`, `Active`, `Focus` and `FocusVisible` take a function that edits a `*gpui.StyleRefinement`. That type has no chainable style methods of its own, so bind it to a `gpui.Styled` first. A small helper does this once:

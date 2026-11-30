@@ -990,8 +990,9 @@ func (q Quad) IntoPrimitive() Primitive { return PrimitiveQuad{q} }
 type Underline struct {
 	// Order is the underline's draw order, assigned when it is inserted into a Scene.
 	Order DrawOrder
-	// Pad aligns the struct to 8 bytes.
-	Pad uint32
+	// Aliased paints the primitive's edges hard instead of anti-aliased (D-DEFAULTAA); it uses the
+	// alignment padding, so the layout is unchanged.
+	Aliased PaddedBool32
 	// Bounds are the underline's bounds.
 	Bounds Bounds[ScaledPixels]
 	// ContentMask clips the underline.
@@ -1028,8 +1029,9 @@ type Shadow struct {
 	// Inset is 1 for a shadow drawn inside the shape, and 2 for a drop shadow cut out of the
 	// element in Bounds and CornerRadii.
 	Inset PaddedBool32
-	// Pad aligns the struct to 8 bytes.
-	Pad uint32
+	// Aliased paints the primitive's edges hard instead of anti-aliased (D-DEFAULTAA); it uses the
+	// alignment padding, so the layout is unchanged.
+	Aliased PaddedBool32
 }
 
 // IntoPrimitive wraps the shadow as a Primitive.
@@ -1266,8 +1268,9 @@ func (s SubpixelSprite) IntoPrimitive() Primitive { return PrimitiveSubpixelSpri
 type PolychromeSprite struct {
 	// Order is the sprite's draw order, assigned when it is inserted into a Scene.
 	Order DrawOrder
-	// Pad aligns the tile to 8 bytes.
-	Pad uint32
+	// Aliased paints the primitive's edges hard instead of anti-aliased (D-DEFAULTAA); it uses the
+	// alignment padding, so the layout is unchanged.
+	Aliased PaddedBool32
 	// Tile is the sprite's atlas tile.
 	Tile AtlasTile
 	// Grayscale reports whether the sprite is drawn in grayscale.
@@ -1347,8 +1350,9 @@ type PathPaint struct {
 	Color Background
 	// EvenOdd reports whether the path is filled by the even-odd rule.
 	EvenOdd PaddedBool32
-	// Pad aligns the struct to 8 bytes.
-	Pad uint32
+	// Aliased paints the primitive's edges hard instead of anti-aliased (D-DEFAULTAA); it uses the
+	// alignment padding, so the layout is unchanged.
+	Aliased PaddedBool32
 }
 
 // PathTile is a rectangle of a path that one curve list shades; its layout is shared with the GPU.
@@ -1391,7 +1395,7 @@ func NewPaintedPath(path Path, scaleFactor float32, contentMask ContentMask[Pixe
 		ContentMask: scaledMask,
 		Color:       color,
 		EvenOdd:     PaddedBool32FromBool(path.evenOdd()),
-		Pad:         0,
+		Aliased:     0,
 	}
 	return PaintedPath{
 		order:  0,
@@ -1420,4 +1424,34 @@ func (p PaintedPath) AppendTo(paints *[]PathPaint, curves *[]PathCurve, tiles *[
 		tile.CurveStart = curveStart + tile.CurveStart
 		*tiles = append(*tiles, tile)
 	}
+}
+
+type sceneMark struct {
+	operations int
+	quads      int
+}
+
+func (s *Scene) mark() sceneMark {
+	return sceneMark{operations: len(s.paintOperations), quads: len(s.Quads)}
+}
+
+func (s *Scene) updateQuads(from, to sceneMark, f func(quad *Quad)) {
+	for i := from.operations; i < to.operations; i++ {
+		if quad, ok := s.paintOperations[i].primitive.(PrimitiveQuad); ok {
+			f(&quad.Quad)
+			s.paintOperations[i].primitive = quad
+		}
+	}
+	for i := from.quads; i < to.quads; i++ {
+		f(&s.Quads[i])
+	}
+}
+
+func (s *Scene) anyPrimitiveSince(from sceneMark, f func(bounds Bounds[ScaledPixels]) bool) bool {
+	for _, operation := range s.paintOperations[from.operations:] {
+		if operation.kind == paintOperationPrimitive && f(clippedBounds(operation.primitive)) {
+			return true
+		}
+	}
+	return false
 }

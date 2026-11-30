@@ -1255,7 +1255,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 func (w *Window) underline(origin Point[Pixels], width Pixels, style UnderlineStyle) Underline {
 	return Underline{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Bounds:      w.UnderlineBounds(origin, width, style),
 		ContentMask: w.snappedContentMask(),
 		Color:       style.Color.UnwrapOrDefault().Opacity(w.elementOpacity()),
@@ -1404,6 +1404,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	}
 	w.invalidator.setDirty(false)
 	w.requestedAutoscroll = None[Bounds[Pixels]]()
+	w.currentElementAliased = cx.aliased
 
 	if inputHandler := w.platformWindow.TakeInputHandler(); inputHandler != nil {
 		restored := false
@@ -2111,6 +2112,84 @@ func (w *Window) ElementOffset() Point[Pixels] {
 	return Point[Pixels]{}
 }
 
+func (w *Window) withElementAntialias[R any](antialias Option[bool], f func(window *Window) R) R {
+	w.invalidator.debugAssertPaintOrPrepaint()
+
+	value, ok := antialias.Get()
+	if !ok {
+		return f(w)
+	}
+
+	previous := w.currentElementAliased
+	w.currentElementAliased = !value
+	result := f(w)
+	w.currentElementAliased = previous
+	return result
+}
+
+// Antialias returns whether the element being painted has anti-aliased edges: its own or the
+// nearest ancestor's Style.Antialias, else App.Antialias (D-DEFAULTAA). Call it only during paint.
+func (w *Window) Antialias() bool {
+	w.invalidator.debugAssertPaintOrPrepaint()
+	return !w.currentElementAliased
+}
+
+func (w *Window) elementAliased() PaddedBool32 {
+	return PaddedBool32FromBool(w.currentElementAliased)
+}
+
+func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
+	probe := Quad{
+		Bounds:       w.snapBounds(bounds),
+		CornerRadii:  cornerRadii.Scale(w.ScaleFactor()),
+		BorderWidths: w.snapBorderWidths(borderWidths),
+	}
+	probe.ContentMask = ContentMask[ScaledPixels]{Bounds: probe.Bounds}
+	if t, ok := w.nextFrame.scene.transform.Get(); ok {
+		if transformed, ok := t.apply(PrimitiveQuad{probe}).(PrimitiveQuad); ok {
+			probe = transformed.Quad
+		}
+	}
+	const aaBand = ScaledPixels(0.5)
+	widths := probe.BorderWidths
+	inner := probe.Bounds.Extend(widths.Map(func(width ScaledPixels) ScaledPixels { return -width - aaBand }))
+	radius := func(radius, a, b ScaledPixels) ScaledPixels { return max(radius-min(a, b)-aaBand, 0) }
+	innerRadii := Corners[ScaledPixels]{
+		TopLeft:     radius(probe.CornerRadii.TopLeft, widths.Top, widths.Left),
+		TopRight:    radius(probe.CornerRadii.TopRight, widths.Top, widths.Right),
+		BottomRight: radius(probe.CornerRadii.BottomRight, widths.Bottom, widths.Right),
+		BottomLeft:  radius(probe.CornerRadii.BottomLeft, widths.Bottom, widths.Left),
+	}
+	return w.nextFrame.scene.anyPrimitiveSince(from, func(primitive Bounds[ScaledPixels]) bool {
+		touched := primitive.Intersect(probe.Bounds)
+		if touched.IsEmpty() {
+			return false
+		}
+		return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
+			!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
+			!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
+			!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
+	})
+}
+
+func insideRoundedRect(p Point[ScaledPixels], rect Bounds[ScaledPixels], radii Corners[ScaledPixels]) bool {
+	if rect.IsEmpty() || p.X < rect.Left() || p.X > rect.Right() || p.Y < rect.Top() || p.Y > rect.Bottom() {
+		return false
+	}
+	corner := func(radius, cx, cy ScaledPixels, inX, inY bool) bool {
+		if radius <= 0 || !inX || !inY {
+			return true
+		}
+		dx, dy := float32(p.X-cx), float32(p.Y-cy)
+		return dx*dx+dy*dy <= float32(radius*radius)
+	}
+	left, top, right, bottom := rect.Left(), rect.Top(), rect.Right(), rect.Bottom()
+	return corner(radii.TopLeft, left+radii.TopLeft, top+radii.TopLeft, p.X < left+radii.TopLeft, p.Y < top+radii.TopLeft) &&
+		corner(radii.TopRight, right-radii.TopRight, top+radii.TopRight, p.X > right-radii.TopRight, p.Y < top+radii.TopRight) &&
+		corner(radii.BottomRight, right-radii.BottomRight, bottom-radii.BottomRight, p.X > right-radii.BottomRight, p.Y > bottom-radii.BottomRight) &&
+		corner(radii.BottomLeft, left+radii.BottomLeft, bottom-radii.BottomLeft, p.X < left+radii.BottomLeft, p.Y > bottom-radii.BottomLeft)
+}
+
 func (w *Window) elementOpacity() float32 {
 	w.invalidator.debugAssertPaintOrPrepaint()
 	return w.currentElementOpacity
@@ -2273,7 +2352,7 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			ShapeBounds:      shapeBounds,
 			ShapeCornerRadii: spreadCornerRadii(cornerRadii, shadow.Spread).Scale(scaleFactor).ClampRadiiForQuadSize(shapeBounds.Size),
 			Inset:            PaddedBool32FromBool(false),
-			Pad:              0,
+			Aliased:          w.elementAliased(),
 		}
 		if shadow.OutsideOnly {
 			element := w.coverBounds(bounds)
@@ -2324,7 +2403,7 @@ func (w *Window) PaintInsetShadows(bounds Bounds[Pixels], cornerRadii Corners[Pi
 			ShapeBounds:      w.coverBounds(hole),
 			ShapeCornerRadii: holeCornerRadii.Scale(scaleFactor),
 			Inset:            PaddedBool32FromBool(true),
-			Pad:              0,
+			Aliased:          w.elementAliased(),
 		})
 	}
 }
@@ -2372,11 +2451,13 @@ func (w *Window) PaintQuad(quad PaintQuad) {
 	opacity := w.elementOpacity()
 	snappedBounds := w.snapBounds(quad.Bounds)
 	snappedBorderWidths := w.snapBorderWidths(quad.BorderWidths)
+	background := quad.Background.Opacity(opacity)
+	background.pad = uint32(w.elementAliased())
 	w.insertQuad(Quad{
 		Order:        0,
 		Bounds:       snappedBounds,
 		ContentMask:  w.snappedContentMask(),
-		Background:   quad.Background.Opacity(opacity),
+		Background:   background,
 		BorderColor:  quad.BorderColor.Opacity(opacity),
 		CornerRadii:  quad.CornerRadii.Scale(w.ScaleFactor()),
 		BorderWidths: snappedBorderWidths,
@@ -2448,8 +2529,9 @@ func (w *Window) PaintPath(path Path, color Background) {
 
 	scaleFactor := w.ScaleFactor()
 	path, contentMask := w.transformPath(path, w.ContentMask())
-	opacity := w.elementOpacity()
-	w.nextFrame.scene.InsertPrimitive(NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(opacity)))
+	painted := NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()))
+	painted.paint.Aliased = w.elementAliased()
+	w.nextFrame.scene.InsertPrimitive(painted)
 }
 
 // PaintUnderline paints an underline into the scene for the next frame; call it only during
@@ -2475,7 +2557,7 @@ func (w *Window) PaintStrikethrough(origin Point[Pixels], width Pixels, style St
 
 	w.nextFrame.scene.InsertPrimitive(Underline{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Bounds:      bounds,
 		ContentMask: w.snappedContentMask(),
 		Thickness:   w.snapStroke(style.Thickness),
@@ -2636,7 +2718,7 @@ func (w *Window) PaintEmoji(origin Point[Pixels], fontID FontID, glyphID GlyphID
 
 		w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 			Order:       0,
-			Pad:         0,
+			Aliased:     0,
 			Grayscale:   PaddedBool32FromBool(false),
 			Bounds:      bounds,
 			CornerRadii: Corners[ScaledPixels]{},
@@ -2784,7 +2866,7 @@ func (w *Window) PaintImage(bounds Bounds[Pixels], imageBounds Bounds[Pixels], c
 
 	w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Grayscale:   PaddedBool32FromBool(grayscale),
 		Bounds:      visibleBoundsSnapped,
 		ContentMask: contentMask,
