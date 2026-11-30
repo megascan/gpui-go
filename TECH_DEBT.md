@@ -17,6 +17,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
+| FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 
 ## L-WGPUVER
 
@@ -786,3 +787,13 @@ Details and repros are in docs/security/LEDGER.md. None crosses a trust boundary
 - **SEC-038:** `jsonschema.Reflect` overflows the stack (fatal, not recoverable) on recursive non-struct types (`type T []T`, `map[string]T`, pointer cycles through non-struct types) (jsonschema/reflect.go:89/122/299). The types are the app's own. s13 `TestS13_SchemaRecursiveNonStruct` logs it as INFO. Add a visited set if schemas are ever built from types an untrusted party picks.
 - **SEC-039:** bidi override characters (U+202A-U+202E, U+2066-U+2069) are rendered and reorder glyphs, so a label can display text in a different order from its bytes (Trojan Source style) (text_system_line*.go). Every text renderer does this. s19 `TestS19_BidiOverrideReordersGlyphs` is log-only. Offer an opt-in to show or strip override controls in untrusted labels.
 - **SEC-088:** the Windows clipboard image decode (`platform/windows/clipboard.go:414`) has no `imageDecodeBudget`. User-initiated paste from a same-session owner. Route it through the raster decode budget when Windows can be tested (CI-BILLING).
+
+## FOCUS-LAYOUT
+
+From feat/focus-layout (Elf feedback #7, #10, #11, #15, #16, #22, #23, #24, #25):
+- D-TABNAV runs only on the direct dispatch path. A Tab that was held as a pending multi-keystroke prefix and later replayed (`replayPendingInput`) does not fall back to focus traversal.
+- D-FOCUSREVEAL adjusts only div scroll containers (`Interactivity.scrollOffset`). `UniformList` / `List` rows have their own offset model; revealing a focused row in them still needs `ScrollToItem`. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
+- D-FOCUSREVEAL: an element focused before it was ever painted is revealed one frame late (one frame drawn at the old offset).
+- D-RESIZEDONE resolves on the next content-size change from any cause; a user drag racing a programmatic resize can resolve it with the dragged size. Only the test platform was exercised here; confirm on real Wayland (floating and tiled Hyprland), X11 and Windows.
+- `PositionModeLocal` keeps upstream's static-position origin (examples/anchor depends on it); Elf #15 is covered by `AttachToParent`, not by changing Local.
+
