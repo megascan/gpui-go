@@ -133,7 +133,7 @@ func runExample() {
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 | D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
 | D-ELEMENTTRANSFORM | `Scale`, `Translate` and `TransformOrigin` transform any div at paint time; hit testing follows. |
-| D-FRAMEPACING | Unfocused windows animate at the display refresh rate; `WindowOptions.InactiveFrameInterval` defaults to None instead of 30 fps. |
+| D-FRAMEPACING | A visible window animates at the display refresh rate, focused or not, and a hidden window (minimized, occluded, on another workspace or virtual desktop) gets no frames. `InactiveFrameInterval`, `LowPowerFrameInterval` and `ThermalFrameInterval` default to None, so Low Power Mode and thermal pressure don't cap the rate either. |
 | D-PRESENCE | `NewPresence` animates an element out after it is removed, without taking input while it leaves. |
 | D-TOOLTIPOPTS | `TooltipOptions` adds focus-opened, Escape-dismissed tooltips anchored to their element, and a grace period for re-showing. |
 | D-SHADOWCLIP | `BoxShadow.ClipOutside()` keeps a drop shadow out from under its element, as in CSS. |

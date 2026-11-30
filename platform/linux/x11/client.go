@@ -48,6 +48,7 @@ type windowRef struct {
 	refreshState   *refreshState
 	lastVisibility byte
 	isMapped       bool
+	frameRequested bool
 }
 
 func (w *windowRef) handle() gpui.AnyWindowHandle {
@@ -55,7 +56,7 @@ func (w *windowRef) handle() gpui.AnyWindowHandle {
 }
 
 func (w *windowRef) visibility() gpui.WindowVisibility {
-	if w.isMapped && w.lastVisibility != xproto.VisibilityFullyObscured {
+	if w.isMapped && w.lastVisibility != xproto.VisibilityFullyObscured && (w.window.state == nil || !w.window.state.hidden) {
 		return gpui.WindowVisibilityVisible
 	}
 	return gpui.WindowVisibilityHidden
@@ -65,6 +66,7 @@ type refreshState struct {
 	periodic       bool
 	refreshRate    time.Duration
 	eventLoopToken common.RegistrationToken
+	next           time.Time
 }
 
 // EventHandlerErrorKind selects an EventHandlerError variant.
@@ -231,6 +233,13 @@ func (p X11ClientStatePtr) GetClient() (X11Client, bool) {
 		return X11Client{}, false
 	}
 	return X11Client{s: p.cell.state}, true
+}
+
+// ScheduleFrame asks for a refresh tick of xWindow, restarting its parked refresh loop.
+func (p X11ClientStatePtr) ScheduleFrame(xWindow xproto.Window) {
+	if client, ok := p.GetClient(); ok {
+		client.s.scheduleFrame(xWindow)
+	}
 }
 
 // DropWindow forgets a destroyed window.
@@ -950,6 +959,9 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		if err := window.PropertyNotify(ev); err != nil {
 			slog.Error(fmt.Errorf("X11: Failed to handle property notify: %w", err).Error())
+		}
+		if windowRef, ok := c.s.windows[ev.Window]; ok && ev.Atom == c.s.atoms._NET_WM_STATE && windowRef.visibility() != windowRef.window.state.visibility {
+			handleVisibilityChanged(c.s, ev.Window)
 		}
 	case xproto.FocusInEvent:
 		window, ok := c.getWindow(ev.Event)
@@ -1794,33 +1806,59 @@ func (s *X11ClientState) updateRefreshLoop(xWindow xproto.Window) {
 	}
 	isVisible := windowRef.visibility() == gpui.WindowVisibilityVisible
 	rs := windowRef.refreshState
-	windowRef.refreshState = nil
 	switch {
 	case !isVisible && (rs == nil || !rs.periodic), isVisible && rs != nil && rs.periodic:
-		windowRef.refreshState = rs
 	case !isVisible:
 		s.loopHandle.Remove(rs.eventLoopToken)
-		windowRef.refreshState = &refreshState{refreshRate: rs.refreshRate}
-	case rs != nil:
-		token := s.startRefreshLoop(xWindow, rs.refreshRate)
-		windowRef, ok := s.windows[xWindow]
-		if !ok {
-			return
-		}
-		windowRef.refreshState = &refreshState{periodic: true, refreshRate: rs.refreshRate, eventLoopToken: token}
+		windowRef.refreshState = &refreshState{refreshRate: rs.refreshRate, next: rs.next}
 	default:
-		refreshRate, ok := s.windowRefreshRate(xWindow).Get()
+		s.armRefreshLoop(xWindow)
+	}
+}
+
+func (s *X11ClientState) scheduleFrame(xWindow xproto.Window) {
+	windowRef, ok := s.windows[xWindow]
+	if !ok {
+		return
+	}
+	windowRef.frameRequested = true
+	if rs := windowRef.refreshState; (rs != nil && rs.periodic) || windowRef.visibility() != gpui.WindowVisibilityVisible {
+		return
+	}
+	s.armRefreshLoop(xWindow)
+}
+
+func (s *X11ClientState) armRefreshLoop(xWindow xproto.Window) {
+	windowRef, ok := s.windows[xWindow]
+	if !ok {
+		return
+	}
+	var refreshRate time.Duration
+	var next time.Time
+	if rs := windowRef.refreshState; rs != nil {
+		if rs.periodic {
+			s.loopHandle.Remove(rs.eventLoopToken)
+		}
+		refreshRate, next = rs.refreshRate, rs.next
+	} else {
+		rate, ok := s.windowRefreshRate(xWindow).Get()
 		if !ok {
 			slog.Error("Failed to get screen mode info from xrandr, defaulting to 60hz refresh rate.")
-			refreshRate = time.Duration(1_000_000/60) * time.Microsecond
+			rate = time.Duration(1_000_000/60) * time.Microsecond
 		}
-		token := s.startRefreshLoop(xWindow, refreshRate)
-		windowRef, ok := s.windows[xWindow]
-		if !ok {
-			return
-		}
-		windowRef.refreshState = &refreshState{periodic: true, refreshRate: refreshRate, eventLoopToken: token}
+		refreshRate = rate
 	}
+	windowRef.refreshState = s.startRefreshLoop(xWindow, refreshRate, nextRefreshInstant(next, refreshRate, time.Now()))
+}
+
+func nextRefreshInstant(next time.Time, refreshRate time.Duration, now time.Time) time.Time {
+	if next.IsZero() || refreshRate <= 0 || next.After(now.Add(refreshRate)) {
+		return now
+	}
+	if behind := now.Sub(next); behind > 0 {
+		next = next.Add((behind + refreshRate - 1) / refreshRate * refreshRate)
+	}
+	return next
 }
 
 type crtcRefreshRate struct {
@@ -1915,24 +1953,28 @@ func (s *X11ClientState) updateRefreshRate(xWindow xproto.Window) {
 	}
 	rs := windowRef.refreshState
 	if !rs.periodic {
-		windowRef.refreshState = &refreshState{refreshRate: refreshRate}
+		windowRef.refreshState = &refreshState{refreshRate: refreshRate, next: rs.next}
 		return
 	}
 	s.loopHandle.Remove(rs.eventLoopToken)
-	token := s.startRefreshLoop(xWindow, refreshRate)
 	if windowRef, ok := s.windows[xWindow]; ok {
-		windowRef.refreshState = &refreshState{periodic: true, refreshRate: refreshRate, eventLoopToken: token}
+		windowRef.refreshState = s.startRefreshLoop(xWindow, refreshRate, time.Now())
 	}
 }
 
-func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate time.Duration) common.RegistrationToken {
+func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate time.Duration, start time.Time) *refreshState {
 	this := s.this
-	return s.loopHandle.InsertTimer(time.Now(), func(instant time.Time) common.TimeoutAction {
+	rs := &refreshState{periodic: true, refreshRate: refreshRate, next: start}
+	rs.eventLoopToken = s.loopHandle.InsertTimer(start, func(instant time.Time) common.TimeoutAction {
 		client, ok := this.GetClient()
 		if !ok {
 			return common.TimeoutActionDrop()
 		}
 		if window, ok := client.s.windows[xWindow]; ok {
+			if window.refreshState != rs {
+				return common.TimeoutActionDrop()
+			}
+			window.frameRequested = false
 			signalAt := gpui.OptionFrom(gpui.PlatformFrameSignalCapture(func() scheduler.Instant {
 				return scheduler.InstantNow().Add(-time.Since(instant))
 			}))
@@ -1950,8 +1992,18 @@ func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate tim
 		for instant.Before(now) {
 			instant = instant.Add(refreshRate)
 		}
+		window, ok := client.s.windows[xWindow]
+		if !ok || window.refreshState != rs {
+			return common.TimeoutActionDrop()
+		}
+		if !window.frameRequested {
+			window.refreshState = &refreshState{refreshRate: refreshRate, next: instant}
+			return common.TimeoutActionDrop()
+		}
+		rs.next = instant
 		return common.TimeoutActionToInstant(instant)
 	})
+	return rs
 }
 
 func (s *X11ClientState) getCursorIcon(style gpui.CursorStyle) gpui.Option[xproto.Cursor] {

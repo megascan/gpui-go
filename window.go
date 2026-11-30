@@ -1927,11 +1927,18 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 			type powerState struct {
 				thermalState ThermalState
 				powerMode    PowerMode
+				visibility   WindowVisibility
 			}
-			state, err := handle.UpdateR(frameCx, func(_ AnyView, _ *Window, cx *App) powerState {
-				return powerState{cx.ThermalState(), cx.PowerMode()}
+			state, err := handle.UpdateR(frameCx, func(_ AnyView, window *Window, cx *App) powerState {
+				return powerState{cx.ThermalState(), cx.PowerMode(), window.visibility}
 			})
 			logErrContext(err, "reading power state for frame request for window %#v", handle.WindowID())
+			if err == nil && state.visibility == WindowVisibilityHidden && !forceRender && !requestFrameOptions.RequirePresentation {
+				if profilerFeatureEnabled {
+					recordFrameSkipped(windowID, scheduler.InstantNow(), FrameSkipReasonNoRenderNeeded)
+				}
+				return
+			}
 
 			highRateInput := inputRateTracker.isHighRate()
 			hasNextFrameCallbacks := len(*nextFrameCallbacks) != 0

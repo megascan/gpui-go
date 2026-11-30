@@ -376,6 +376,8 @@ func TestWindow_FrameThrottlePreservesCadenceWithoutCatchingUpAfterStalls(t *tes
 
 func TestWindow_PowerModesPreserveFrameLimits(t *testing.T) {
 	options := DefaultWindowOptions()
+	options.LowPowerFrameInterval = Some(33_333 * time.Microsecond)
+	options.ThermalFrameInterval = Some(16_667 * time.Microsecond)
 	for _, c := range []struct {
 		powerMode       PowerMode
 		activeInterval  Option[time.Duration]

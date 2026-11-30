@@ -1386,6 +1386,15 @@ func (w *X11Window) IsActive() bool { return w.ptr.state.active }
 // Visibility returns the last reported visibility.
 func (w *X11Window) Visibility() gpui.WindowVisibility { return w.ptr.state.visibility }
 
+// ScheduleFrame asks the client's refresh loop for the next frame (D-X11IDLE).
+func (w *X11Window) ScheduleFrame() { w.ptr.state.client.ScheduleFrame(w.ptr.xWindow) }
+
+// FrameWaker returns a function that asks the client's refresh loop for the next frame.
+func (w *X11Window) FrameWaker() func() {
+	client, xWindow := w.ptr.state.client, w.ptr.xWindow
+	return func() { client.ScheduleFrame(xWindow) }
+}
+
 // IsHovered reports whether the pointer is over the window.
 func (w *X11Window) IsHovered() bool { return w.ptr.state.hovered }
 

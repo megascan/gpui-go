@@ -25,10 +25,14 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 
 ## FRAME-PACING
 
-- X11 and Windows wake every vblank while a window is visible even when nothing animates (X11 refresh timer, Windows vsync thread + RedrawWindow), as upstream; the frame callback returns without drawing, but an idle window is not fully asleep. Wayland, macOS and web park.
-- X11: RandR CRTC rates are re-read only on RRScreenChange/RRCrtcChange; a window spanning two monitors follows the one it overlaps most. Under Xwayland a fully hidden window that still reports Visible can block in Fifo present (upstream has the same).
-- Windows: the vsync thread paces every window on `DwmFlush`, and its early-return fallback sleeps the primary monitor's interval (`DwmGetCompositionTimingInfo(0)`). A window on a secondary monitor with a different refresh rate may follow the primary's composition rate; unverified (OWNER-CHECKS FRAME PACING). Upstream uses the same scheme.
-- Wayland: throttled or failed-presentation retries use a timer at the fastest entered output's refresh, not a frame callback, so they are refresh-rate but not vblank-aligned. Animation frames themselves are frame-callback paced.
+- Windows (D-WINIDLE, D-WINCLOAK) is compile-checked only: on-demand vsync thread, cloak hook, Direct Manipulation keep-alive. Unverified on hardware (OWNER-CHECKS FRAME PACING). While parked, device loss is noticed on the next requested frame instead of the next vblank.
+- Windows: a window fully covered by other windows (not minimized, not cloaked) keeps animating; Win32/DWM give no occlusion signal for it (upstream same). The vsync thread paces every window on `DwmFlush`, and its early-return fallback sleeps the primary monitor's interval (`DwmGetCompositionTimingInfo(0)`), so a window on a secondary monitor with a different refresh rate may follow the primary's composition rate (upstream same, unverified).
+- X11: under a compositing WM the server never reports VisibilityFullyObscured, so a window covered by others keeps animating; minimized / other-desktop windows pause only if the WM unmaps them or sets `_NET_WM_STATE_HIDDEN`. RandR CRTC rates are re-read only on RRScreenChange/RRCrtcChange; a window spanning two monitors follows the one it overlaps most. Under Xwayland a fully hidden window that still reports Visible can block in Fifo present (upstream same): measured on Hyprland 0.56, a window on a hidden special workspace gets no VisibilityNotify or `_NET_WM_STATE_HIDDEN` and animates at 1 fps (present throttled by the compositor) instead of pausing; a pure Xorg WM that unmaps or sets HIDDEN pauses it fully (unmeasured here).
+- Wayland: invisibility is whatever the compositor signals (no frame callbacks, `suspended`); throttled or failed-presentation retries use a timer at the fastest entered output's refresh, not a frame callback, so they are refresh-rate but not vblank-aligned.
+- macOS: the CVDisplayLink fallback (no CAMetalDisplayLink, before macOS 14) still ticks every vblank while the window is visible, as upstream; only the Metal display link pauses when idle.
+- Hidden windows: an app that calls `Notify` on a timer still wakes the platform once per notify (Wayland runs one skipped frame, X11/Windows only set a flag); the frame handler skips it, but it is not zero work.
+- While a window is hidden, `OnNextFrame` callbacks are held until it is visible again; code that waits on a next frame stalls while minimized (consequence of no frames when invisible).
+- Sustained high-rate input no longer keeps X11/Windows presenting every vblank when nothing is dirty (upstream presented through the per-vblank loop); it now matches Wayland and macOS.
 
 ## TEXTINPUT
 

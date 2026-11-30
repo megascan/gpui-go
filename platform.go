@@ -2679,10 +2679,11 @@ type WindowOptions struct {
 	// InactiveFrameInterval is the minimum frame interval while inactive without sustained
 	// high-rate input; None, the default (D-FRAMEPACING), disables the limit.
 	InactiveFrameInterval Option[time.Duration]
-	// LowPowerFrameInterval is the minimum frame interval in Low Power Mode; None disables the limit.
+	// LowPowerFrameInterval is the minimum frame interval in Low Power Mode; None, the default
+	// (D-FRAMEPACING), disables the limit.
 	LowPowerFrameInterval Option[time.Duration]
 	// ThermalFrameInterval is the minimum frame interval under serious or critical thermal
-	// pressure; None disables the limit.
+	// pressure; None, the default (D-FRAMEPACING), disables the limit.
 	ThermalFrameInterval Option[time.Duration]
 	// IsResizable reports whether the user can resize the window.
 	IsResizable bool
@@ -2801,8 +2802,8 @@ func DefaultWindowOptions() WindowOptions {
 		IsMovable:             true,
 		AppOwnsTitlebarDrag:   false,
 		InactiveFrameInterval: None[time.Duration](),
-		LowPowerFrameInterval: Some(33_333 * time.Microsecond),
-		ThermalFrameInterval:  Some(16_667 * time.Microsecond),
+		LowPowerFrameInterval: None[time.Duration](),
+		ThermalFrameInterval:  None[time.Duration](),
 		IsResizable:           true,
 		IsMinimizable:         true,
 		DisplayID:             None[DisplayID](),

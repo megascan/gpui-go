@@ -2361,7 +2361,7 @@ func (cx *App) flushEffects() {
 					if window == nil {
 						continue
 					}
-					if window.invalidator.isDirty() || *window.needsPresent || len(*window.nextFrameCallbacks) != 0 {
+					if window.visibility != WindowVisibilityHidden && (window.invalidator.isDirty() || *window.needsPresent || len(*window.nextFrameCallbacks) != 0) {
 						window.platformWindow.ScheduleFrame()
 					}
 				}

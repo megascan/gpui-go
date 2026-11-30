@@ -44,10 +44,12 @@ func (f *FramePacing) recordFrame(window *gpui.Window, cx *gpui.App) {
 	}
 }
 
-// Render renders the view and requests the next animation frame.
+// Render renders the view and, unless FRAME_PACING_IDLE is set, requests the next animation frame.
 func (f *FramePacing) Render(window *gpui.Window, cx *gpui.Context[FramePacing]) gpui.IntoElement {
 	f.recordFrame(window, cx.App)
-	window.RequestAnimationFrame()
+	if os.Getenv("FRAME_PACING_IDLE") == "" {
+		window.RequestAnimationFrame()
+	}
 	offset := float32(f.frames % 400)
 	return gpui.NewDiv().
 		Size(gpui.Px(500.0)).
