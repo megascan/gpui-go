@@ -214,6 +214,28 @@ func (w *Window) OnMouseEvent[E MouseEvent](listener func(event *E, phase Dispat
 	})
 }
 
+// OnHitboxMouseEvent registers a mouse event listener for the next frame that runs only while
+// hitbox is hovered (scroll and pinch: while it should handle scroll, so they pass through
+// BlockMouseExceptScroll and after keyboard input), as element listeners do: the hit test clips the hitbox to the content mask it
+// was inserted under (scroll containers, overflow clipping) and stops at elements that block the
+// mouse above it. Use it in a canvas instead of OnMouseEvent plus a bounds check, with the hitbox
+// from InsertHitbox in prepaint. Keep OnMouseEvent for the move and up events of a drag that must
+// arrive outside the hitbox (D-HITBOXLISTENER). Call it only from paint.
+func (w *Window) OnHitboxMouseEvent[E MouseEvent](hitbox Hitbox, listener func(event *E, phase DispatchPhase, window *Window, cx *App)) {
+	w.OnMouseEvent(func(event *E, phase DispatchPhase, window *Window, cx *App) {
+		var hit bool
+		switch any(event).(type) {
+		case *ScrollEvent, *PinchEvent:
+			hit = hitbox.ShouldHandleScroll(window)
+		default:
+			hit = hitbox.IsHovered(window)
+		}
+		if hit {
+			listener(event, phase, window, cx)
+		}
+	})
+}
+
 // OnKeyEvent registers a key event listener on the current node for the next frame; it runs for
 // events of type E. Call it only from paint.
 func (w *Window) OnKeyEvent[E KeyEvent](listener func(event *E, phase DispatchPhase, window *Window, cx *App)) {
@@ -836,7 +858,41 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 	}
 
 	w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, matchResult.contextStack, cx)
+	w.defaultTabNavigation(event, cx)
 	w.pendingInputChanged(cx)
+}
+
+func (w *Window) defaultTabNavigation(event any, cx *App) {
+	keyDown, ok := event.(*KeyDownEvent)
+	if !ok || w.tabNavigationDisabled || !cx.propagateEvent || w.defaultPrevented {
+		return
+	}
+	ks := keyDown.Keystroke
+	if ks.Key != "tab" || ks.Modifiers.Control || ks.Modifiers.Alt || ks.Modifiers.Platform || ks.Modifiers.Function {
+		return
+	}
+	if w.renderedFrame.tabStops.tabStopCount() == 0 {
+		return
+	}
+	if ks.Modifiers.Shift {
+		w.FocusPrev(cx)
+	} else {
+		w.FocusNext(cx)
+	}
+	cx.propagateEvent = false
+}
+
+// SetTabNavigation turns the default Tab and Shift-Tab focus traversal on or off. It is on
+// by default: a Tab key down that no binding or key listener handled moves
+// focus to the next tab stop (Shift-Tab to the previous) when the window has tab stops.
+// Bind "tab" or stop propagation in OnKeyDown to handle Tab yourself (D-TABNAV).
+func (w *Window) SetTabNavigation(enabled bool) {
+	w.tabNavigationDisabled = !enabled
+}
+
+// TabNavigation reports whether default Tab and Shift-Tab focus traversal is on.
+func (w *Window) TabNavigation() bool {
+	return !w.tabNavigationDisabled
 }
 
 func (w *Window) newPendingInputTimeout(duration time.Duration, cx *App) pendingInputTimeout {

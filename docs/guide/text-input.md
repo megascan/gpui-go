@@ -60,7 +60,7 @@ The input handles keys in its own key-down listener, so the app does not need to
 | Ctrl+Backspace, Ctrl+Delete | Alt+Backspace, Alt+Delete, Cmd+Backspace | delete a word (Cmd: to the start) |
 | | Ctrl+Cmd+Space | character palette |
 
-Pasted text has its line breaks removed and tabs turned into spaces. Typed text goes through the platform input handler, which is also how IME preedit and commit arrive. Tab, Up, Down and any key the input does not use keep propagating, so focus navigation and the app's own keys still work.
+Pasted text has its line breaks removed and tabs turned into spaces. Typed text goes through the platform input handler, which is also how IME preedit and commit arrive. Tab, Up, Down and any key the input does not use keep propagating, so the window's default Tab and Shift-Tab focus traversal (D-TABNAV) and the app's own keys still work.
 
 To handle a key before the input does, install an interceptor. Return true to consume the key. The form in the snippet moves on when Down is pressed:
 

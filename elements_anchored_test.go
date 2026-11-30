@@ -171,3 +171,113 @@ func TestAnchored_AnchoredAttachMovesToTheSideWithRoom(t *testing.T) {
 		}
 	})
 }
+
+type anchoredParentView struct {
+	build func() IntoElement
+}
+
+func (v *anchoredParentView) Render(*Window, *Context[anchoredParentView]) IntoElement {
+	return v.build()
+}
+
+func anchoredCard(w, h float32) *Div {
+	return NewDiv().DebugSelector(func() string { return "MENU" }).W(Px(w)).H(Px(h))
+}
+
+func anchoredParentBounds(t *testing.T, build func() IntoElement) Bounds[Pixels] {
+	t.Helper()
+	var bounds Bounds[Pixels]
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.OpenWindow(NewSize(Px(800.), Px(600.)), func(*Window, *Context[anchoredParentView]) *anchoredParentView {
+			return &anchoredParentView{build: build}
+		})
+		cx.RunUntilParked()
+		bounds = anchoredTestMenuBounds(t, cx, window)
+	})
+	return bounds
+}
+
+func TestAnchored_AttachToParentInCentringParent(t *testing.T) {
+	bounds := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(216.)).Flex().ItemsCenter().JustifyCenter().Child(
+			NewDiv().Size(Px(16.)).Flex().ItemsCenter().JustifyCenter().Child(
+				NewDeferred(NewAnchored().AttachToParent(AnchorBottomCenter).Anchor(AnchorTopCenter).Child(anchoredCard(120, 40))),
+			),
+		)
+	})
+	if want := NewBounds(NewPoint(Px(48.), Px(116.)), NewSize(Px(120.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_AttachToParentRightAligned(t *testing.T) {
+	bounds := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(
+			NewDiv().Absolute().Left(Px(300.)).Top(Px(50.)).W(Px(80.)).H(Px(24.)).Child(
+				NewDeferred(NewAnchored().AttachToParent(AnchorBottomRight).Anchor(AnchorTopRight).Offset(NewPoint(Px(0.), Px(4.))).Child(anchoredCard(200, 100))),
+			),
+		)
+	})
+	if want := NewBounds(NewPoint(Px(180.), Px(78.)), NewSize(Px(200.), Px(100.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_AttachToParentFlipsAboveNearTheBottom(t *testing.T) {
+	bounds := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(
+			NewDiv().Absolute().Left(Px(10.)).Top(Px(560.)).W(Px(80.)).H(Px(24.)).Child(
+				NewDeferred(NewAnchored().AttachToParent(AnchorBottomLeft).Child(anchoredCard(100, 100))),
+			),
+		)
+	})
+	if want := NewBounds(NewPoint(Px(10.), Px(460.)), NewSize(Px(100.), Px(100.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_ClampToWindowWithMarginAppliesWithoutOverflow(t *testing.T) {
+	margin := Edges[Pixels]{Top: Px(8.), Right: Px(8.), Bottom: Px(8.), Left: Px(8.)}
+	snap := anchoredParentBounds(t, func() IntoElement {
+		return NewDeferred(NewAnchored().Position(NewPoint(Px(597.), Px(3.))).SnapToWindowWithMargin(margin).Child(anchoredCard(200, 100)))
+	})
+	if snap.Origin != NewPoint(Px(597.), Px(3.)) {
+		t.Fatalf("snap origin = %v, want unchanged (597, 3)", snap.Origin)
+	}
+	clamped := anchoredParentBounds(t, func() IntoElement {
+		return NewDeferred(NewAnchored().Position(NewPoint(Px(597.), Px(3.))).ClampToWindowWithMargin(margin).Child(anchoredCard(200, 100)))
+	})
+	if clamped.Origin != NewPoint(Px(592.), Px(8.)) {
+		t.Fatalf("clamp origin = %v, want (592, 8)", clamped.Origin)
+	}
+}
+
+func TestAnchored_AttachToParentDoesNotWrapToANarrowParent(t *testing.T) {
+	text := func() *Div {
+		return NewDiv().DebugSelector(func() string { return "MENU" }).Child(SharedString("Some longer menu item"))
+	}
+	free := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(NewDeferred(NewAnchored().Child(text())))
+	})
+	narrow := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(16.)).Child(NewDeferred(NewAnchored().AttachToParent(AnchorBottomLeft).Child(text())))
+	})
+	if narrow.Size != free.Size {
+		t.Fatalf("size in a 16px parent = %v, want the unconstrained %v", narrow.Size, free.Size)
+	}
+}
+
+func TestAnchored_ClampMarginCountsWhenChoosingTheSide(t *testing.T) {
+	margin := Edges[Pixels]{Top: Px(8.), Right: Px(8.), Bottom: Px(8.), Left: Px(8.)}
+	bounds := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(
+			NewDiv().Absolute().Left(Px(10.)).Top(Px(476.)).W(Px(80.)).H(Px(20.)).Child(
+				NewDeferred(NewAnchored().AttachToParent(AnchorBottomLeft).ClampToWindowWithMargin(margin).Child(anchoredCard(100, 100))),
+			),
+		)
+	})
+	if want := NewBounds(NewPoint(Px(10.), Px(376.)), NewSize(Px(100.), Px(100.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v (flipped above instead of clamped over the trigger)", bounds, want)
+	}
+}

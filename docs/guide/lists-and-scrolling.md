@@ -42,6 +42,15 @@ func (n *Notes) ScrollToTop(cx *gpui.Context[Notes]) {
 
 `OverflowScroll` scrolls both ways, `OverflowXScroll` horizontally. These methods need `ID`, like every other stateful behavior. The scrolled element needs a bounded size: a fixed height, or a flex child with `Flex1` inside a parent with a fixed height. Without one, the div grows to fit its content and never scrolls.
 
+## Keep the focused element in view
+
+When focus moves while the last input was the keyboard (Tab, or `window.Focus` from a key handler), every scrolling div around the newly focused element scrolls by the least amount that shows it, innermost first, like the browser's `scrollIntoView({block: "nearest"})` (D-FOCUSREVEAL). Mouse focus does not scroll.
+
+- `ScrollPadding(gpui.Edges[gpui.Pixels]{Bottom: gpui.Px(24)})` on the scroll container keeps revealed elements clear of a fade or sticky footer over that edge.
+- `window.ScrollIntoView(handle)` does the same on demand for the element that tracks `handle` (`TrackFocus`), focused or not. An element not painted yet is revealed after the next frame.
+- `window.SetScrollFocusIntoView(false)` turns the automatic reveal off for a window.
+- `OverflowScroll` divs and `UniformList` are adjusted. A list row that is not rendered has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`). `List` (variable-height) is not adjusted.
+
 ## Uniform lists
 
 `NewUniformList` measures the first row and assumes every row has that height. It then asks you only for the rows in view:

@@ -186,7 +186,13 @@ Other focus tools:
 
 ## Tab navigation
 
-Give focusable elements a tab order with `FocusHandle.WithTabIndex(n).WithTabStop(true)` (or `TabIndex` and `TabStop` on the element), then bind Tab to an action that moves focus. From [examples/tab_stop](../../examples/tab_stop/main.go):
+Mark focusable elements as tab stops with `FocusHandle.WithTabStop(true)` (or `TabStop(true)` / `TabIndex(n)` on the element). Tab and Shift-Tab then move focus between them with no binding (D-TABNAV): a Tab key down that no binding or key listener handled calls `window.FocusNext` (Shift-Tab `FocusPrev`) when the window has at least one tab stop, and the key is consumed, so an input handler does not also receive `"\t"`.
+
+- Order: tab stops are ordered by tab index, then by paint order (document order). Leave the index at 0 and the order follows the element tree, whatever order the handles were created or configured in. Don't hand out increasing indices from a counter in `Render`: that ties the order to the order your code built the elements, not where they are drawn. Use explicit indices only to override the tree order, and `TabGroup()` to keep a group's stops together.
+- Override: bind `"tab"` to your own action, or stop propagation in `OnKeyDown`, and the default does nothing. A text editor that inserts tab characters must do one of the two.
+- Opt out for a window with `window.SetTabNavigation(false)`.
+
+To move focus from your own action, call `FocusNext`/`FocusPrev`. From [examples/tab_stop](../../examples/tab_stop/main.go):
 
 ```go
 func (e *Example) onTab(_ *Tab, window *gpui.Window, cx *gpui.Context[Example]) {

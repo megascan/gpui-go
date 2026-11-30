@@ -159,7 +159,7 @@ Go target: `window.go` (package `gpui`), tests in `window_test.go`
 | `Window::remove_window` | method | 2742 |  | `(Window).RemoveWindow` | done |
 | `Window::focused` | method | 2747 |  | `(Window).Focused` | done |
 | `Window::focus_lost_restore_target` | method | 2755 |  | `(Window).FocusLostRestoreTarget` | done |
-| `Window::focus` | method | 2764 |  | `(Window).Focus` | done |
+| `Window::focus` | method | 2764 |  | `(Window).Focus` | dev:D-FOCUSREVEAL |
 | `Window::blur` | method | 2779 |  | `(Window).Blur` | done |
 | `Window::disable_focus` | method | 2795 |  | `(Window).DisableFocus` | done |
 | `Window::focus_next` | method | 2801 |  | `(Window).FocusNext` | done |
@@ -196,7 +196,7 @@ Go target: `window.go` (package `gpui`), tests in `window_test.go`
 | `Window::rendered_scene` | method | 3264 | feat:bench-support | `(Window).RenderedScene` | done |
 | `Window::painted_quads` | method | 3273 | feat:test-support | `(Window).PaintedQuads` | done |
 | `Window::painted_underlines` | method | 3279 | feat:test-support | `(Window).PaintedUnderlines` | done |
-| `Window::resize` | method | 3284 |  | `(Window).Resize` | done |
+| `Window::resize` | method | 3284 |  | `(Window).Resize` | dev:D-RESIZEDONE |
 | `Window::is_fullscreen` | method | 3289 |  | `(Window).IsFullscreen` | done |
 | `Window::is_simple_fullscreen` | method | 3296 |  | `(Window).IsSimpleFullscreen` | done |
 | `Window::appearance` | method | 3315 |  | `(Window).Appearance` | done |
@@ -317,7 +317,7 @@ Go target: `window.go` (package `gpui`), tests in `window_test.go`
 | `Window::on_focus_out` | method | 6028 |  | `(Window).OnFocusOut` | done |
 | `Window::dispatch_keystroke` | method | 6068 |  | `(Window).DispatchKeystroke` | done |
 | `Window::keystroke_text_for` | method | 6095 |  | `(Window).KeystrokeTextFor` | done |
-| `Window::dispatch_event` | method | 6110 |  | `(Window).DispatchEvent` | done |
+| `Window::dispatch_event` | method | 6110 |  | `(Window).DispatchEvent` | dev:D-TABNAV |
 | `Window::touch_prediction_enabled` | method | 6317 |  | `(Window).TouchPredictionEnabled` | done |
 | `Window::set_touch_prediction_enabled` | method | 6324 |  | `(Window).SetTouchPredictionEnabled` | done |
 | `Window::has_pending_keystrokes` | method | 6852 |  | `(Window).HasPendingKeystrokes` | done |
@@ -526,3 +526,7 @@ Go target: `window_prompts.go` (package `gpui`)
 | D-A11YHASH | `A11ySubtreeBuilder.SyntheticNodeID` hashes the parent id and `gpui.Hash(key)` with FxHasher instead of std `DefaultHasher` (SipHash-1-3), so synthetic node ids differ numerically from upstream; uniqueness and stability per parent and key are the same | `gpui/src/window/a11y.rs:335` | Go has no std SipHash-1-3 and keys are generic, not `impl Hash` |
 | D-FRAMEBORROW | The `on_request_frame` callback also defers (like `draw_in_progress`) when the App is already borrowed | `gpui/src/window.rs:on_request_frame` | a platform that pumps messages inside an App update (Windows COM calls such as toast `Show`/`Hide` from a click handler) otherwise logs `RefCell already borrowed` for every pumped frame; upstream logs the same error and skips the frame |
 | D-SHADOWSPREAD | Shadow shape corner radii follow CSS Backgrounds 3 for spread: a drop shadow's radius r becomes r + spread, an inset shadow's hole radius r − spread, floored at 0 and clamped to half the shape; when the shape grows and r < spread the added amount is spread·(1 + (r/spread − 1)³), and a zero radius stays square | `gpui/src/window.rs:4979-5070` | upstream keeps the element's radii on a dilated drop-shadow shape, so a spread ring around a circle or pill becomes a rounded square, and an inset shadow with negative spread rounds a square corner (still so on zed main, 2026-11-29) |
+| D-TABNAV | A Tab key down (at most Shift held) that no interceptor, binding or key listener handled, with no default prevented and at least one tab stop in the rendered frame, calls `FocusNext` (Shift: `FocusPrev`) and stops propagation, so the platform does not pass `"\t"` to the input handler. `Window.SetTabNavigation(false)` turns it off; `TabNavigation` reports it | `gpui/src/window.rs:6110`, `examples/tab_stop.rs` | upstream leaves Tab to the app keymap (Zed binds it; the tab_stop example binds it), so every gpui app re-implemented the same two bindings and focusable elements did nothing until it did. Browsers and native toolkits move focus on Tab by default |
+| D-FOCUSREVEAL | `Interactivity` prepaint records, for every tracked focus handle inside a scrolling div, its bounds and the chain of scroll containers (offset pointer, captured offset, max offset, viewport inset by `ScrollPadding`) in `frame.focusTargets`, replayed by `reusePrepaint`. `Window.Focus` while the last input was the keyboard, and `Window.ScrollIntoView`, scroll the chain innermost first by the nearest-edge delta (start-aligned when the element is larger than the viewport), clamped to each container's range; a handle not in the last frame is revealed after the next draw. `SetScrollFocusIntoView(false)` turns the keyboard reveal off | `gpui/src/window.rs:2764` (focus), `gpui/src/elements/div.rs` (scroll offset) | upstream has no generic reveal (Zed's editor and lists autoscroll themselves), so Tab into a scrolled-out child of a scrolling div left focus invisible; browsers scroll focused elements into view |
+| D-RESIZEDONE | Added `Window.ResizeThen(size, cx, applied)` and `ResizeTimeout`: `Resize` plus a one-shot callback run from `BoundsChanged` (after bounds observers) on the first content-size change away from the size at the call, with the content size then; deferred to the end of the effect cycle when the size already matches; after `ResizeTimeout` (1 s) with the unchanged size when no change arrives. `Resize` itself is unchanged | `gpui/src/window.rs:3284` | `Resize` applies asynchronously on every platform (Wayland after the compositor configures, X11 ConfigureNotify, Windows WM_SIZE from a deferred SetWindowPos), and upstream offers only `observe_window_bounds`, which cannot tell the requested resize from other bounds changes or a refused request |
+| D-HITBOXLISTENER | Added `Window.OnHitboxMouseEvent[E](hitbox, listener)`: `OnMouseEvent` whose listener runs only when `hitbox.IsHovered(window)`. `OnMouseEvent` is unchanged | `gpui/src/window.rs:5948` | raw window listeners see every event; canvases that check `bounds.Contains` react where a scroll container clips them. Upstream elements gate on `hitbox.is_hovered` inline; the helper gives canvases the same gate in one call |

@@ -145,6 +145,8 @@ gpui.NewDiv().
 
 `AnchoredTooltipOptions` opens the tooltip at once when the element gets keyboard focus (it needs `TrackFocus` or `Focusable`), closes it on Escape, centres it 6px below the element, flips it above when it doesn't fit, keeps it 8px inside the window and skips the delay when another tooltip was visible in the last 300ms. Set the fields of `gpui.TooltipOptions` yourself for other values; its zero value is upstream's behaviour. A tooltip dismissed with Escape stays closed until the element is neither hovered nor focused.
 
+A plain text tooltip needs no view type: `.Tooltip(gpui.TextTooltip("Copy", nil))`. Pass a `func(box *gpui.Div) *gpui.Div` instead of nil to restyle the box (D-TEXTTOOLTIP).
+
 ## Conditional styling
 
 `When` applies a function only if a condition is true. `WhenSome` applies it only if an `Option` has a value:
@@ -368,9 +370,45 @@ Enter and exit default to 150ms. While it exits (`state.Exiting`), the content i
 				))
 ```
 
+To drop a menu or card from a trigger, put the anchored element inside the trigger and attach it to its parent. No wrapper or target bounds are needed, and the parent's alignment (a centring flex parent) does not move it (D-ANCHOREDPARENT):
+
+```go
+gpui.NewDiv().ID("trigger").Child(label).Child(gpui.NewDeferred(
+	gpui.NewAnchored().
+		AttachToParent(gpui.AnchorBottomRight).
+		Anchor(gpui.AnchorTopRight).
+		Offset(gpui.NewPoint(gpui.Px(0), gpui.Px(4))).
+		ClampToWindowWithMargin(gpui.Edges[gpui.Pixels]{Top: gpui.Px(8), Right: gpui.Px(8), Bottom: gpui.Px(8), Left: gpui.Px(8)}).
+		Child(menu),
+))
+```
+
+- `AttachToParent(corner)` puts the element's `Anchor` corner on `corner` of the parent's padding box and flips to the other side when that side has more room, as `Attach` does.
+- `PositionModeLocal` with `Position`/`Attach` measures from where the anchored element would sit in flow (the static position, as upstream), so inside a centring flex parent it starts at the parent's centre. Use `AttachToParent` when you mean the parent's box.
+- `SnapToWindowWithMargin` adds its margin only once the element crosses the window edge. `ClampToWindowWithMargin` keeps it inside the window inset by the margin, overflowing or not (D-ANCHOREDCLAMP).
+
 ## Custom painting
 
 `gpui.NewCanvas` takes a prepaint function and a paint function that draw straight into the window. See [examples/gradient](../../examples/gradient/main.go) and [examples/painting](../../examples/painting/main.go).
+
+Mouse input in a canvas: `window.OnMouseEvent` sees every event in the window, so a bounds check still fires where a scroll container or overflow clip hides the canvas, and under elements drawn above it. Insert a hitbox in prepaint and register through it in paint; the listener then runs only while the hitbox is hovered, as element listeners do (D-HITBOXLISTENER):
+
+```go
+gpui.NewCanvas(
+	func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, _ *gpui.App) gpui.Hitbox {
+		return window.InsertHitbox(bounds, gpui.HitboxBehaviorNormal)
+	},
+	func(bounds gpui.Bounds[gpui.Pixels], hitbox gpui.Hitbox, window *gpui.Window, _ *gpui.App) {
+		window.OnHitboxMouseEvent(hitbox, func(e *gpui.MouseDownEvent, phase gpui.DispatchPhase, window *gpui.Window, cx *gpui.App) {
+			if phase == gpui.DispatchPhaseBubble {
+				startDrag(e.Position)
+			}
+		})
+	},
+)
+```
+
+Keep `OnMouseEvent` for the moves and the release of a drag that started there, since those must arrive outside the hitbox too.
 
 ## Debugging layout
 

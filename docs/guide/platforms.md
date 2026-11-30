@@ -61,6 +61,8 @@ Wayland layer-shell surfaces (panels, overlays) are supported; see [examples/lay
 
 A window opened with `IsResizable` set to false gets equal minimum and maximum size hints, on Wayland and X11, so the user cannot resize it and tiling compositors such as Hyprland float it at its size. Zed's GPUI ignores `IsResizable` on Linux.
 
+`window.Resize` returns before the size is applied: Wayland waits for the compositor's configure, X11 for ConfigureNotify, Windows for WM_SIZE. A layout that needs the new size should wait for it with `window.ResizeThen(size, cx, func(applied gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App) {...})`, which runs once the size changes (with the size the window manager allowed, which may differ) or after `gpui.ResizeTimeout` if nothing changes (D-RESIZEDONE).
+
 ### Renderer
 
 Linux uses wgpu-native v29 through [oliverbestmann/webgpu](https://github.com/oliverbestmann/webgpu). Zed's GPUI targets wgpu 30. Where v29 lacks a feature (adapter enumeration, dual-source blending, transient attachments), gpui-go uses the fallback paths (limit L-WGPUVER). The renderer logs the adapter it picked at startup.

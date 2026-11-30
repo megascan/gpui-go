@@ -357,5 +357,12 @@ func TestTextInput_TabStops(t *testing.T) {
 		cx.Update(func(window *gpui.Window, cx *gpui.App) { window.FocusNext(cx) })
 		cx.RunUntilParked()
 		check(t, "second tab stop", focused(), "a")
+		cx.SimulateKeystrokes("shift-tab")
+		check(t, "shift-tab moves back", focused(), "b")
+		cx.SimulateKeystrokes("tab")
+		check(t, "tab moves forward", focused(), "a")
+		cx.Update(func(_ *gpui.Window, cx *gpui.App) {
+			check(t, "tab inserts nothing", view.Read(cx).a.Read(cx).Text(), "")
+		})
 	})
 }

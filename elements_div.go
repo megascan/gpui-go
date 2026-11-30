@@ -487,6 +487,15 @@ func (m *Interactive[S]) TabIndex(index int) S {
 	return m.self
 }
 
+// ScrollPadding insets the area a scroll container keeps a revealed element inside, as CSS
+// scroll-padding does: Window.ScrollIntoView and keyboard focus changes scroll so the focused
+// descendant clears these edges (for example a fade over the bottom edge). It has no effect on
+// an element that does not scroll (D-FOCUSREVEAL).
+func (m *Interactive[S]) ScrollPadding(padding Edges[Pixels]) S {
+	m.self.Interactivity().scrollPadding = padding
+	return m.self
+}
+
 // TabGroup makes the element a tab group, with tab index 0 unless one is set.
 func (m *Interactive[S]) TabGroup() S {
 	i := m.self.Interactivity()
@@ -1275,6 +1284,7 @@ type Interactivity struct {
 	tabIndex                    Option[int]
 	tabGroup                    bool
 	tabStop                     bool
+	scrollPadding               Edges[Pixels]
 	a11yActionListeners         []a11yActionEntry
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)
 	reportActiveDescendantFocus bool

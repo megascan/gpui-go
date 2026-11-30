@@ -1114,6 +1114,7 @@ type frame struct {
 	nextInspectorInstanceIDs map[uint64][]inspectorInstanceIDs
 	inspectorHitboxes        map[HitboxID]InspectorElementID
 	tabStops                 tabStopMap
+	focusTargets             []focusTarget
 }
 
 type prepaintStateIndex struct {
@@ -1122,6 +1123,7 @@ type prepaintStateIndex struct {
 	deferredDrawsIndex         int
 	dispatchTreeIndex          int
 	accessedElementStatesIndex int
+	focusTargetsIndex          int
 	lineLayoutIndex            LineLayoutIndex
 }
 
@@ -1171,6 +1173,8 @@ func (f *frame) clear() {
 	clear(f.deferredDraws)
 	f.deferredDraws = f.deferredDraws[:0]
 	f.tabStops.clear()
+	clear(f.focusTargets)
+	f.focusTargets = f.focusTargets[:0]
 	f.focus = None[FocusID]()
 
 	clear(f.debugBounds)
@@ -1307,6 +1311,11 @@ type Window struct {
 	inputRateTracker           *inputRateTracker
 	windowProfiler             *WindowProfiler
 	lastInputModality          inputModality
+	tabNavigationDisabled      bool
+	revealFocusDisabled        bool
+	revealScrollers            []revealScroller
+	pendingReveal              Option[FocusID]
+	resizeWaiters              []*resizeWaiter
 	touchGestures              *touchGestureRecognizer
 	touchPredictionEnabled     bool
 	longPressTimer             *Task[struct{}]
