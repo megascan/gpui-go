@@ -298,6 +298,13 @@ func (cx *TestAppContext) DidPromptForNewPath() bool {
 	return cx.testPlatform.DidPromptForNewPath()
 }
 
+// SimulateSystemReduceMotion changes the test platform's reduced-motion preference and notifies
+// the app, as a desktop settings change does.
+func (cx *TestAppContext) SimulateSystemReduceMotion(reduce bool) {
+	cx.testPlatform.SimulateReduceMotionChange(reduce)
+	cx.RunUntilParked()
+}
+
 // ActiveIdleSleepPreventions returns the number of active idle sleep prevention tokens.
 func (cx *TestAppContext) ActiveIdleSleepPreventions() int {
 	return cx.testPlatform.ActiveIdleSleepPreventions()

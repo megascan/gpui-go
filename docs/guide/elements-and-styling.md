@@ -128,6 +128,23 @@ func button(id string, label string, onClick func(event *gpui.ClickEvent, window
 
 `Hover` works on any element. `Active`, `OnClick`, `Tooltip`, `OnDrag` and scrolling need an id, so they only exist after `ID`.
 
+## Tooltips
+
+`Tooltip(builder)` shows a view after the mouse rests on the element for 500ms, just below and right of the cursor, as in Zed. `TooltipOptions` adds what an accessible tooltip needs (Go-only, D-TOOLTIPOPTS):
+
+```go
+gpui.NewDiv().
+	ID("save").
+	TrackFocus(saveHandle).
+	Child("Save").
+	Tooltip(func(_ *gpui.Window, cx *gpui.App) gpui.AnyView {
+		return gpui.AnyViewFromEntity(cx.New(func(*gpui.Context[Tip]) *Tip { return &Tip{Text: "Save (Ctrl+S)"} }))
+	}).
+	TooltipOptions(gpui.AnchoredTooltipOptions())
+```
+
+`AnchoredTooltipOptions` opens the tooltip at once when the element gets keyboard focus (it needs `TrackFocus` or `Focusable`), closes it on Escape, centres it 6px below the element, flips it above when it doesn't fit, keeps it 8px inside the window and skips the delay when another tooltip was visible in the last 300ms. Set the fields of `gpui.TooltipOptions` yourself for other values; its zero value is upstream's behaviour. A tooltip dismissed with Escape stays closed until the element is neither hovered nor focused.
+
 ## Conditional styling
 
 `When` applies a function only if a condition is true. `WhenSome` applies it only if an `Option` has a value:
@@ -283,6 +300,47 @@ func spinner() gpui.IntoElement {
 ```
 
 The callback receives `delta` from 0 to 1 and returns the element styled for that point. Add easing with `.WithEasing(gpui.EaseInOut)` and friends. [examples/animation](../../examples/animation/main.go) has more.
+
+### Transforms
+
+`Scale`, `ScaleXY`, `Translate` and `TransformOrigin` move and resize an element and everything inside it when it is painted, like CSS `transform` (Go-only, D-ELEMENTTRANSFORM). Layout doesn't change, so animating them never reflows the window:
+
+```go
+gpui.WithAnimation(menu, "menu-open", gpui.NewAnimation(150*time.Millisecond).WithEasing(gpui.EaseOutQuint()),
+	func(m *gpui.Stateful[*gpui.Div], t float32) *gpui.Stateful[*gpui.Div] {
+		return m.TransformOrigin(0.5, 0).Scale(0.95 + 0.05*t).Opacity(t)
+	})
+```
+
+A pressed button can scale in its `Active` refinement, through the same `BindStyled` helper the hover examples use: `Active(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(s).Scale(0.97) })`. Hitboxes follow the transform, so clicks and hover land on what you see. Clips of ancestors are not scaled. Children rendered through `Deferred` paint outside the scope and are not transformed: put the transform on the div inside the `Deferred`. Text and images are scaled from their rasterised size, so they can look soft while scaled up.
+
+### Shadows under transparent elements
+
+Drop shadows paint under the whole element, as upstream does, so a transparent or translucent card shows its own shadow through the background. `ClipOutside()` cuts the shadow out of the element's border box, like CSS `box-shadow` (Go-only, D-SHADOWCLIP):
+
+```go
+div.Shadow([]gpui.BoxShadow{
+	gpui.NewBoxShadow(gpui.Px(0), gpui.Px(6), gpui.NewHsla(0, 0, 0, 0.8)).BlurRadius(gpui.Px(10)).ClipOutside(),
+})
+```
+
+It costs nothing extra on opaque elements, but changes nothing there either, so use it where the background is see-through. Inset shadows ignore it.
+
+### Exit animations
+
+An element removed from the tree is gone the same frame. `gpui.NewPresence` keeps it painted while it animates out (Go-only, D-PRESENCE). Render it every frame and pass whether the content should be shown; the builder gets the eased visibility:
+
+```go
+gpui.NewPresence("menu", v.menuOpen, func(state gpui.PresenceState) *gpui.Div {
+	return gpui.NewDiv().Child(gpui.NewDeferred(gpui.NewAnchored().Child(
+		menuCard().Opacity(state.Visibility).TransformOrigin(0.5, 0).Scale(0.95 + 0.05*state.Visibility),
+	)))
+}).Exit(gpui.NewAnimation(120 * time.Millisecond))
+```
+
+Enter and exit default to 150ms. While it exits (`state.Exiting`), the content is painted but takes no input: no hitboxes, clicks, hover, key listeners, tab stops or focus, including content inside `Deferred`. Closing and reopening mid-animation continues from the current visibility. `Initial(false)` skips the enter animation when the element is present on its first render. With reduced motion both happen at once. Custom elements can check `window.IsInert()`.
+
+`cx.ReduceMotion()` tells animations to render their final frame. It follows the system setting: the desktop portal's `reduced-motion` (or GNOME's `enable-animations`) on Linux, "Animation effects" on Windows, "Reduce motion" on macOS and `prefers-reduced-motion` on the web, and updates when the setting changes. `cx.SetReduceMotion(v)` overrides it (an in-app setting, say) until `cx.FollowSystemReduceMotion()`; `cx.SystemReduceMotion()` reads the system value. Upstream has no system feed (D-OSREDUCEMOTION).
 
 ## Popovers and overlays
 

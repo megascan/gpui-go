@@ -31,6 +31,8 @@ var handWrittenStyledMethods = []string{
 	"RowSpanFull", "Debug", "DebugBelow",
 }
 
+var goOnlyStyledMethods = []string{"Scale", "ScaleXY", "Translate", "TransformOrigin"}
+
 func TestStyledGen_MethodSet(t *testing.T) {
 	f, err := os.Open("docs/port/parity/styled-methods.tsv")
 	if err != nil {
@@ -60,7 +62,7 @@ func TestStyledGen_MethodSet(t *testing.T) {
 		t.Fatalf("%d hand-written methods, want 115 (styled.rs's 116 minus style, which the element declares)", len(handWrittenStyledMethods))
 	}
 
-	want := slices.Concat(generated, handWrittenStyledMethods)
+	want := slices.Concat(generated, handWrittenStyledMethods, goOnlyStyledMethods)
 	slices.Sort(want)
 	if dup := slices.Compact(slices.Clone(want)); len(dup) != len(want) {
 		t.Fatalf("generated and hand-written method names overlap")

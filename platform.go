@@ -194,6 +194,8 @@ type Platform interface {
 	ButtonLayout() (WindowButtonLayout, bool)
 	TextScaleFactor() float32
 	OnTextScaleFactorChange(callback func())
+	ReduceMotion() bool
+	OnReduceMotionChange(callback func())
 	OpenURL(url string)
 	OnOpenURLs(callback func(urls []string))
 	RegisterURLScheme(url string) *Task[struct{}]
@@ -316,6 +318,14 @@ func (d *PlatformDefaults) TextScaleFactor() float32 {
 
 // OnTextScaleFactorChange registers a callback for text scale factor changes; the default ignores it.
 func (d *PlatformDefaults) OnTextScaleFactorChange(callback func()) {}
+
+// ReduceMotion returns the system's reduced-motion preference; the default reports false (D-OSREDUCEMOTION).
+func (d *PlatformDefaults) ReduceMotion() bool {
+	return false
+}
+
+// OnReduceMotionChange registers a callback for reduced-motion preference changes; the default ignores it.
+func (d *PlatformDefaults) OnReduceMotionChange(callback func()) {}
 
 // OnAppLifecycle registers a callback for application lifecycle changes; desktop platforms never invoke it.
 func (d *PlatformDefaults) OnAppLifecycle(callback func(phase AppLifecyclePhase)) {}

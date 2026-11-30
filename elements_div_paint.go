@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"time"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -282,7 +281,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		})
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
 		window.SetFocusHandle(focusHandle, cx)
 
 		if window.a11y.isActive() {
@@ -321,7 +320,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			}
 			if es.activeTooltip != nil {
 				if i.tooltipBuilder != nil {
-					i.tooltipID = setTooltipOnWindow(es.activeTooltip, window)
+					i.tooltipID = setTooltipOnWindow(es.activeTooltip, &i.tooltipOptions, bounds, window)
 				} else {
 					if es.longPressTooltipActive != nil {
 						*es.longPressTooltipActive = false
@@ -332,15 +331,17 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		}
 
 		return window.WithTextStyle(optionalTextStyle(style), func(window *Window) R {
-			return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
-				hitbox := None[Hitbox]()
-				if i.shouldInsertHitbox(style, window, cx) {
-					hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
-				}
+			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
+				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
+					hitbox := None[Hitbox]()
+					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
+						hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
+					}
 
-				scrollOffset := i.clampScrollPosition(bounds, style, window, cx)
-				return window.withElementOpacity(style.Opacity, func(window *Window) R {
-					return f(style, scrollOffset, hitbox, window, cx)
+					scrollOffset := i.clampScrollPosition(bounds, style, window, cx)
+					return window.withElementOpacity(style.Opacity, func(window *Window) R {
+						return f(style, scrollOffset, hitbox, window, cx)
+					})
 				})
 			})
 		}), elementState
@@ -461,69 +462,74 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 			tabGroup = i.tabIndex
 		}
 
-		window.withElementOpacity(style.Opacity, func(window *Window) struct{} {
-			style.Paint(bounds, window, cx, func(window *Window, cx *App) {
-				window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
-					return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
-						return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
-							if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
-								window.nextFrame.tabStops.insert(&focusHandle)
-							}
-							if hitbox != nil {
-								if gpuiutil.DebugAssertions {
-									i.paintDebugInfo(globalID, hitbox, style, window, cx)
+		window.withElementTransform(style.Transform, bounds, func(window *Window) struct{} {
+			window.withElementOpacity(style.Opacity, func(window *Window) struct{} {
+				style.Paint(bounds, window, cx, func(window *Window, cx *App) {
+					window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
+						return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
+							return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
+								if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
+									window.nextFrame.tabStops.insert(&focusHandle)
 								}
-
-								if drag, ok := cx.activeDrag.Get(); ok {
-									if mouseCursor, ok := drag.CursorStyle.Get(); ok {
-										window.SetWindowCursorStyle(mouseCursor)
+								if hitbox != nil {
+									if gpuiutil.DebugAssertions {
+										i.paintDebugInfo(globalID, hitbox, style, window, cx)
 									}
-								} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
-									window.SetCursorStyle(mouseCursor, *hitbox)
+
+									if drag, ok := cx.activeDrag.Get(); ok {
+										if mouseCursor, ok := drag.CursorStyle.Get(); ok {
+											window.SetWindowCursorStyle(mouseCursor)
+										}
+									} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
+										window.SetCursorStyle(mouseCursor, *hitbox)
+									}
+
+									if group, ok := i.group.Get(); ok {
+										groupHitboxesPush(group, hitbox.ID, cx)
+									}
+
+									if area, ok := i.windowControl.Get(); ok {
+										window.InsertWindowControlHitbox(area, *hitbox)
+									}
+
+									i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
+									i.paintScrollListener(hitbox, style, window, cx)
 								}
 
-								if group, ok := i.group.Get(); ok {
-									groupHitboxesPush(group, hitbox.ID, cx)
+								if !window.IsInert() {
+									i.paintKeyboardListeners(window, cx)
 								}
 
-								if area, ok := i.windowControl.Get(); ok {
-									window.InsertWindowControlHitbox(area, *hitbox)
-								}
-
-								i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
-								i.paintScrollListener(hitbox, style, window, cx)
-							}
-
-							i.paintKeyboardListeners(window, cx)
-
-							if window.a11y.isActive() {
-								if globalID != nil {
-									if len(i.a11yActionListeners) != 0 {
-										nodeID := globalID.accesskitNodeID()
-										listeners := i.a11yActionListeners
-										i.a11yActionListeners = nil
-										for _, entry := range listeners {
-											window.OnA11yAction(nodeID, entry.action, entry.listener)
+								if window.a11y.isActive() && !window.IsInert() {
+									if globalID != nil {
+										if len(i.a11yActionListeners) != 0 {
+											nodeID := globalID.accesskitNodeID()
+											listeners := i.a11yActionListeners
+											i.a11yActionListeners = nil
+											for _, entry := range listeners {
+												window.OnA11yAction(nodeID, entry.action, entry.listener)
+											}
 										}
 									}
 								}
-							}
 
-							f(style, window, cx)
+								f(style, window, cx)
 
-							if hitbox != nil {
-								if gpuiutil.DebugAssertions {
-									window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+								if hitbox != nil {
+									if gpuiutil.DebugAssertions {
+										window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+									}
+
+									if group, ok := i.group.Get(); ok {
+										groupHitboxesPop(group, cx)
+									}
 								}
-
-								if group, ok := i.group.Get(); ok {
-									groupHitboxesPop(group, cx)
-								}
-							}
-							return struct{}{}
+								return struct{}{}
+							})
 						})
 					})
 				})
+				return struct{}{}
 			})
 			return struct{}{}
 		})
@@ -992,15 +998,53 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		buildTooltip := func(window *Window, cx *App) (AnyView, bool, bool) {
 			return tooltipBuilder.build(window, cx), tooltipIsHoverable, true
 		}
+		if elementState.tooltipDismissed == nil {
+			elementState.tooltipDismissed = new(bool)
+		}
+		dismissed := elementState.tooltipDismissed
+		options := i.tooltipOptions
+		focusID := None[FocusID]()
+		if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+			focusID = Some(focusHandle.id)
+		}
+		focusShows := func(window *Window) bool {
+			id, ok := focusID.Get()
+			return options.ShowOnFocus && ok && !*dismissed && id.IsFocused(window) && window.LastInputWasKeyboard()
+		}
+
 		sourceBounds := hitbox.Bounds
 		checkIsHoveredDuringPrepaint := func(window *Window) bool {
-			return !window.LastInputWasKeyboard() && pendingMouseDown.IsNone() && sourceBounds.Contains(window.MousePosition())
+			hovered := !*dismissed && !window.LastInputWasKeyboard() && pendingMouseDown.IsNone() && sourceBounds.Contains(window.MousePosition())
+			return hovered || focusShows(window)
 		}
 		checkHitbox := *hitbox
 		checkIsHovered := func(window *Window) bool {
-			return pendingMouseDown.IsNone() && checkHitbox.IsHovered(window)
+			return !*dismissed && pendingMouseDown.IsNone() && checkHitbox.IsHovered(window)
 		}
-		registerTooltipMouseHandlers(activeTooltip, i.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, i.tooltipShowDelay, window)
+		focused := false
+		if id, ok := focusID.Get(); ok {
+			focused = id.IsFocused(window)
+		}
+		hoveredAtMouse := checkHitbox.ID.isHoveredIgnoringLastInput(window)
+		if *dismissed && !focused && !hoveredAtMouse {
+			*dismissed = false
+		}
+		if elementState.tooltipHot == nil {
+			elementState.tooltipHot = new(bool)
+		}
+		*elementState.tooltipHot = hoveredAtMouse || focusShows(window)
+		if options.DismissOnEscape {
+			elementState.ensureTooltipEscape(activeTooltip, window, cx)
+		}
+		if focusShows(window) && activeTooltip.value.IsNone() {
+			window.Defer(cx, func(window *Window, cx *App) {
+				if focusShows(window) && activeTooltip.value.IsNone() {
+					showTooltipBy(activeTooltip, buildTooltip, checkIsHoveredDuringPrepaint, nil, true, window, cx)
+				}
+			})
+		}
+		behavior := tooltipBehavior{showDelay: i.tooltipShowDelay.UnwrapOr(defaultTooltipShowDelay), grace: options.Grace, dismissed: dismissed}
+		registerTooltipMouseHandlers(activeTooltip, i.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, behavior, window)
 	}
 
 	if elementState.clickedState == nil {
@@ -1336,6 +1380,9 @@ type InteractiveElementState struct {
 	ongoingScroll          *OngoingScroll
 	activeTooltip          *activeTooltipCell
 	longPressTooltipActive *bool
+	tooltipDismissed       *bool
+	tooltipHot             *bool
+	tooltipEscape          Option[Subscription]
 }
 
 // ElementClickedState is whether the element or a group that contains it is clicked by the mouse.
@@ -1359,6 +1406,9 @@ type ElementHoverState struct {
 }
 
 func (s *InteractiveElementState) dropElementState() {
+	if escape, ok := s.tooltipEscape.Take().Get(); ok {
+		escape.Unsubscribe()
+	}
 	if s.activeTooltip != nil {
 		s.activeTooltip.set(None[activeTooltipState]())
 	}
@@ -1381,6 +1431,7 @@ type activeTooltipState struct {
 	task        *Task[struct{}]
 	tooltip     AnyTooltip
 	isHoverable bool
+	byFocus     bool
 }
 
 func (t activeTooltipState) drop() {
@@ -1442,22 +1493,23 @@ func clearActiveTooltipIfNotHoverable(activeTooltip *activeTooltipCell, window *
 	}
 }
 
-func setTooltipOnWindow(activeTooltip *activeTooltipCell, window *Window) Option[TooltipID] {
+func setTooltipOnWindow(activeTooltip *activeTooltipCell, options *TooltipOptions, bounds Bounds[Pixels], window *Window) Option[TooltipID] {
 	current, ok := activeTooltip.value.Get()
 	if !ok || current.kind == activeTooltipWaitingForShow {
 		return None[TooltipID]()
 	}
-	return Some(window.SetTooltip(cloneAnyTooltip(current.tooltip)))
+	tooltip := cloneAnyTooltip(current.tooltip)
+	tooltip.Anchor = options.anchorFor(bounds, current.byFocus)
+	return Some(window.SetTooltip(tooltip))
 }
 
 type tooltipBuildFunc func(window *Window, cx *App) (view AnyView, hoverable bool, ok bool)
 
-func registerTooltipMouseHandlers(activeTooltip *activeTooltipCell, tooltipID Option[TooltipID], buildTooltip tooltipBuildFunc, checkIsHovered func(window *Window) bool, checkIsHoveredDuringPrepaint func(window *Window) bool, longPressTooltipActive *bool, showDelay Option[time.Duration], window *Window) {
+func registerTooltipMouseHandlers(activeTooltip *activeTooltipCell, tooltipID Option[TooltipID], buildTooltip tooltipBuildFunc, checkIsHovered func(window *Window) bool, checkIsHoveredDuringPrepaint func(window *Window) bool, longPressTooltipActive *bool, behavior tooltipBehavior, window *Window) {
 	currentView := window.CurrentView()
-	delay := showDelay.UnwrapOr(defaultTooltipShowDelay)
 
 	window.OnMouseEvent(func(_ *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
-		handleTooltipMouseMove(activeTooltip, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, tooltipID, currentView, phase, delay, window, cx)
+		handleTooltipMouseMove(activeTooltip, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, tooltipID, currentView, phase, behavior, window, cx)
 	})
 
 	window.OnMouseEvent(func(_ *MouseDownEvent, _ DispatchPhase, window *Window, _ *App) {
@@ -1506,7 +1558,7 @@ const (
 	tooltipMouseMoveCheckVisible
 )
 
-func handleTooltipMouseMove(activeTooltip *activeTooltipCell, buildTooltip tooltipBuildFunc, checkIsHovered func(window *Window) bool, checkIsHoveredDuringPrepaint func(window *Window) bool, tooltipID Option[TooltipID], currentView EntityID, phase DispatchPhase, showDelay time.Duration, window *Window, cx *App) {
+func handleTooltipMouseMove(activeTooltip *activeTooltipCell, buildTooltip tooltipBuildFunc, checkIsHovered func(window *Window) bool, checkIsHoveredDuringPrepaint func(window *Window) bool, tooltipID Option[TooltipID], currentView EntityID, phase DispatchPhase, behavior tooltipBehavior, window *Window, cx *App) {
 	tooltipHovered := func() bool {
 		id, ok := tooltipID.Get()
 		return ok && id.IsHovered(window)
@@ -1537,6 +1589,11 @@ func handleTooltipMouseMove(activeTooltip *activeTooltipCell, buildTooltip toolt
 	case tooltipMouseMoveCancelShow:
 		activeTooltip.set(None[activeTooltipState]())
 	case tooltipMouseMoveScheduleShow:
+		if window.tooltipWithinGrace(behavior.grace, cx) {
+			showTooltip(activeTooltip, buildTooltip, checkIsHoveredDuringPrepaint, nil, window, cx)
+			return
+		}
+		showDelay := behavior.showDelay
 		weakActiveTooltip := weak.Make(activeTooltip)
 		delayedShowTask := windowSpawn(window, cx, func(cx *AsyncWindowContext) {
 			_, _ = cx.BackgroundExecutor().Timer(showDelay).Await(cx)
@@ -1562,6 +1619,10 @@ func windowSpawn(window *Window, cx *App, f func(cx *AsyncWindowContext)) *Task[
 }
 
 func showTooltip(activeTooltip *activeTooltipCell, buildTooltip tooltipBuildFunc, checkIsHoveredDuringPrepaint func(window *Window) bool, longPressTooltipActive *bool, window *Window, cx *App) bool {
+	return showTooltipBy(activeTooltip, buildTooltip, checkIsHoveredDuringPrepaint, longPressTooltipActive, false, window, cx)
+}
+
+func showTooltipBy(activeTooltip *activeTooltipCell, buildTooltip tooltipBuildFunc, checkIsHoveredDuringPrepaint func(window *Window) bool, longPressTooltipActive *bool, byFocus bool, window *Window, cx *App) bool {
 	newTooltip := None[activeTooltipState]()
 	if view, tooltipIsHoverable, ok := buildTooltip(window, cx); ok {
 		weakActiveTooltip := weak.Make(activeTooltip)
@@ -1582,6 +1643,7 @@ func showTooltip(activeTooltip *activeTooltipCell, buildTooltip tooltipBuildFunc
 				},
 			},
 			isHoverable: tooltipIsHoverable,
+			byFocus:     byFocus,
 		})
 	}
 	didShow := newTooltip.IsSome()
@@ -1603,7 +1665,9 @@ func handleTooltipCheckVisibleAndUpdate(activeTooltip *activeTooltipCell, toolti
 	isHovered := checkIsHovered(window) || (tooltipIsHoverable && tooltipBounds.Contains(window.MousePosition()))
 	action := tooltipCheckVisibleNone
 	var tooltip AnyTooltip
+	byFocus := false
 	if current, ok := activeTooltip.value.Get(); ok {
+		byFocus = current.byFocus
 		switch current.kind {
 		case activeTooltipVisible:
 			if !isHovered {
@@ -1641,7 +1705,7 @@ func handleTooltipCheckVisibleAndUpdate(activeTooltip *activeTooltipCell, toolti
 		})
 		activeTooltip.replace(activeTooltipState{kind: activeTooltipWaitingForHide, tooltip: tooltip, task: delayedHideTask})
 	case tooltipCheckVisibleCancelHide:
-		activeTooltip.replace(activeTooltipState{kind: activeTooltipVisible, tooltip: tooltip, isHoverable: true})
+		activeTooltip.replace(activeTooltipState{kind: activeTooltipVisible, tooltip: tooltip, isHoverable: true, byFocus: byFocus})
 	}
 
 	return activeTooltip.value.IsSome()

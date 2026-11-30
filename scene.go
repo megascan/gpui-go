@@ -68,6 +68,7 @@ type Scene struct {
 	// NativeViews are where the scene's native views show through, in drawing order after Finish.
 	NativeViews []PaintNativeView
 	animations  []spriteAnimation
+	transform   Option[sceneTransform]
 }
 
 // Clear empties the scene, keeping its allocations.
@@ -86,11 +87,15 @@ func (s *Scene) Clear() {
 	s.Surfaces = s.Surfaces[:0]
 	s.NativeViews = s.NativeViews[:0]
 	s.animations = s.animations[:0]
+	s.transform = None[sceneTransform]()
 }
 
 func (s *Scene) insertAnimatedSprite(sprite MonochromeSprite, animation spriteAnimation) {
 	sprite.Animation = SpriteAnimationID(uint32(len(s.animations)))
 	animation.baseColor = sprite.Color
+	if t, ok := s.transform.Get(); ok {
+		animation.affine = Some(t.affine)
+	}
 	if s.tryInsertPrimitive(sprite.IntoPrimitive()) {
 		s.animations = append(s.animations, animation)
 	}
@@ -118,6 +123,9 @@ func (s *Scene) advanceAnimations(elapsed time.Duration) {
 		sprite := &s.MonochromeSprites[animation.spriteIndex]
 		pose := animation.transformation.at(elapsed)
 		sprite.Transformation = pose.intoMatrix(animation.center, animation.scaleFactor)
+		if affine, ok := animation.affine.Get(); ok {
+			sprite.Transformation = affineMatrix(affine, sprite.Transformation)
+		}
 		sprite.Color = animation.baseColor.Opacity(pose.alphaFactor())
 	}
 }
@@ -234,6 +242,11 @@ func (s *Scene) insertPolychromeSpritePrimitive(sprite PolychromeSprite) {
 }
 
 func (s *Scene) tryInsertPrimitive(primitive Primitive) bool {
+	if t, ok := s.transform.Get(); ok {
+		if _, isPath := primitive.(PrimitivePath); !isPath {
+			primitive = t.apply(primitive)
+		}
+	}
 	clipped := clippedBounds(primitive)
 	if clipped.IsEmpty() {
 		return false
@@ -303,6 +316,8 @@ func (s *Scene) pushPrimitive(primitive Primitive, order DrawOrder) {
 
 // Replay re-records the paint operations in r of prevScene into this scene.
 func (s *Scene) Replay(r Range, prevScene *Scene) {
+	transform := s.transform.Take()
+	defer func() { s.transform = transform }()
 	for _, operation := range prevScene.paintOperations[r.Start:r.End] {
 		switch operation.kind {
 		case paintOperationPrimitive:
@@ -567,7 +582,18 @@ func (PrimitiveSurface) kind() primitiveKind          { return primitiveKindSurf
 func (PrimitiveNativeView) kind() primitiveKind       { return primitiveKindNativeView }
 
 // Bounds returns the shadow's bounds.
-func (p PrimitiveShadow) Bounds() Bounds[ScaledPixels] { return p.Shadow.Bounds }
+func (p PrimitiveShadow) Bounds() Bounds[ScaledPixels] { return p.Shadow.PaintBounds() }
+
+// PaintBounds returns the area the shadow paints. A drop shadow cut out of its element carries
+// the element in Bounds and paints the blurred extent of ShapeBounds.
+func (s Shadow) PaintBounds() Bounds[ScaledPixels] {
+	if s.Inset == shadowOutsideOnly {
+		return s.ShapeBounds.Dilate(s.BlurRadius * 3.)
+	}
+	return s.Bounds
+}
+
+const shadowOutsideOnly PaddedBool32 = 2
 
 // Bounds returns the quad's bounds.
 func (p PrimitiveQuad) Bounds() Bounds[ScaledPixels] { return p.Quad.Bounds }
@@ -999,7 +1025,8 @@ type Shadow struct {
 	ShapeBounds Bounds[ScaledPixels]
 	// ShapeCornerRadii are the corner radii of the shape casting the shadow.
 	ShapeCornerRadii Corners[ScaledPixels]
-	// Inset reports whether the shadow is drawn inside the shape.
+	// Inset is 1 for a shadow drawn inside the shape, and 2 for a drop shadow cut out of the
+	// element in Bounds and CornerRadii.
 	Inset PaddedBool32
 	// Pad aligns the struct to 8 bytes.
 	Pad uint32
@@ -1200,6 +1227,7 @@ type spriteAnimation struct {
 	scaleFactor    float32
 	baseColor      Hsla
 	spriteIndex    int
+	affine         Option[affine2]
 }
 
 func newSpriteAnimation(transformation TimedTransformation, center Point[Pixels], scaleFactor float32) spriteAnimation {
@@ -1209,6 +1237,7 @@ func newSpriteAnimation(transformation TimedTransformation, center Point[Pixels]
 		scaleFactor:    scaleFactor,
 		baseColor:      Hsla{},
 		spriteIndex:    math.MaxInt,
+		affine:         None[affine2](),
 	}
 }
 

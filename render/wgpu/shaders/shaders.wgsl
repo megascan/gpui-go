@@ -998,7 +998,7 @@ struct Shadow {
     order: u32,
     blur_radius: f32,
     // The area the shadow paints: the blurred extent of a drop shadow, or the element
-    // that an inset shadow is clipped to.
+    // that an inset shadow is clipped to, or that a clipped drop shadow is cut out of.
     bounds: Bounds,
     corner_radii: Corners,
     content_mask: Bounds,
@@ -1007,7 +1007,7 @@ struct Shadow {
     // inset shadow.
     shape_bounds: Bounds,
     shape_corner_radii: Corners,
-    // 0 = drop shadow, 1 = inset shadow.
+    // 0 = drop shadow, 1 = inset shadow, 2 = drop shadow cut out of the element.
     inset: u32,
     pad: u32, // align to 8 bytes
 }
@@ -1092,7 +1092,12 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
     var shadow = load_shadow(instance_id);
 
     var out = ShadowVarying();
-    let clipped = clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask);
+    var paint_bounds = shadow.bounds;
+    if (shadow.inset == 2u) {
+        let extent = vec2<f32>(3.0 * shadow.blur_radius);
+        paint_bounds = Bounds(shadow.shape_bounds.origin - extent, shadow.shape_bounds.size + 2.0 * extent);
+    }
+    let clipped = clip_to_mask(unit_vertex, paint_bounds, shadow.content_mask);
     out.position = to_device_position_impl(clipped.position);
     out.color = hsla_to_rgba(shadow.color);
     out.shadow_id = instance_id;
@@ -1120,12 +1125,15 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         alpha = blurred_rounded_rect(input.position.xy - center, blur);
     }
 
-    if (shadow.inset != 0u) {
+    if (shadow.inset == 1u) {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
         let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
         alpha *= saturate(0.5 - element_distance);
+    } else if (shadow.inset == 2u) {
+        let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+        alpha *= saturate(0.5 + element_distance);
     }
 
     return blend_color(input.color, alpha);

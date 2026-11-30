@@ -317,6 +317,8 @@ func WithTooltip(text string) *gpui.Stateful[*gpui.Div] {
 }
 ```
 
+For keyboard users add `.TrackFocus(handle).TooltipOptions(gpui.AnchoredTooltipOptions())`: shown at once on keyboard focus, Escape closes it, placed below the element (flips above, stays 8px inside the window), no delay within 300ms of another tooltip. The zero `gpui.TooltipOptions{}` is upstream's hover-only tooltip at the cursor.
+
 ## Animation
 
 Animations are free functions, not methods (D-ANIMEXT):
@@ -333,3 +335,11 @@ func Spinner() gpui.IntoElement {
 ```
 
 Easings: `gpui.Linear`, `gpui.Quadratic`, `gpui.EaseInOut`, `gpui.EaseOutQuint()`, `gpui.Bounce(easing)`, `gpui.PulsatingBetween(min, max)`. Also `gpui.WithAnimations` (a sequence) and `gpui.WithSpring`. For SVGs, use `svg.WithTransformation(gpui.TransformationRotate(gpui.NewPercentage(delta).ToRadians()))`.
+
+Paint-time transforms (Go-only, D-ELEMENTTRANSFORM): `.Scale(s)`, `.ScaleXY(x, y)`, `.Translate(x, y)`, `.TransformOrigin(fx, fy)` (fraction of the size, default centre) on any div or in a `Hover`/`Active` refinement via `BindStyled`. Layout is untouched, hitboxes follow, ancestor clips are not scaled, `Deferred` children are not transformed (put it on the div inside).
+
+Exit animations (D-PRESENCE): `gpui.NewPresence(id, present, func(state gpui.PresenceState) E)` keeps the element painted while it animates out; `state.Visibility` 0..1, `state.Exiting`. `.Enter(anim)`, `.Exit(anim)`, `.Initial(false)`. Exiting content takes no input (custom elements: `window.IsInert()`).
+
+`cx.ReduceMotion()` follows the OS setting (D-OSREDUCEMOTION); `cx.SetReduceMotion(v)` overrides until `cx.FollowSystemReduceMotion()`; `cx.SystemReduceMotion()` reads the OS value.
+
+Drop shadows paint under the whole element like upstream; `gpui.NewBoxShadow(...).ClipOutside()` cuts them out of the border box like CSS, for transparent elements (D-SHADOWCLIP).

@@ -1114,6 +1114,8 @@ func (p WaylandClientStatePtr) handleXDPEvent(event dbus.Event) {
 		for _, window := range client.windows {
 			window.SetButtonLayout()
 		}
+	case dbus.EventReduceMotion:
+		client.Common.SetReduceMotion(event.Reduce)
 	case dbus.EventCursorTheme:
 		client.cursor.SetTheme(event.Theme)
 	case dbus.EventCursorSize:

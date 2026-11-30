@@ -1,0 +1,253 @@
+package gpui
+
+import (
+	"testing"
+	"time"
+)
+
+func TestTooltip_AnchoredBoundsPlaceFlipAndSnap(t *testing.T) {
+	viewport := Size[Pixels]{Width: Px(300), Height: Px(200)}
+	size := Size[Pixels]{Width: Px(100), Height: Px(40)}
+	anchor := func(x, y Pixels, placement TooltipPlacement) TooltipAnchor {
+		return TooltipAnchor{
+			Bounds:       NewBounds(NewPoint(x, y), Size[Pixels]{Width: Px(20), Height: Px(20)}),
+			Placement:    placement,
+			Gap:          Px(6),
+			WindowMargin: Px(8),
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		anchor TooltipAnchor
+		want   Point[Pixels]
+	}{
+		{"below centred", anchor(140, 50, TooltipPlacementBelow), NewPoint(Px(100), Px(76))},
+		{"flips above at the bottom", anchor(140, 150, TooltipPlacementBelow), NewPoint(Px(100), Px(104))},
+		{"above", anchor(140, 100, TooltipPlacementAbove), NewPoint(Px(100), Px(54))},
+		{"above flips below at the top", anchor(140, 10, TooltipPlacementAbove), NewPoint(Px(100), Px(36))},
+		{"snaps to the left margin", anchor(0, 50, TooltipPlacementBelow), NewPoint(Px(8), Px(76))},
+		{"snaps to the right margin when just inside", anchor(250, 50, TooltipPlacementBelow), NewPoint(Px(192), Px(76))},
+	} {
+		got := anchoredTooltipBounds(c.anchor, size, viewport)
+		if got.Origin != c.want || got.Size != size {
+			t.Errorf("%s: bounds = %v, want origin %v", c.name, got, c.want)
+		}
+	}
+	tall := Size[Pixels]{Width: Px(400), Height: Px(500)}
+	if got := anchoredTooltipBounds(anchor(140, 50, TooltipPlacementBelow), tall, viewport); got.Origin != NewPoint(Px(8), Px(8)) {
+		t.Errorf("oversized tooltip origin = %v, want (8, 8)", got.Origin)
+	}
+}
+
+type tooltipOptionsView struct {
+	first, second FocusHandle
+	options       TooltipOptions
+}
+
+func (v *tooltipOptionsView) Render(_ *Window, _ *Context[tooltipOptionsView]) IntoElement {
+	target := func(id string, handle FocusHandle) *Stateful[*Div] {
+		return NewDiv().
+			ID(id).
+			TrackFocus(handle).
+			W(Px(40)).
+			H(Px(20)).
+			Tooltip(func(_ *Window, cx *App) AnyView {
+				return AnyViewFromEntity(cx.New(func(*Context[testTooltipView]) *testTooltipView { return &testTooltipView{} }))
+			}).
+			TooltipOptions(v.options)
+	}
+	return NewDiv().
+		SizeFull().
+		Flex().
+		FlexRow().
+		Pl(Px(100)).
+		Pt(Px(100)).
+		Gap(Px(20)).
+		Child(target("first", v.first)).
+		Child(target("second", v.second))
+}
+
+func (v *tooltipOptionsView) Drop(*App) {
+	v.first.Release()
+	v.second.Release()
+}
+
+type tooltipOptionsFixture struct {
+	cx            *TestAppContext
+	window        AnyWindowHandle
+	first, second FocusHandle
+}
+
+func newTooltipOptionsFixture(options TooltipOptions) *tooltipOptionsFixture {
+	cx := TestAppContextSingle()
+	f := &tooltipOptionsFixture{cx: cx}
+	window := cx.AddWindow(func(_ *Window, cx *Context[tooltipOptionsView]) *tooltipOptionsView {
+		view := &tooltipOptionsView{first: cx.FocusHandle(), second: cx.FocusHandle(), options: options}
+		f.first, f.second = view.first, view.second
+		return view
+	})
+	f.window = window.AnyWindowHandle
+	divTestDraw(cx, f.window)
+	return f
+}
+
+func (f *tooltipOptionsFixture) moveMouse(x, y Pixels) {
+	divTestUpdateWindow(f.cx, f.window, func(window *Window, cx *App) {
+		window.DispatchEvent(MouseMoveEvent{Position: NewPoint(x, y)}.ToPlatformInput(), cx)
+	})
+	f.cx.RunUntilParked()
+	divTestDraw(f.cx, f.window)
+}
+
+func (f *tooltipOptionsFixture) settle() {
+	f.cx.RunUntilParked()
+	divTestDraw(f.cx, f.window)
+	f.cx.RunUntilParked()
+	divTestDraw(f.cx, f.window)
+}
+
+func (f *tooltipOptionsFixture) tooltip() (Bounds[Pixels], bool) {
+	var bounds Bounds[Pixels]
+	var ok bool
+	divTestUpdateWindow(f.cx, f.window, func(window *Window, _ *App) {
+		var b tooltipBounds
+		b, ok = window.tooltipBounds.Get()
+		bounds = b.bounds
+	})
+	return bounds, ok
+}
+
+func (f *tooltipOptionsFixture) focusByKeyboard(first bool) {
+	divTestUpdateWindow(f.cx, f.window, func(window *Window, cx *App) {
+		window.lastInputModality = inputModalityKeyboard
+		handle := f.second
+		if first {
+			handle = f.first
+		}
+		window.Focus(handle, cx)
+	})
+	f.settle()
+}
+
+func TestTooltip_AnchoredHoverPlacesBelowTheElement(t *testing.T) {
+	f := newTooltipOptionsFixture(AnchoredTooltipOptions())
+	defer f.cx.Close()
+
+	f.moveMouse(Px(110), Px(105))
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("tooltip shown before the delay")
+	}
+	f.cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	f.settle()
+	bounds, ok := f.tooltip()
+	if !ok {
+		t.Fatal("tooltip not shown after the delay")
+	}
+	if want := NewPoint(Px(110), Px(126)); bounds.Origin != want {
+		t.Fatalf("tooltip origin = %v, want %v (centred 6px below the element)", bounds.Origin, want)
+	}
+}
+
+func TestTooltip_GraceReshowsWithoutDelay(t *testing.T) {
+	f := newTooltipOptionsFixture(AnchoredTooltipOptions())
+	defer f.cx.Close()
+
+	f.moveMouse(Px(110), Px(105))
+	f.cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	f.settle()
+	f.moveMouse(Px(150), Px(105))
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("tooltip still shown between the elements")
+	}
+	f.moveMouse(Px(170), Px(105))
+	bounds, ok := f.tooltip()
+	if !ok {
+		t.Fatal("second tooltip not shown at once within the grace period")
+	}
+	if want := NewPoint(Px(170), Px(126)); bounds.Origin != want {
+		t.Fatalf("second tooltip origin = %v, want %v", bounds.Origin, want)
+	}
+
+	f.moveMouse(Px(300), Px(300))
+	f.cx.dispatcher.AdvanceClock(time.Second)
+	f.moveMouse(Px(110), Px(105))
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("tooltip shown without delay after the grace period")
+	}
+}
+
+func TestTooltip_ShowsOnKeyboardFocusAndEscapeDismisses(t *testing.T) {
+	f := newTooltipOptionsFixture(AnchoredTooltipOptions())
+	defer f.cx.Close()
+
+	f.focusByKeyboard(true)
+	bounds, ok := f.tooltip()
+	if !ok {
+		t.Fatal("tooltip not shown on keyboard focus")
+	}
+	if want := NewPoint(Px(110), Px(126)); bounds.Origin != want {
+		t.Fatalf("focus tooltip origin = %v, want %v", bounds.Origin, want)
+	}
+
+	divTestKeyDown(f.cx, f.window, "escape")
+	f.settle()
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("tooltip still shown after escape")
+	}
+
+	f.focusByKeyboard(false)
+	if _, ok := f.tooltip(); !ok {
+		t.Fatal("tooltip not shown when focus moved to the next element")
+	}
+	f.focusByKeyboard(true)
+	if _, ok := f.tooltip(); !ok {
+		t.Fatal("dismissal was not reset after the element lost focus")
+	}
+}
+
+func TestTooltip_EscapeDismissesHoverTooltipUntilMouseLeaves(t *testing.T) {
+	f := newTooltipOptionsFixture(AnchoredTooltipOptions())
+	defer f.cx.Close()
+
+	f.moveMouse(Px(110), Px(105))
+	f.cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	f.settle()
+	if _, ok := f.tooltip(); !ok {
+		t.Fatal("tooltip not shown")
+	}
+	divTestKeyDown(f.cx, f.window, "escape")
+	f.settle()
+	f.moveMouse(Px(112), Px(106))
+	f.cx.dispatcher.AdvanceClock(time.Second)
+	f.settle()
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("dismissed tooltip re-shown while still hovered")
+	}
+	f.moveMouse(Px(300), Px(300))
+	f.moveMouse(Px(110), Px(105))
+	f.cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	f.settle()
+	if _, ok := f.tooltip(); !ok {
+		t.Fatal("tooltip not shown after the mouse left and came back")
+	}
+}
+
+func TestTooltip_ZeroOptionsKeepCursorPlacementAndIgnoreFocus(t *testing.T) {
+	f := newTooltipOptionsFixture(TooltipOptions{})
+	defer f.cx.Close()
+
+	f.focusByKeyboard(true)
+	if _, ok := f.tooltip(); ok {
+		t.Fatal("tooltip shown on focus without ShowOnFocus")
+	}
+	f.moveMouse(Px(110), Px(105))
+	f.cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	f.settle()
+	bounds, ok := f.tooltip()
+	if !ok {
+		t.Fatal("tooltip not shown")
+	}
+	if want := NewPoint(Px(111), Px(106)); bounds.Origin != want {
+		t.Fatalf("tooltip origin = %v, want %v (1px from the cursor)", bounds.Origin, want)
+	}
+}

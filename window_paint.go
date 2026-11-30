@@ -1531,7 +1531,9 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		bounds := NewBounds(mousePosition.Add(NewPoint(Px(1.), Px(1.))), tooltipSize)
 		windowBounds := Bounds[Pixels]{Origin: Point[Pixels]{}, Size: w.ViewportSize()}
 
-		if bounds.Right() > windowBounds.Right() {
+		if anchor, ok := tooltipRequest.tooltip.Anchor.Get(); ok {
+			bounds = anchoredTooltipBounds(anchor, tooltipSize, windowBounds.Size)
+		} else if bounds.Right() > windowBounds.Right() {
 			newX := mousePosition.X - bounds.Size.Width - Px(1.)
 			if newX >= 0 {
 				bounds.Origin.X = newX
@@ -1540,7 +1542,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			}
 		}
 
-		if bounds.Bottom() > windowBounds.Bottom() {
+		if tooltipRequest.tooltip.Anchor.IsNone() && bounds.Bottom() > windowBounds.Bottom() {
 			newY := mousePosition.Y - bounds.Size.Height - Px(1.)
 			if newY >= 0 {
 				bounds.Origin.Y = newY
@@ -1560,6 +1562,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		})
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
+		w.noteTooltipShown(cx)
 		return Some(element)
 	}
 	return None[AnyElement]()
@@ -1612,8 +1615,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 					return w.withRenderedView(currentView, func(window *Window) struct{} {
 						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
-								element.Prepaint(window, cx)
-								return struct{}{}
+								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+									element.Prepaint(window, cx)
+									return struct{}{}
+								})
 							})
 						})
 					})
@@ -1656,8 +1661,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 				return w.withRenderedView(deferredDraw.currentView, func(window *Window) struct{} {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
 						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
-							element.Paint(window, cx)
-							return struct{}{}
+							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+								element.Paint(window, cx)
+								return struct{}{}
+							})
 						})
 					})
 				})
@@ -2059,6 +2066,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		prepaintRange:    prepaintStateRange{},
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
+		inert:            w.IsInert(),
 	})
 }
 
@@ -2088,7 +2096,7 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			continue
 		}
 		blurRadius := shadow.Blur.Scale(scaleFactor)
-		w.nextFrame.scene.InsertPrimitive(Shadow{
+		primitive := Shadow{
 			Order:            0,
 			BlurRadius:       blurRadius,
 			Bounds:           shapeBounds.Dilate(blurRadius * 3.),
@@ -2099,7 +2107,14 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			ShapeCornerRadii: spreadCornerRadii(cornerRadii, shadow.Spread).Scale(scaleFactor).ClampRadiiForQuadSize(shapeBounds.Size),
 			Inset:            PaddedBool32FromBool(false),
 			Pad:              0,
-		})
+		}
+		if shadow.OutsideOnly {
+			element := w.coverBounds(bounds)
+			primitive.Bounds = element
+			primitive.CornerRadii = cornerRadii.Scale(scaleFactor).ClampRadiiForQuadSize(element.Size)
+			primitive.Inset = shadowOutsideOnly
+		}
+		w.nextFrame.scene.InsertPrimitive(primitive)
 	}
 }
 
@@ -2265,7 +2280,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 	w.invalidator.debugAssertPaint()
 
 	scaleFactor := w.ScaleFactor()
-	contentMask := w.ContentMask()
+	path, contentMask := w.transformPath(path, w.ContentMask())
 	opacity := w.elementOpacity()
 	w.nextFrame.scene.InsertPrimitive(NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(opacity)))
 }

@@ -29,6 +29,7 @@ const (
 	WM_GPUI_KEYBOARD_LAYOUT_CHANGED        uint32 = win32.WM_USER + 6
 	WM_GPUI_GPU_DEVICE_LOST                uint32 = win32.WM_USER + 7
 	WM_GPUI_DISPLAYS_CHANGED               uint32 = win32.WM_USER + 10
+	WM_GPUI_REDUCE_MOTION_CHANGED          uint32 = win32.WM_USER + 11
 )
 
 const sizeMoveLoopTimerID uintptr = 1
@@ -1133,6 +1134,9 @@ func (w *WindowsWindowInner) handleSetCursor(handle HWND, lparam win32.LPARAM) m
 
 func (w *WindowsWindowInner) handleSystemSettingsChanged(handle HWND, wparam win32.WPARAM, lparam win32.LPARAM) msgResult {
 	if wparam != 0 {
+		if uint32(wparam) == win32.SPI_SETCLIENTAREAANIMATION {
+			logIfErr(win32.PostMessageW(w.platformWindowHandle, WM_GPUI_REDUCE_MOTION_CHANGED, win32.WPARAM(w.validationNumber), 0))
+		}
 		w.state.clickState.systemUpdate(uintptr(wparam))
 		logIfErr(w.state.borderOffset.update(handle))
 

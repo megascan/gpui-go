@@ -989,6 +989,7 @@ type deferredDraw struct {
 	prepaintRange    prepaintStateRange
 	paintRange       paintRange
 	accessedEntities collections.HashSet[EntityID]
+	inert            bool
 }
 
 type elementStateKey struct {
@@ -1268,6 +1269,8 @@ type Window struct {
 	elementOffsetStack         []Point[Pixels]
 	currentElementOpacity      float32
 	contentMaskStack           []ContentMask[Pixels]
+	transformStack             []windowTransform
+	inertDepth                 int
 	requestedAutoscroll        Option[Bounds[Pixels]]
 	lastTextInputConfiguration Option[TextInputConfiguration]
 	focusedTextInput           Option[FocusID]
@@ -1279,6 +1282,7 @@ type Window struct {
 	nextNativeViewID           uint64
 	nextTooltipID              TooltipID
 	tooltipBounds              Option[tooltipBounds]
+	lastTooltipShownAt         Option[scheduler.Instant]
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]

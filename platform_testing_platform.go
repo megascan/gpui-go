@@ -42,6 +42,8 @@ type TestPlatform struct {
 	menus                    []OwnedMenu
 	appLifecycleCallback     func(phase AppLifecyclePhase)
 	memoryWarningCallback    func()
+	reduceMotion             bool
+	reduceMotionCallback     func()
 }
 
 // TestRestartRequest is the binary path and arguments a test platform was asked to restart with.
@@ -608,6 +610,28 @@ func (p *TestPlatform) OnAppLifecycle(callback func(phase AppLifecyclePhase)) {
 // OnMemoryWarning registers the memory warning callback.
 func (p *TestPlatform) OnMemoryWarning(callback func()) {
 	p.memoryWarningCallback = callback
+}
+
+// ReduceMotion returns the simulated system reduced-motion preference.
+func (p *TestPlatform) ReduceMotion() bool {
+	return p.reduceMotion
+}
+
+// OnReduceMotionChange registers the reduced-motion preference callback.
+func (p *TestPlatform) OnReduceMotionChange(callback func()) {
+	p.reduceMotionCallback = callback
+}
+
+// SimulateReduceMotionChange sets the simulated system reduced-motion preference and runs the
+// change callback, as a desktop settings change does.
+func (p *TestPlatform) SimulateReduceMotionChange(reduce bool) {
+	if p.reduceMotion == reduce {
+		return
+	}
+	p.reduceMotion = reduce
+	if callback := p.reduceMotionCallback; callback != nil {
+		callback()
+	}
 }
 
 // SetAppIdentity records the identity notifications are posted under.

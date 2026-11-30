@@ -91,7 +91,7 @@ func (w *Window) LayoutBounds(layoutID LayoutID) Bounds[Pixels] {
 func (w *Window) InsertHitbox(bounds Bounds[Pixels], behavior HitboxBehavior) Hitbox {
 	w.invalidator.debugAssertPrepaint()
 
-	contentMask := w.ContentMask()
+	bounds, contentMask := w.transformHitbox(bounds, w.ContentMask())
 	id := w.nextHitboxID
 	w.nextHitboxID = w.nextHitboxID.next()
 	hitbox := Hitbox{

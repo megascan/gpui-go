@@ -6,7 +6,6 @@ import (
 	"iter"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
@@ -883,7 +882,7 @@ func (t *InteractiveText) Prepaint(globalID *GlobalElementID, inspectorID *Inspe
 				st = newInteractiveTextState()
 			}
 			if t.tooltipBuilder != nil {
-				t.tooltipID = setTooltipOnWindow(st.activeTooltip, window)
+				t.tooltipID = setTooltipOnWindow(st.activeTooltip, &TooltipOptions{}, Bounds[Pixels]{}, window)
 			} else {
 				*st.longPressTooltipActive = false
 				st.activeTooltip.set(None[activeTooltipState]())
@@ -1000,7 +999,7 @@ func (t *InteractiveText) Paint(globalID *GlobalElementID, inspectorID *Inspecto
 				return ok && hitboxCopy.IsHovered(window) && pendingMouseDown.IsNone()
 			}
 
-			registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, None[time.Duration](), window)
+			registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, tooltipBehavior{showDelay: defaultTooltipShowDelay, grace: 0, dismissed: new(bool)}, window)
 		}
 
 		var unit struct{}

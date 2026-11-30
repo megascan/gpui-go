@@ -18,6 +18,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
 | TEXTINPUT | textinput | gaps in the single-line text input |
+| MOTION-OVERLAYS | root, platform, shaders | gaps in the Elf #2/#14/#18/#19/#20 fixes (transforms, presence, tooltips, reduce motion, clipped shadows) |
 
 ## TEXTINPUT
 
@@ -27,6 +28,14 @@ Package textinput (Go-only, no upstream file) still lacks:
 - Drag selection extends by grapheme, not by word after a double click.
 - IME tested only through EntityInputHandler calls in unit tests and SimulateInput. YOU: check preedit, commit and candidate window placement with fcitx5/ibus on Wayland and X11, and with Windows IME and macOS input sources.
 - Keys are matched in an OnKeyDown listener, not as rebindable actions; hosts change behaviour through SetKeyInterceptor.
+
+## MOTION-OVERLAYS
+
+- ReduceMotion OS feed is verified on Linux (portal + GNOME fallback) only; Windows `SPI_GETCLIENTAREAANIMATION` + `WM_SETTINGCHANGE`, macOS `accessibilityDisplayShouldReduceMotion` observer and web `matchMedia` need a real host.
+- D-SHADOWCLIP shader edits: WGSL translated by glslgen/naga and verified on Vulkan (examples/motion screenshot), WebGL GLSL and HLSL (`glslangValidator -V -D`) compile; Metal is uncompiled until a macOS host or CI builds it.
+- D-ELEMENTTRANSFORM: `Deferred` children, native views and listeners that test layout bounds instead of a hitbox are not transformed; non-uniform scale scales radii and blur by the smaller factor; no rotation. Anchored tooltip placement uses the untransformed element bounds.
+- D-PRESENCE: `InteractiveText` and other custom elements that do not check `Window.IsInert` still take input while exiting.
+- D-TOOLTIPOPTS: Escape dismissal registers one keystroke interceptor per element with `DismissOnEscape`; fine for toolbars, wasteful for long lists.
 
 ## L-WGPUVER
 
