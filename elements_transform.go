@@ -218,9 +218,6 @@ func (w *Window) syncSceneTransform() {
 	}
 }
 
-// withElementTransform paints or prepaints f with transform applied to everything it paints and
-// every hitbox it inserts; the content mask inside is the current one mapped into the
-// untransformed coordinates of the subtree.
 func (w *Window) withElementTransform[R any](transform Option[ElementTransform], bounds Bounds[Pixels], f func(window *Window) R) R {
 	t, ok := transform.Get()
 	if !ok || t.IsIdentity() {
