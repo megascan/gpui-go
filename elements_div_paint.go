@@ -360,7 +360,9 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 						defer func() { window.revealScrollers = window.revealScrollers[:len(window.revealScrollers)-1] }()
 					}
 					return window.withElementOpacity(style.Opacity, func(window *Window) R {
-						return f(style, scrollOffset, hitbox, window, cx)
+						return window.withElementAntialias(style.Antialias, func(window *Window) R {
+							return f(style, scrollOffset, hitbox, window, cx)
+						})
 					})
 				})
 			})
@@ -484,70 +486,73 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 
 		window.withElementTransform(style.Transform, bounds, func(window *Window) struct{} {
 			window.withElementOpacity(style.Opacity, func(window *Window) struct{} {
-				style.Paint(bounds, window, cx, func(window *Window, cx *App) {
-					window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
-						return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
-							return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
-								if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
-									window.nextFrame.tabStops.insert(&focusHandle)
-								}
-								if hitbox != nil {
-									if gpuiutil.DebugAssertions {
-										i.paintDebugInfo(globalID, hitbox, style, window, cx)
+				window.withElementAntialias(style.Antialias, func(window *Window) struct{} {
+					style.Paint(bounds, window, cx, func(window *Window, cx *App) {
+						window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
+							return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
+								return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
+									if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
+										window.nextFrame.tabStops.insert(&focusHandle)
 									}
-
-									if drag, ok := cx.activeDrag.Get(); ok {
-										if mouseCursor, ok := drag.CursorStyle.Get(); ok {
-											window.SetWindowCursorStyle(mouseCursor)
+									if hitbox != nil {
+										if gpuiutil.DebugAssertions {
+											i.paintDebugInfo(globalID, hitbox, style, window, cx)
 										}
-									} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
-										window.SetCursorStyle(mouseCursor, *hitbox)
+
+										if drag, ok := cx.activeDrag.Get(); ok {
+											if mouseCursor, ok := drag.CursorStyle.Get(); ok {
+												window.SetWindowCursorStyle(mouseCursor)
+											}
+										} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
+											window.SetCursorStyle(mouseCursor, *hitbox)
+										}
+
+										if group, ok := i.group.Get(); ok {
+											groupHitboxesPush(group, hitbox.ID, cx)
+										}
+
+										if area, ok := i.windowControl.Get(); ok {
+											window.InsertWindowControlHitbox(area, *hitbox)
+										}
+
+										i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
+										i.paintScrollListener(hitbox, style, window, cx)
 									}
 
-									if group, ok := i.group.Get(); ok {
-										groupHitboxesPush(group, hitbox.ID, cx)
+									if !window.IsInert() {
+										i.paintKeyboardListeners(window, cx)
 									}
 
-									if area, ok := i.windowControl.Get(); ok {
-										window.InsertWindowControlHitbox(area, *hitbox)
-									}
-
-									i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
-									i.paintScrollListener(hitbox, style, window, cx)
-								}
-
-								if !window.IsInert() {
-									i.paintKeyboardListeners(window, cx)
-								}
-
-								if window.a11y.isActive() && !window.IsInert() {
-									if globalID != nil {
-										if len(i.a11yActionListeners) != 0 {
-											nodeID := globalID.accesskitNodeID()
-											listeners := i.a11yActionListeners
-											i.a11yActionListeners = nil
-											for _, entry := range listeners {
-												window.OnA11yAction(nodeID, entry.action, entry.listener)
+									if window.a11y.isActive() && !window.IsInert() {
+										if globalID != nil {
+											if len(i.a11yActionListeners) != 0 {
+												nodeID := globalID.accesskitNodeID()
+												listeners := i.a11yActionListeners
+												i.a11yActionListeners = nil
+												for _, entry := range listeners {
+													window.OnA11yAction(nodeID, entry.action, entry.listener)
+												}
 											}
 										}
 									}
-								}
 
-								f(style, window, cx)
+									f(style, window, cx)
 
-								if hitbox != nil {
-									if gpuiutil.DebugAssertions {
-										window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+									if hitbox != nil {
+										if gpuiutil.DebugAssertions {
+											window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+										}
+
+										if group, ok := i.group.Get(); ok {
+											groupHitboxesPop(group, cx)
+										}
 									}
-
-									if group, ok := i.group.Get(); ok {
-										groupHitboxesPop(group, cx)
-									}
-								}
-								return struct{}{}
+									return struct{}{}
+								})
 							})
 						})
 					})
+					return struct{}{}
 				})
 				return struct{}{}
 			})

@@ -112,7 +112,7 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad;
+    uint aliased;
 };
 struct ShadowVarying {
     vec4 position;
@@ -159,7 +159,7 @@ struct PathPaint {
     Bounds content_mask;
     Background color;
     uint even_odd;
-    uint pad;
+    uint aliased;
 };
 struct PathTileVarying {
     vec4 position;
@@ -171,7 +171,7 @@ struct PathTileVarying {
 };
 struct Underline {
     uint order;
-    uint pad;
+    uint aliased;
     Bounds bounds;
     Bounds content_mask;
     Hsla color;
@@ -200,7 +200,7 @@ struct MonoSpriteVarying {
 };
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint aliased;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -473,6 +473,13 @@ vec4 over(vec4 below, vec4 above) {
     return vec4((premultiplied / vec3(((alpha_3 == 0.0) ? 1.0 : alpha_3))), alpha_3);
 }
 
+float edge_coverage(float distance_, bool aliased) {
+    if (aliased) {
+        return ((distance_ < 0.0) ? 1.0 : 0.0);
+    }
+    return clamp((0.5 - distance_), 0.0, 1.0);
+}
+
 float pick_corner_radius(vec2 center_to_point, Corners radii) {
     if ((center_to_point.x < 0.0)) {
         if ((center_to_point.y < 0.0)) {
@@ -629,9 +636,9 @@ vec4 background_color(PreparedBackground prepared, Background background_1, Boun
             float pattern_period = (pattern_height * sin(0.7853981));
             float threshold_1 = ((pattern_period * (pattern_width / pattern_height)) / 2.0);
             float pattern = (dot((position_3 - bounds_5.origin), stripe_direction) - pattern_period * trunc(dot((position_3 - bounds_5.origin), stripe_direction) / pattern_period));
-            float distance_ = (min(pattern, (pattern_period - pattern)) - threshold_1);
+            float distance_1 = (min(pattern, (pattern_period - pattern)) - threshold_1);
             float _e167 = color_12.w;
-            color_12.w = (_e167 * clamp((0.5 - distance_), 0.0, 1.0));
+            color_12.w = (_e167 * clamp((0.5 - distance_1), 0.0, 1.0));
             break;
         }
         case 3u: {
@@ -800,13 +807,14 @@ float fmod(float a_3, float b_2) {
     return (a_3 - (b_2 * trunc((a_3 / b_2))));
 }
 
-float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, float antialias_threshold) {
+float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, bool aliased_1) {
     float half_period = (period / 2.0);
     float half_length = (length_ / 2.0);
     float _e11 = fmod(((t_1 + half_period) - half_length), period);
     float centered = (_e11 - half_period);
     float signed_distance = (abs(centered) - half_length);
-    return clamp((antialias_threshold - (signed_distance / dash_velocity_1)), 0.0, 1.0);
+    float _e16 = edge_coverage((signed_distance / dash_velocity_1), aliased_1);
+    return _e16;
 }
 
 float erf7_(float input_8) {
@@ -1025,11 +1033,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
         } else {
             float _e43 = monotone_quadratic_root(curve.a.y, curve.b.y, (curve.p0_.y - center.y), 1.0);
             float x_2 = ((((curve.a.x * _e43) + curve.b.x) * _e43) + curve.p0_.x);
-            float distance_1 = (center.x - x_2);
+            float distance_2 = (center.x - x_2);
             float _e57 = winding_1.x;
-            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_1 + 0.5), 0.0, 1.0)));
+            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_2 + 0.5), 0.0, 1.0)));
             float _e66 = weight_1.x;
-            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_1))), 0.0, 1.0));
+            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
         }
     }
     if ((min_x <= center.x)) {
@@ -1048,11 +1056,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
             if ((curve.p0_.y < (center.y + 0.5))) {
                 float _e115 = monotone_quadratic_root(curve.a.x, curve.b.x, (curve.p0_.x - center.x), direction_2);
                 float y_1 = ((((curve.a.y * _e115) + curve.b.y) * _e115) + curve.p0_.y);
-                float distance_2 = (center.y - y_1);
+                float distance_3 = (center.y - y_1);
                 float _e129 = winding_1.y;
-                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_2 + 0.5), 0.0, 1.0)));
+                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_3 + 0.5), 0.0, 1.0)));
                 float _e139 = weight_1.y;
-                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
+                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_3))), 0.0, 1.0));
                 return;
             } else {
                 return;
@@ -1195,15 +1203,16 @@ void main() {
     vec4 _e19 = background_color(prepared_2, _e10.background, _e10.bounds, input_.position.xy);
     bool _e21 = has_rounded_corners(_e10.corner_radii);
     bool unrounded = !(_e21);
+    bool aliased_2 = (_e10.background.pad != 0u);
     vec2 size_2 = _e10.bounds.size;
     vec2 half_size_1 = (size_2 / vec2(2.0));
     vec2 point_2 = (input_.position.xy - _e10.bounds.origin);
     vec2 center_to_point_4 = (point_2 - half_size_1);
-    float _e36 = pick_corner_radius(center_to_point_4, _e10.corner_radii);
+    float _e40 = pick_corner_radius(center_to_point_4, _e10.corner_radii);
     vec2 border = vec2(((center_to_point_4.x < 0.0) ? _e10.border_widths.left : _e10.border_widths.right), ((center_to_point_4.y < 0.0) ? _e10.border_widths.top : _e10.border_widths.bottom));
     vec2 reduced_border = vec2(((border.x == 0.0) ? -(0.5) : border.x), ((border.y == 0.0) ? -(0.5) : border.y));
     vec2 corner_to_point_1 = (abs(center_to_point_4) - half_size_1);
-    vec2 corner_center_to_point_2 = (corner_to_point_1 + vec2(_e36));
+    vec2 corner_center_to_point_2 = (corner_to_point_1 + vec2(_e40));
     if ((corner_center_to_point_2.x >= 0.0)) {
         local_1 = (corner_center_to_point_2.y >= 0.0);
     } else {
@@ -1228,36 +1237,36 @@ void main() {
     } else {
         local_4 = false;
     }
-    bool _e107 = local_4;
-    if (_e107) {
-        vec4 _e109 = blend_color(_e19, 1.0);
-        _fs2p_location0 = _e109;
+    bool _e111 = local_4;
+    if (_e111) {
+        vec4 _e113 = blend_color(_e19, 1.0);
+        _fs2p_location0 = _e113;
         return;
     }
-    float _e110 = quad_sdf_impl(corner_center_to_point_2, _e36);
+    float _e114 = quad_sdf_impl(corner_center_to_point_2, _e40);
     if (!((corner_center_to_point_2.x <= 0.0))) {
         local_5 = (corner_center_to_point_2.y <= 0.0);
     } else {
         local_5 = true;
     }
-    bool _e123 = local_5;
-    if (_e123) {
+    bool _e127 = local_5;
+    if (_e127) {
         inner_sdf = -(max(straight_border_inner_corner_to_point.x, straight_border_inner_corner_to_point.y));
     } else {
         if (is_beyond_inner_straight_border) {
             inner_sdf = -1.0;
         } else {
             if ((reduced_border.x == reduced_border.y)) {
-                inner_sdf = -((_e110 + reduced_border.x));
+                inner_sdf = -((_e114 + reduced_border.x));
             } else {
-                vec2 ellipse_radii = max(vec2(0.0), (vec2(_e36) - reduced_border));
-                float _e140 = quarter_ellipse_sdf(corner_center_to_point_2, ellipse_radii);
-                inner_sdf = _e140;
+                vec2 ellipse_radii = max(vec2(0.0), (vec2(_e40) - reduced_border));
+                float _e144 = quarter_ellipse_sdf(corner_center_to_point_2, ellipse_radii);
+                inner_sdf = _e144;
             }
         }
     }
-    float _e141 = inner_sdf;
-    float border_sdf = max(_e141, _e110);
+    float _e145 = inner_sdf;
+    float border_sdf = max(_e145, _e114);
     color = _e19;
     if ((border_sdf < 0.5)) {
         border_color = input_.border_color;
@@ -1269,10 +1278,10 @@ void main() {
                 vec2 dashed_border = vec2(max(_e10.border_widths.bottom, _e10.border_widths.top), max(_e10.border_widths.right, _e10.border_widths.left));
                 float border_width = (is_horizontal ? dashed_border.x : dashed_border.y);
                 dash_velocity = (dv_numerator / border_width);
-                float _e182 = dash_velocity;
-                t = ((is_horizontal ? point_2.x : point_2.y) * _e182);
-                float _e187 = dash_velocity;
-                max_t = ((is_horizontal ? size_2.x : size_2.y) * _e187);
+                float _e186 = dash_velocity;
+                t = ((is_horizontal ? point_2.x : point_2.y) * _e186);
+                float _e191 = dash_velocity;
+                max_t = ((is_horizontal ? size_2.x : size_2.y) * _e191);
             } else {
                 float r_tr = _e10.corner_radii.top_right;
                 float r_br = _e10.corner_radii.bottom_right;
@@ -1290,14 +1299,14 @@ void main() {
                 float s_r = (((size_2.y - r_tr) - r_br) * dv_r);
                 float s_b = (((size_2.x - r_br) - r_bl) * dv_b);
                 float s_l = (((size_2.y - r_bl) - r_tl) * dv_l);
-                float _e241 = corner_dash_velocity(dv_t, dv_r);
-                float _e242 = corner_dash_velocity(dv_b, dv_r);
-                float _e243 = corner_dash_velocity(dv_b, dv_l);
-                float _e244 = corner_dash_velocity(dv_t, dv_l);
-                float c_tr = ((r_tr * 1.5707963) * _e241);
-                float c_br = ((r_br * 1.5707963) * _e242);
-                float c_bl = ((r_bl * 1.5707963) * _e243);
-                float c_tl = ((r_tl * 1.5707963) * _e244);
+                float _e245 = corner_dash_velocity(dv_t, dv_r);
+                float _e246 = corner_dash_velocity(dv_b, dv_r);
+                float _e247 = corner_dash_velocity(dv_b, dv_l);
+                float _e248 = corner_dash_velocity(dv_t, dv_l);
+                float c_tr = ((r_tr * 1.5707963) * _e245);
+                float c_br = ((r_br * 1.5707963) * _e246);
+                float c_bl = ((r_bl * 1.5707963) * _e247);
+                float c_tl = ((r_tl * 1.5707963) * _e248);
                 float upto_r = (upto_tr + c_tr);
                 float upto_br = (upto_r + s_r);
                 float upto_b = (upto_br + c_br);
@@ -1307,26 +1316,26 @@ void main() {
                 max_t = (upto_tl + c_tl);
                 if (is_near_rounded_corner) {
                     float radians_1 = atan(corner_center_to_point_2.y, corner_center_to_point_2.x);
-                    float corner_t = (radians_1 * _e36);
+                    float corner_t = (radians_1 * _e40);
                     if ((center_to_point_4.x >= 0.0)) {
                         if ((center_to_point_4.y < 0.0)) {
-                            dash_velocity = _e241;
-                            float _e274 = dash_velocity;
-                            t = (upto_r - (corner_t * _e274));
+                            dash_velocity = _e245;
+                            float _e278 = dash_velocity;
+                            t = (upto_r - (corner_t * _e278));
                         } else {
-                            dash_velocity = _e242;
-                            float _e277 = dash_velocity;
-                            t = (upto_br + (corner_t * _e277));
+                            dash_velocity = _e246;
+                            float _e281 = dash_velocity;
+                            t = (upto_br + (corner_t * _e281));
                         }
                     } else {
                         if ((center_to_point_4.y >= 0.0)) {
-                            dash_velocity = _e243;
-                            float _e283 = dash_velocity;
-                            t = (upto_l - (corner_t * _e283));
+                            dash_velocity = _e247;
+                            float _e287 = dash_velocity;
+                            t = (upto_l - (corner_t * _e287));
                         } else {
-                            dash_velocity = _e244;
-                            float _e286 = dash_velocity;
-                            t = (upto_tl + (corner_t * _e286));
+                            dash_velocity = _e248;
+                            float _e290 = dash_velocity;
+                            t = (upto_tl + (corner_t * _e290));
                         }
                     }
                 } else {
@@ -1334,66 +1343,68 @@ void main() {
                     if (is_horizontal_1) {
                         if ((center_to_point_4.y < 0.0)) {
                             dash_velocity = dv_t;
-                            float _e297 = dash_velocity;
-                            t = ((point_2.x - r_tl) * _e297);
+                            float _e301 = dash_velocity;
+                            t = ((point_2.x - r_tl) * _e301);
                         } else {
                             dash_velocity = dv_b;
-                            float _e301 = dash_velocity;
-                            t = (upto_bl - ((point_2.x - r_bl) * _e301));
+                            float _e305 = dash_velocity;
+                            t = (upto_bl - ((point_2.x - r_bl) * _e305));
                         }
                     } else {
                         if ((center_to_point_4.x < 0.0)) {
                             dash_velocity = dv_l;
-                            float _e309 = dash_velocity;
-                            t = (upto_tl - ((point_2.y - r_tl) * _e309));
+                            float _e313 = dash_velocity;
+                            t = (upto_tl - ((point_2.y - r_tl) * _e313));
                         } else {
                             dash_velocity = dv_r;
-                            float _e314 = dash_velocity;
-                            t = (upto_r + ((point_2.y - r_tr) * _e314));
+                            float _e318 = dash_velocity;
+                            t = (upto_r + ((point_2.y - r_tr) * _e318));
                         }
                     }
                 }
             }
             float dash_length = (2.0 / dash_period_per_width);
             float desired_dash_gap = (1.0 / dash_period_per_width);
-            float _e319 = max_t;
-            max_t = (_e319 - (unrounded ? dash_length : 0.0));
             float _e323 = max_t;
-            if ((_e323 >= 1.0)) {
-                float _e326 = max_t;
-                float dash_count = floor(_e326);
-                float _e328 = max_t;
-                float dash_period = (_e328 / dash_count);
-                float _e331 = border_color.w;
-                float _e332 = t;
-                float _e333 = dash_velocity;
-                float _e334 = dash_alpha(_e332, dash_period, dash_length, _e333, 0.5);
-                border_color.w = (_e331 * _e334);
+            max_t = (_e323 - (unrounded ? dash_length : 0.0));
+            float _e327 = max_t;
+            if ((_e327 >= 1.0)) {
+                float _e330 = max_t;
+                float dash_count = floor(_e330);
+                float _e332 = max_t;
+                float dash_period = (_e332 / dash_count);
+                float _e335 = border_color.w;
+                float _e336 = t;
+                float _e337 = dash_velocity;
+                float _e338 = dash_alpha(_e336, dash_period, dash_length, _e337, aliased_2);
+                border_color.w = (_e335 * _e338);
             } else {
                 if (unrounded) {
-                    float _e336 = max_t;
-                    float dash_gap = (_e336 - dash_length);
+                    float _e340 = max_t;
+                    float dash_gap = (_e340 - dash_length);
                     if ((dash_gap > 0.0)) {
                         float dash_period_1 = (dash_length + dash_gap);
-                        float _e342 = border_color.w;
-                        float _e343 = t;
-                        float _e344 = dash_velocity;
-                        float _e345 = dash_alpha(_e343, dash_period_1, dash_length, _e344, 0.5);
-                        border_color.w = (_e342 * _e345);
+                        float _e346 = border_color.w;
+                        float _e347 = t;
+                        float _e348 = dash_velocity;
+                        float _e349 = dash_alpha(_e347, dash_period_1, dash_length, _e348, aliased_2);
+                        border_color.w = (_e346 * _e349);
                     }
                 }
             }
         }
-        float _e348 = border_color.w;
-        float _e349 = inner_sdf;
-        border_color.w = (_e348 * clamp((0.5 - _e349), 0.0, 1.0));
-        vec4 _e353 = border_color;
-        vec4 _e354 = over(_e19, _e353);
-        color = _e354;
+        float _e352 = border_color.w;
+        float _e353 = inner_sdf;
+        float _e354 = edge_coverage(_e353, aliased_2);
+        border_color.w = (_e352 * _e354);
+        vec4 _e356 = border_color;
+        vec4 _e357 = over(_e19, _e356);
+        color = _e357;
     }
-    vec4 _e355 = color;
-    vec4 _e358 = blend_color(_e355, clamp((0.5 - _e110), 0.0, 1.0));
-    _fs2p_location0 = _e358;
+    vec4 _e358 = color;
+    float _e359 = edge_coverage(_e114, aliased_2);
+    vec4 _e360 = blend_color(_e358, _e359);
+    _fs2p_location0 = _e360;
     return;
 }
 

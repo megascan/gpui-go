@@ -335,6 +335,15 @@ fn over(below: vec4<f32>, above: vec4<f32>) -> vec4<f32> {
 }
 
 // Selects corner radius based on quadrant.
+// Coverage of a pixel whose center is `distance` outside an edge: a 1-pixel antialiased ramp, or
+// a hard step for primitives painted with antialiasing turned off.
+fn edge_coverage(distance: f32, aliased: bool) -> f32 {
+    if (aliased) {
+        return select(0.0, 1.0, distance < 0.0);
+    }
+    return saturate(0.5 - distance);
+}
+
 fn pick_corner_radius(center_to_point: vec2<f32>, radii: Corners) -> f32 {
     if (center_to_point.x < 0.0) {
         if (center_to_point.y < 0.0) {
@@ -605,6 +614,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
         input.background_tag);
     let background = background_color(prepared, quad.background, quad.bounds, input.position.xy);
     let unrounded = !has_rounded_corners(quad.corner_radii);
+    let aliased = quad.background.pad != 0u;
 
     let size = quad.bounds.size;
     let half_size = size / 2.0;
@@ -883,7 +893,7 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
                     dash_period,
                     dash_length,
                     dash_velocity,
-                    antialias_threshold);
+                    aliased);
             } else if (unrounded) {
                 // When there isn't enough space for the full gap between the
                 // two start / end dashes of a straight border, reduce gap to
@@ -896,16 +906,16 @@ fn fs_quad(input: QuadVarying) -> @location(0) vec4<f32> {
                         dash_period,
                         dash_length,
                         dash_velocity,
-                        antialias_threshold);
+                        aliased);
                 }
             }
         }
 
-        border_color.a *= saturate(antialias_threshold - inner_sdf);
+        border_color.a *= edge_coverage(inner_sdf, aliased);
         color = over(background, border_color);
     }
 
-    return blend_color(color, saturate(antialias_threshold - outer_sdf));
+    return blend_color(color, edge_coverage(outer_sdf, aliased));
 }
 
 // Returns the dash velocity of a corner given the dash velocity of the two
@@ -928,7 +938,7 @@ fn corner_dash_velocity(dv1: f32, dv2: f32) -> f32 {
 
 // Returns alpha used to render antialiased dashes.
 // `t` is within the dash when `fmod(t, period) < length`.
-fn dash_alpha(t: f32, period: f32, length: f32, dash_velocity: f32, antialias_threshold: f32) -> f32 {
+fn dash_alpha(t: f32, period: f32, length: f32, dash_velocity: f32, aliased: bool) -> f32 {
     let half_period = period / 2;
     let half_length = length / 2;
     // Value in [-half_period, half_period].
@@ -937,7 +947,7 @@ fn dash_alpha(t: f32, period: f32, length: f32, dash_velocity: f32, antialias_th
     // Signed distance for the dash, negative values are inside the dash.
     let signed_distance = abs(centered) - half_length;
     // Antialiased alpha based on the signed distance.
-    return saturate(antialias_threshold - signed_distance / dash_velocity);
+    return edge_coverage(signed_distance / dash_velocity, aliased);
 }
 
 // This approximates distance to the nearest point to a quarter ellipse in a way
@@ -1009,7 +1019,8 @@ struct Shadow {
     shape_corner_radii: Corners,
     // 0 = drop shadow, 1 = inset shadow, 2 = drop shadow cut out of the element.
     inset: u32,
-    pad: u32, // align to 8 bytes
+    // Nonzero when antialiasing is turned off; also aligns to 8 bytes.
+    aliased: u32,
 }
 
 struct ShadowVarying {
@@ -1114,10 +1125,11 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
 fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
     let shadow = load_shadow(input.shadow_id);
 
+    let aliased = shadow.aliased != 0u;
     var alpha: f32;
     if (shadow.blur_radius == 0.0) {
         let distance = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
-        alpha = saturate(0.5 - distance);
+        alpha = edge_coverage(distance, aliased);
     } else {
         let center = shadow.shape_bounds.origin + shadow.shape_bounds.size / 2.0;
         let blur = PreparedBlurredRoundedRect(input.blur_shape, input.blur_r1,
@@ -1130,10 +1142,10 @@ fn fs_shadow(input: ShadowVarying) -> @location(0) vec4<f32> {
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
         let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-        alpha *= saturate(0.5 - element_distance);
+        alpha *= edge_coverage(element_distance, aliased);
     } else if (shadow.inset == 2u) {
         let element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-        alpha *= saturate(0.5 + element_distance);
+        alpha *= edge_coverage(-element_distance, aliased);
     }
 
     return blend_color(input.color, alpha);
@@ -1167,7 +1179,7 @@ struct PathPaint {
     content_mask: Bounds,
     color: Background,
     even_odd: u32,
-    pad: u32,
+    aliased: u32,
 }
 
 struct PathTileVarying {
@@ -1301,6 +1313,9 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
     } else {
         coverage = saturate(coverage);
     }
+    if (paint.aliased != 0u) {
+        coverage = select(0.0, 1.0, coverage >= 0.5);
+    }
 
     if (coverage == 0.0) {
         return vec4<f32>(0.0);
@@ -1316,7 +1331,7 @@ fn fs_path_tile(input: PathTileVarying) -> @location(0) vec4<f32> {
 
 struct Underline {
     order: u32,
-    pad: u32,
+    aliased: u32,
     bounds: Bounds,
     content_mask: Bounds,
     color: Hsla,
@@ -1366,7 +1381,8 @@ fn fs_underline(input: UnderlineVarying) -> @location(0) vec4<f32> {
     let distance_in_pixels = distance * underline.bounds.size.y;
     let distance_from_top_border = distance_in_pixels - half_thickness;
     let distance_from_bottom_border = distance_in_pixels + half_thickness;
-    let alpha = saturate(0.5 - max(-distance_from_bottom_border, distance_from_top_border));
+    let alpha = edge_coverage(max(-distance_from_bottom_border, distance_from_top_border),
+                              underline.aliased != 0u);
     return blend_color(input.color, alpha * input.color.a);
 }
 
@@ -1421,7 +1437,7 @@ fn fs_mono_sprite(input: MonoSpriteVarying) -> @location(0) vec4<f32> {
 
 struct PolychromeSprite {
     order: u32,
-    pad: u32,
+    aliased: u32,
     tile: AtlasTile,
     grayscale: u32,
     opacity: f32,
@@ -1465,7 +1481,7 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
         color = vec4<f32>(vec3<f32>(dot(color.rgb, GRAYSCALE_FACTORS)), color.a);
     }
     let distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    return blend_color(color, input.opacity * saturate(0.5 - distance));
+    return blend_color(color, input.opacity * edge_coverage(distance, sprite.aliased != 0u));
 }
 
 // --- surfaces --- //

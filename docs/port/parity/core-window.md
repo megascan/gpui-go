@@ -285,14 +285,14 @@ Go target: `window.go` (package `gpui`), tests in `window_test.go`
 | `Window::paint_layer` | method | 4965 |  | `(Window).PaintLayer` | done |
 | `Window::paint_drop_shadows` | method | 4979 |  | `(Window).PaintDropShadows` | dev:D-SHADOWSPREAD |
 | `Window::paint_inset_shadows` | method | 5019 |  | `(Window).PaintInsetShadows` | dev:D-SHADOWSPREAD |
-| `Window::paint_quad` | method | 5112 |  | `(Window).PaintQuad` | done |
+| `Window::paint_quad` | method | 5112 |  | `(Window).PaintQuad` | dev:D-DEFAULTAA |
 | `Window::paint_path` | method | 5224 |  | `(Window).PaintPath` | dev:D-ELEMENTTRANSFORM |
-| `Window::paint_underline` | method | 5242 |  | `(Window).PaintUnderline` | done |
+| `Window::paint_underline` | method | 5242 |  | `(Window).PaintUnderline` | dev:D-DEFAULTAA |
 | `Window::paint_strikethrough` | method | 5256 |  | `(Window).PaintStrikethrough` | done |
 | `Window::paint_glyph` | method | 5291 |  | `(Window).PaintGlyph` | done |
 | `Window::paint_emoji` | method | 5398 |  | `(Window).PaintEmoji` | done |
 | `Window::paint_svg` | method | 5455 |  | `(Window).PaintSvg` | done |
-| `Window::paint_image` | method | 5547 |  | `(Window).PaintImage` | done |
+| `Window::paint_image` | method | 5547 |  | `(Window).PaintImage` | dev:D-DEFAULTAA |
 | `Window::paint_surface` | method | 5649 | macos,ios | `(Window).PaintSurface` | done |
 | `Window::drop_image` | method | 5669 |  | `(Window).DropImage` | done |
 | `Window::has_image_atlas_entry` | method | 5684 | feat:test-support | `(Window).HasImageAtlasEntry` | done |

@@ -1058,6 +1058,7 @@ type App struct {
 	mode                       gpuiMode
 	cursorHideMode             CursorHideMode
 	reduceMotion               bool
+	aliased                    bool
 	reduceMotionOverride       Option[bool]
 	syncedAnimationEpoch       scheduler.Instant
 	powerMode                  PowerMode
@@ -1496,6 +1497,22 @@ func (cx *App) applyReduceMotion(reduceMotion bool) {
 		cx.reduceMotion = reduceMotion
 		cx.RefreshWindows()
 	}
+}
+
+// Antialias returns whether edges are anti-aliased where no element's Style.Antialias says
+// otherwise; true unless SetAntialias(false) was called (D-DEFAULTAA).
+func (cx *App) Antialias() bool {
+	return !cx.aliased
+}
+
+// SetAntialias sets whether edges are anti-aliased where no element's Style.Antialias says
+// otherwise, and redraws every window. Off paints hard, pixel-aligned edges.
+func (cx *App) SetAntialias(enabled bool) {
+	if cx.aliased == !enabled {
+		return
+	}
+	cx.aliased = !enabled
+	cx.RefreshWindows()
 }
 
 // RefreshWindows schedules all windows in the application to be redrawn.

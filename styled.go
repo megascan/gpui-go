@@ -643,6 +643,13 @@ func (s *Styled[S]) Opacity(opacity float32) S {
 	return s.self
 }
 
+// Antialias turns edge anti-aliasing of this element and its children on or off, overriding the
+// parent and App.SetAntialias; off paints hard, pixel-aligned edges (D-DEFAULTAA).
+func (s *Styled[S]) Antialias(enabled bool) S {
+	s.self.Style().Antialias = Some(enabled)
+	return s.self
+}
+
 // GridCols sets the grid columns of this element.
 func (s *Styled[S]) GridCols(cols uint16) S {
 	s.self.Style().GridCols = Some(GridTemplate{Repeat: cols, MinSize: GridTemplateMinSizeZero})

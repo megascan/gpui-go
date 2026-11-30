@@ -136,41 +136,58 @@ func (v *styleTestPaintView) Render(_ *Window, _ *Context[styleTestPaintView]) I
 	return &windowTestCanvas{sizeFull: true, paint: v.paint}
 }
 
-func TestStyle_OpaqueBorderIsUnderlaidInTheBackgroundQuad(t *testing.T) {
+func TestStyle_BorderIsCompositedIntoTheBackgroundQuad(t *testing.T) {
 	RunTest(t, func(tc *TestRun) {
 		cx := tc.Cx()
 		type result struct {
-			underlaid, borderQuads, beforeContent int
+			composited, clearedBorder, borderQuads, beforeContent int
 		}
 		var results []result
 		cases := []struct {
-			border Hsla
-			radius Pixels
-		}{{Black(), Px(9.)}, {Black().Opacity(0.5), Px(9.)}, {Black(), Px(0.)}}
+			border  Hsla
+			radius  Pixels
+			opacity float32
+			content bool
+		}{
+			{Black(), Px(9.), 1, false},
+			{Black().Opacity(0.5), Px(9.), 1, false},
+			{Black(), Px(9.), 0.5, false},
+			{Black(), Px(0.), 1, false},
+			{Black(), Px(9.), 1, true},
+			{Black().Opacity(0.5), Px(9.), 1, true},
+		}
 		bounds := NewBounds(NewPoint(Px(10.3), Px(20.6)), NewSize(Px(18.), Px(18.)))
 		paint := func(_ Bounds[Pixels], window *Window, cx *App) {
 			results = results[:0]
 			for _, c := range cases {
-				border := c.border
 				style := DefaultStyle()
 				styled := newTestStyled()
 				styled.Bg(White())
 				styled.Border(Px(2.))
-				styled.BorderColor(border)
+				styled.BorderColor(c.border)
 				style.Refine(styled.Rounded(c.radius))
 				window.nextFrame.scene.Clear()
 				var r result
-				style.Paint(bounds, window, cx, func(window *Window, _ *App) {
-					r.beforeContent = len(window.nextFrame.scene.Quads)
-					for _, quad := range window.nextFrame.scene.Quads {
-						if quad.BorderWidths != (Edges[ScaledPixels]{}) && quad.BorderColor == border {
-							r.underlaid++
+				window.withElementOpacity(Some(c.opacity), func(window *Window) struct{} {
+					style.Paint(bounds, window, cx, func(window *Window, _ *App) {
+						r.beforeContent = len(window.nextFrame.scene.Quads)
+						if c.content {
+							window.PaintQuad(NewFill(bounds, Red().ToBackground()))
 						}
-					}
+					})
+					return struct{}{}
 				})
-				for _, quad := range window.nextFrame.scene.Quads {
-					if quad.BorderWidths != (Edges[ScaledPixels]{}) {
-						r.borderQuads++
+				border := c.border.Opacity(c.opacity)
+				for i, quad := range window.nextFrame.scene.Quads {
+					if quad.BorderWidths == (Edges[ScaledPixels]{}) {
+						continue
+					}
+					r.borderQuads++
+					if i < r.beforeContent && quad.BorderColor == border {
+						r.composited++
+					}
+					if i < r.beforeContent && quad.BorderColor.A == 0 {
+						r.clearedBorder++
 					}
 				}
 				results = append(results, r)
@@ -180,17 +197,22 @@ func TestStyle_OpaqueBorderIsUnderlaidInTheBackgroundQuad(t *testing.T) {
 			return &styleTestPaintView{paint: paint}
 		})
 		windowTestMust(cx.updateWindow(window.AnyWindowHandle, func(_ AnyView, window *Window, cx *App) { window.Draw(cx).Clear(cx) }))
-		if len(results) != 3 {
+		if len(results) != len(cases) {
 			t.Fatalf("results = %v", results)
 		}
-		if results[0].underlaid == 0 || results[0].borderQuads <= results[0].underlaid {
-			t.Fatalf("opaque border: %+v", results[0])
+		for i, name := range []string{"opaque", "translucent", "faded"} {
+			if r := results[i]; r.composited == 0 || r.borderQuads != r.composited {
+				t.Errorf("%s border without content reaching it: %+v", name, r)
+			}
 		}
-		if results[1].underlaid != 0 || results[1].borderQuads == 0 {
-			t.Fatalf("translucent border: %+v", results[1])
+		if r := results[3]; r.borderQuads != 0 || r.beforeContent != 5 {
+			t.Errorf("square opaque border: %+v", r)
 		}
-		if results[2].underlaid != 0 || results[2].beforeContent != 1 {
-			t.Fatalf("square border: %+v", results[2])
+		if r := results[4]; r.composited == 0 || r.borderQuads <= r.composited {
+			t.Errorf("opaque border under content: %+v", r)
+		}
+		if r := results[5]; r.composited != 0 || r.clearedBorder == 0 || r.borderQuads <= r.clearedBorder {
+			t.Errorf("translucent border under content: %+v", r)
 		}
 	})
 }

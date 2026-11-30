@@ -162,6 +162,7 @@ type StyleRefinement struct {
 	MouseCursor           Option[CursorStyle]                 `json:"mouse_cursor,omitzero"`
 	Opacity               Option[float32]                     `json:"opacity,omitzero"`
 	Transform             Option[ElementTransform]            `json:"transform,omitzero"`
+	Antialias             Option[bool]                        `json:"antialias,omitzero"`
 	GridCols              Option[GridTemplate]                `json:"grid_cols,omitzero"`
 	GridRows              Option[GridTemplate]                `json:"grid_rows,omitzero"`
 	GridLocation          Option[GridLocation]                `json:"grid_location,omitzero"`
@@ -250,6 +251,9 @@ func (s *Style) Refine(refinement *StyleRefinement) {
 	}
 	if refinement.Transform.IsSome() {
 		s.Transform = refinement.Transform
+	}
+	if refinement.Antialias.IsSome() {
+		s.Antialias = refinement.Antialias
 	}
 	if refinement.GridCols.IsSome() {
 		s.GridCols = refinement.GridCols
@@ -349,6 +353,9 @@ func (s Style) Refined(refinement StyleRefinement) Style {
 	}
 	if refinement.Transform.IsSome() {
 		s.Transform = refinement.Transform
+	}
+	if refinement.Antialias.IsSome() {
+		s.Antialias = refinement.Antialias
 	}
 	if refinement.GridCols.IsSome() {
 		s.GridCols = refinement.GridCols
@@ -472,6 +479,9 @@ func (s Style) IsSupersetOf(refinement *StyleRefinement) bool {
 	if refinement.Transform.IsSome() && !refineable.OptionEq(s.Transform, refinement.Transform) {
 		return false
 	}
+	if refinement.Antialias.IsSome() && !refineable.OptionEq(s.Antialias, refinement.Antialias) {
+		return false
+	}
 	if refinement.GridCols.IsSome() && !refineable.OptionEq(s.GridCols, refinement.GridCols) {
 		return false
 	}
@@ -573,6 +583,9 @@ func (s Style) Subtract(refinement *StyleRefinement) StyleRefinement {
 	if !refineable.OptionEq(s.Transform, refinement.Transform) {
 		out.Transform = s.Transform
 	}
+	if !refineable.OptionEq(s.Antialias, refinement.Antialias) {
+		out.Antialias = s.Antialias
+	}
 	if !refineable.OptionEq(s.GridCols, refinement.GridCols) {
 		out.GridCols = s.GridCols
 	}
@@ -673,6 +686,9 @@ func (r *StyleRefinement) Refine(refinement *StyleRefinement) {
 	if refinement.Transform.IsSome() {
 		r.Transform = refinement.Transform
 	}
+	if refinement.Antialias.IsSome() {
+		r.Antialias = refinement.Antialias
+	}
 	if refinement.GridCols.IsSome() {
 		r.GridCols = refinement.GridCols
 	}
@@ -771,6 +787,9 @@ func (r StyleRefinement) Refined(refinement StyleRefinement) StyleRefinement {
 	}
 	if refinement.Transform.IsSome() {
 		r.Transform = refinement.Transform
+	}
+	if refinement.Antialias.IsSome() {
+		r.Antialias = refinement.Antialias
 	}
 	if refinement.GridCols.IsSome() {
 		r.GridCols = refinement.GridCols
@@ -894,6 +913,9 @@ func (r StyleRefinement) IsSupersetOf(refinement *StyleRefinement) bool {
 	if refinement.Transform.IsSome() && !refineable.OptionEq(r.Transform, refinement.Transform) {
 		return false
 	}
+	if refinement.Antialias.IsSome() && !refineable.OptionEq(r.Antialias, refinement.Antialias) {
+		return false
+	}
 	if refinement.GridCols.IsSome() && !refineable.OptionEq(r.GridCols, refinement.GridCols) {
 		return false
 	}
@@ -995,6 +1017,9 @@ func (r StyleRefinement) Subtract(refinement *StyleRefinement) StyleRefinement {
 	if !refineable.OptionEq(r.Transform, refinement.Transform) {
 		out.Transform = r.Transform
 	}
+	if !refineable.OptionEq(r.Antialias, refinement.Antialias) {
+		out.Antialias = r.Antialias
+	}
 	if !refineable.OptionEq(r.GridCols, refinement.GridCols) {
 		out.GridCols = r.GridCols
 	}
@@ -1049,6 +1074,7 @@ func (r StyleRefinement) IsEmpty() bool {
 		r.MouseCursor.IsNone() &&
 		r.Opacity.IsNone() &&
 		r.Transform.IsNone() &&
+		r.Antialias.IsNone() &&
 		r.GridCols.IsNone() &&
 		r.GridRows.IsNone() &&
 		r.GridLocation.IsNone() &&
@@ -1093,6 +1119,7 @@ func StyleFromRefinement(value StyleRefinement) Style {
 		MouseCursor:           value.MouseCursor,
 		Opacity:               value.Opacity,
 		Transform:             value.Transform,
+		Antialias:             value.Antialias,
 		GridCols:              value.GridCols,
 		GridRows:              value.GridRows,
 		GridLocation:          value.GridLocation,
@@ -1203,6 +1230,9 @@ func (r StyleRefinement) IsSome() bool {
 		return true
 	}
 	if r.Transform.IsSome() {
+		return true
+	}
+	if r.Antialias.IsSome() {
 		return true
 	}
 	if r.GridCols.IsSome() {
@@ -1325,6 +1355,9 @@ func (r StyleRefinement) Eq(other StyleRefinement) bool {
 		return false
 	}
 	if !refineable.OptionEq(r.Transform, other.Transform) {
+		return false
+	}
+	if !refineable.OptionEq(r.Antialias, other.Antialias) {
 		return false
 	}
 	if !refineable.OptionEq(r.GridCols, other.GridCols) {
@@ -1521,6 +1554,11 @@ func (r StyleRefinement) String() string {
 	}
 	if r.Transform.IsSome() {
 		debugStruct.Field("Transform", r.Transform)
+	} else {
+		allSome = false
+	}
+	if r.Antialias.IsSome() {
+		debugStruct.Field("Antialias", r.Antialias)
 	} else {
 		allSome = false
 	}

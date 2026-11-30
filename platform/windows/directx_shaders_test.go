@@ -14,7 +14,7 @@ import (
 )
 
 var upstreamShaderHashes = map[string]string{
-	"shaders.hlsl":          "fbfce2de66d9f28316e0ee91ea4d7af73055540d242804bab613ef2daa8d1588",
+	"shaders.hlsl":          "06a67a456cc23748474f9a972f940d867517792a2b5244756294caf56e0afaae",
 	"alpha_correction.hlsl": "d37b106f1266b40a0e17478455dfaac1205214f597e23fbd0a26455c49806bf4",
 }
 

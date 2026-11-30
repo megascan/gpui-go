@@ -151,3 +151,8 @@ Folded: M1-linux-platform, M1-linux-screencap, M1-wayland-window, M3-a11y-atspi-
 - YOU: on Windows with Narrator on, `go run ./examples/a11y`: Narrator reads the window, buttons and labels and announces focus changes.
 - YOU: on Windows, `GPUI_TEST_DISPLAY=1 go test ./platform/windows/ ./internal/win/...`: window, DirectX/HLSL and screen-capture tests pass on real hardware.
 - YOU: GitHub Actions is blocked on the account (billing / spending limit). Fix billing, then re-run CI on feat/port so the windows-latest job runs; the Windows packages still need to be committed and pushed by the next exit/CI stage.
+
+## ANTIALIAS (feat/default-antialias)
+
+- YOU: on Windows (D3D11) and macOS (Metal), `go run ./examples/antialias`: the top row has smooth edges with no light ring around the borders, the bottom row (`Antialias(false)`) has hard stair-stepped edges on every sample (borders, dashes, spread shadow, rounded image, path, wavy line). Compare with docs/port/screenshots/go-only/antialias.png.
+- YOU: on the web build (WebGPU and the WebGL2 fallback), the same check with an `Antialias(false)` element.

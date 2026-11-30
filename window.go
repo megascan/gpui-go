@@ -1272,6 +1272,7 @@ type Window struct {
 	renderedEntityStack        []EntityID
 	elementOffsetStack         []Point[Pixels]
 	currentElementOpacity      float32
+	currentElementAliased      bool
 	contentMaskStack           []ContentMask[Pixels]
 	transformStack             []windowTransform
 	inertDepth                 int

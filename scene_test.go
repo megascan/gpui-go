@@ -22,7 +22,7 @@ func sceneTestQuad(x float32) Quad {
 func sceneTestUnderline(x float32) Underline {
 	return Underline{
 		Order:       0,
-		Pad:         0,
+		Aliased:     0,
 		Bounds:      sceneTestSquare(x),
 		ContentMask: ContentMask[ScaledPixels]{Bounds: sceneTestSquare(x)},
 		Color:       Hsla{},

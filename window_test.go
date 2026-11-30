@@ -1643,7 +1643,7 @@ func windowTestPaintUnderlines(window *Window, paint func(window *Window)) []Und
 
 func windowTestAssertSameUnderlineGeometry(t *testing.T, actual, expected Underline) {
 	t.Helper()
-	if actual.Bounds != expected.Bounds || actual.Thickness != expected.Thickness || actual.Wavy != expected.Wavy || actual.Color != expected.Color || actual.Pad != expected.Pad {
+	if actual.Bounds != expected.Bounds || actual.Thickness != expected.Thickness || actual.Wavy != expected.Wavy || actual.Color != expected.Color || actual.Aliased != expected.Aliased {
 		t.Fatalf("underline geometry %+v != %+v", actual, expected)
 	}
 }
