@@ -314,6 +314,18 @@ gpui.WithAnimation(menu, "menu-open", gpui.NewAnimation(150*time.Millisecond).Wi
 
 A pressed button can scale in its `Active` refinement, through the same `BindStyled` helper the hover examples use: `Active(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(s).Scale(0.97) })`. Hitboxes follow the transform, so clicks and hover land on what you see. Clips of ancestors are not scaled. Children rendered through `Deferred` paint outside the scope and are not transformed: put the transform on the div inside the `Deferred`. Text and images are scaled from their rasterised size, so they can look soft while scaled up.
 
+### Shadows under transparent elements
+
+Drop shadows paint under the whole element, as upstream does, so a transparent or translucent card shows its own shadow through the background. `ClipOutside()` cuts the shadow out of the element's border box, like CSS `box-shadow` (Go-only, D-SHADOWCLIP):
+
+```go
+div.Shadow([]gpui.BoxShadow{
+	gpui.NewBoxShadow(gpui.Px(0), gpui.Px(6), gpui.NewHsla(0, 0, 0, 0.8)).BlurRadius(gpui.Px(10)).ClipOutside(),
+})
+```
+
+It costs nothing extra on opaque elements, but changes nothing there either, so use it where the background is see-through. Inset shadows ignore it.
+
 ### Exit animations
 
 An element removed from the tree is gone the same frame. `gpui.NewPresence` keeps it painted while it animates out (Go-only, D-PRESENCE). Render it every frame and pass whether the content should be shown; the builder gets the eased visibility:

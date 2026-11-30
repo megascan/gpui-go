@@ -582,7 +582,18 @@ func (PrimitiveSurface) kind() primitiveKind          { return primitiveKindSurf
 func (PrimitiveNativeView) kind() primitiveKind       { return primitiveKindNativeView }
 
 // Bounds returns the shadow's bounds.
-func (p PrimitiveShadow) Bounds() Bounds[ScaledPixels] { return p.Shadow.Bounds }
+func (p PrimitiveShadow) Bounds() Bounds[ScaledPixels] { return p.Shadow.PaintBounds() }
+
+// PaintBounds returns the area the shadow paints. A drop shadow cut out of its element carries
+// the element in Bounds and paints the blurred extent of ShapeBounds.
+func (s Shadow) PaintBounds() Bounds[ScaledPixels] {
+	if s.Inset == shadowOutsideOnly {
+		return s.ShapeBounds.Dilate(s.BlurRadius * 3.)
+	}
+	return s.Bounds
+}
+
+const shadowOutsideOnly PaddedBool32 = 2
 
 // Bounds returns the quad's bounds.
 func (p PrimitiveQuad) Bounds() Bounds[ScaledPixels] { return p.Quad.Bounds }
@@ -1014,7 +1025,8 @@ type Shadow struct {
 	ShapeBounds Bounds[ScaledPixels]
 	// ShapeCornerRadii are the corner radii of the shape casting the shadow.
 	ShapeCornerRadii Corners[ScaledPixels]
-	// Inset reports whether the shadow is drawn inside the shape.
+	// Inset is 1 for a shadow drawn inside the shape, and 2 for a drop shadow cut out of the
+	// element in Bounds and CornerRadii.
 	Inset PaddedBool32
 	// Pad aligns the struct to 8 bytes.
 	Pad uint32

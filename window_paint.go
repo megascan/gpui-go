@@ -2068,7 +2068,7 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			continue
 		}
 		blurRadius := shadow.Blur.Scale(scaleFactor)
-		w.nextFrame.scene.InsertPrimitive(Shadow{
+		primitive := Shadow{
 			Order:            0,
 			BlurRadius:       blurRadius,
 			Bounds:           shapeBounds.Dilate(blurRadius * 3.),
@@ -2079,7 +2079,14 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			ShapeCornerRadii: spreadCornerRadii(cornerRadii, shadow.Spread).Scale(scaleFactor).ClampRadiiForQuadSize(shapeBounds.Size),
 			Inset:            PaddedBool32FromBool(false),
 			Pad:              0,
-		})
+		}
+		if shadow.OutsideOnly {
+			element := w.coverBounds(bounds)
+			primitive.Bounds = element
+			primitive.CornerRadii = cornerRadii.Scale(scaleFactor).ClampRadiiForQuadSize(element.Size)
+			primitive.Inset = shadowOutsideOnly
+		}
+		w.nextFrame.scene.InsertPrimitive(primitive)
 	}
 }
 

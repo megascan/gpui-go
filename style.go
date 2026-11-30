@@ -280,6 +280,11 @@ type BoxShadow struct {
 	Spread Pixels `json:"spread_radius"`
 	// IsInset is whether this is an inset shadow, drawn inside the element's bounds.
 	IsInset bool `json:"inset"`
+	// OutsideOnly cuts a drop shadow out of the element's border box, as CSS box-shadow does, so
+	// it does not show through a transparent or translucent background. Upstream paints drop
+	// shadows under the whole element, which is the default (D-SHADOWCLIP). Ignored for inset
+	// shadows.
+	OutsideOnly bool `json:"outside_only,omitzero"`
 }
 
 // NewBoxShadow creates a box shadow with the given offset and color, in the order of the CSS box-shadow property.
@@ -308,6 +313,12 @@ func (b BoxShadow) SpreadRadius(spreadRadius Pixels) BoxShadow {
 // Inset returns b marked as an inset shadow.
 func (b BoxShadow) Inset() BoxShadow {
 	b.IsInset = true
+	return b
+}
+
+// ClipOutside returns b with OutsideOnly set: the drop shadow is not painted under the element.
+func (b BoxShadow) ClipOutside() BoxShadow {
+	b.OutsideOnly = true
 	return b
 }
 

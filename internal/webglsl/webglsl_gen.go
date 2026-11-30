@@ -4,7 +4,7 @@ package webglsl
 
 import _ "embed"
 
-const WebglWGSLSHA256 = "5ba8ef943a7836deb7b58261985ed29926938041176fd922385473127710c458"
+const WebglWGSLSHA256 = "a990a8cd58860079e7a9f11c8eb122f0ee2be3be64536f1dc884c126ad242dfe"
 
 //go:embed webgl_vs_quad.vert.glsl
 var webglVsQuadSource string

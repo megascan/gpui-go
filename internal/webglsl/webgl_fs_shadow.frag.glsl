@@ -1186,16 +1186,22 @@ void main() {
         float _e31 = blurred_rounded_rect((input_2.position.xy - center_4), blur);
         alpha = _e31;
     }
-    if ((_e2.inset != 0u)) {
+    if ((_e2.inset == 1u)) {
         float _e35 = alpha;
         alpha = (1.0 - _e35);
         float _e42 = quad_sdf(input_2.position.xy, _e2.bounds, _e2.corner_radii);
         float _e43 = alpha;
         alpha = (_e43 * clamp((0.5 - _e42), 0.0, 1.0));
+    } else {
+        if ((_e2.inset == 2u)) {
+            float _e55 = quad_sdf(input_2.position.xy, _e2.bounds, _e2.corner_radii);
+            float _e56 = alpha;
+            alpha = (_e56 * clamp((0.5 + _e55), 0.0, 1.0));
+        }
     }
-    float _e49 = alpha;
-    vec4 _e50 = blend_color(input_2.color, _e49);
-    _fs2p_location0 = _e50;
+    float _e62 = alpha;
+    vec4 _e63 = blend_color(input_2.color, _e62);
+    _fs2p_location0 = _e63;
     return;
 }
 

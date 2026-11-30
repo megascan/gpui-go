@@ -19,7 +19,7 @@ var (
 )
 
 // MotionExample shows the Go-only motion and overlay features: element transforms, anchored
-// keyboard tooltips and the system reduced-motion setting.
+// keyboard tooltips, exit animations, clipped drop shadows and the system reduced-motion setting.
 type MotionExample struct {
 	buttons  [3]gpui.FocusHandle
 	menuOpen bool
@@ -185,6 +185,33 @@ func (m *MotionExample) dropdown(cx *gpui.Context[MotionExample]) *gpui.Div {
 	)
 }
 
+func (m *MotionExample) shadows() *gpui.Div {
+	ring := func(label string, outsideOnly bool) *gpui.Div {
+		shadow := gpui.NewBoxShadow(gpui.Px(0), gpui.Px(6), gpui.NewHsla(0, 0, 0, 0.8)).BlurRadius(gpui.Px(10)).SpreadRadius(gpui.Px(2))
+		if outsideOnly {
+			shadow = shadow.ClipOutside()
+		}
+		return gpui.NewDiv().
+			Flex().
+			ItemsCenter().
+			JustifyCenter().
+			W(gpui.Px(150)).
+			H(gpui.Px(56)).
+			RoundedLg().
+			Border1().
+			BorderColor(accent).
+			Shadow([]gpui.BoxShadow{shadow}).
+			TextXs().
+			TextColor(textMain).
+			ChildText(label)
+	}
+	return section("Shadows: a transparent card, upstream default vs ClipOutside").Child(
+		gpui.NewDiv().Flex().FlexRow().Gap6().Pb2().
+			Child(ring("Default", false)).
+			Child(ring("ClipOutside()", true)),
+	)
+}
+
 // Render renders the view.
 func (m *MotionExample) Render(_ *gpui.Window, cx *gpui.Context[MotionExample]) gpui.IntoElement {
 	motion := "Reduce motion: off (system setting)"
@@ -213,6 +240,7 @@ func (m *MotionExample) Render(_ *gpui.Window, cx *gpui.Context[MotionExample]) 
 		Child(m.transforms()).
 		Child(m.tooltips()).
 		Child(m.dropdown(cx)).
+		Child(m.shadows()).
 		Child(gpui.NewDiv().TextXs().TextColor(textMuted).ChildText(motion))
 }
 
