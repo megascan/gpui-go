@@ -215,14 +215,22 @@ func (w *Window) OnMouseEvent[E MouseEvent](listener func(event *E, phase Dispat
 }
 
 // OnHitboxMouseEvent registers a mouse event listener for the next frame that runs only while
-// hitbox is hovered, as element listeners do: the hit test clips the hitbox to the content mask it
+// hitbox is hovered (scroll and pinch: while it should handle scroll, so they pass through
+// BlockMouseExceptScroll and after keyboard input), as element listeners do: the hit test clips the hitbox to the content mask it
 // was inserted under (scroll containers, overflow clipping) and stops at elements that block the
 // mouse above it. Use it in a canvas instead of OnMouseEvent plus a bounds check, with the hitbox
 // from InsertHitbox in prepaint. Keep OnMouseEvent for the move and up events of a drag that must
 // arrive outside the hitbox (D-HITBOXLISTENER). Call it only from paint.
 func (w *Window) OnHitboxMouseEvent[E MouseEvent](hitbox Hitbox, listener func(event *E, phase DispatchPhase, window *Window, cx *App)) {
 	w.OnMouseEvent(func(event *E, phase DispatchPhase, window *Window, cx *App) {
-		if hitbox.IsHovered(window) {
+		var hit bool
+		switch any(event).(type) {
+		case *ScrollEvent, *PinchEvent:
+			hit = hitbox.ShouldHandleScroll(window)
+		default:
+			hit = hitbox.IsHovered(window)
+		}
+		if hit {
 			listener(event, phase, window, cx)
 		}
 	})

@@ -792,7 +792,7 @@ Details and repros are in docs/security/LEDGER.md. None crosses a trust boundary
 
 From feat/focus-layout (Elf feedback #7, #10, #11, #15, #16, #22, #23, #24, #25):
 - D-TABNAV runs only on the direct dispatch path. A Tab that was held as a pending multi-keystroke prefix and later replayed (`replayPendingInput`) does not fall back to focus traversal.
-- D-FOCUSREVEAL adjusts only div scroll containers (`Interactivity.scrollOffset`). `UniformList` / `List` rows have their own offset model; revealing a focused row in them still needs `ScrollToItem`. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
+- D-FOCUSREVEAL adjusts containers that scroll through `Interactivity.scrollOffset` (divs, `UniformList`). `List` keeps its own offset model and is not adjusted; unrendered rows of either list cannot be revealed. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
 - D-FOCUSREVEAL: an element focused before it was ever painted is revealed one frame late (one frame drawn at the old offset).
 - D-RESIZEDONE resolves on the next content-size change from any cause; a user drag racing a programmatic resize can resolve it with the dragged size. Only the test platform was exercised here; confirm on real Wayland (floating and tiled Hyprland), X11 and Windows.
 - `PositionModeLocal` keeps upstream's static-position origin (examples/anchor depends on it); Elf #15 is covered by `AttachToParent`, not by changing Local.

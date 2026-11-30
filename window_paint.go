@@ -331,8 +331,8 @@ func (w *Window) Focus(handle FocusHandle, cx *App) {
 // ScrollPadding, as the browser's scrollIntoView({block: "nearest", inline: "nearest"}) does.
 // An element taller or wider than the container is aligned to its start. It uses the element's
 // bounds from the last frame; an element that was not painted yet is revealed after the next
-// frame. Only scrolling div containers (OverflowScroll) are adjusted, not list elements
-// (D-FOCUSREVEAL).
+// frame. Scrolling divs (OverflowScroll) and UniformList adjust; rows a list has not rendered
+// have no bounds, so scroll to those with the list's own handle (D-FOCUSREVEAL).
 func (w *Window) ScrollIntoView(handle FocusHandle) {
 	w.scrollIntoView(handle.id)
 }

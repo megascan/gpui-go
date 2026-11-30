@@ -197,6 +197,9 @@ func (a *Anchored) Prepaint(_ *GlobalElementID, _ *InspectorElementID, bounds Bo
 	if attached {
 		corner := a.placement.corner
 		visible := limits.Inset(window.clientInset.UnwrapOr(Px(0.)))
+		if clampEdges, ok := a.fitMode.AsClampToWindowWithMargin(); ok {
+			visible = visible.Extend(clampEdges.Map(func(edge Pixels) Pixels { return -edge }))
+		}
 		overflowAlong := func(bounds Bounds[Pixels], axis Axis) Pixels {
 			if axis == AxisHorizontal {
 				return max(visible.Left()-bounds.Left(), Px(0.)) + max(bounds.Right()-visible.Right(), Px(0.))

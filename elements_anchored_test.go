@@ -267,3 +267,17 @@ func TestAnchored_AttachToParentDoesNotWrapToANarrowParent(t *testing.T) {
 		t.Fatalf("size in a 16px parent = %v, want the unconstrained %v", narrow.Size, free.Size)
 	}
 }
+
+func TestAnchored_ClampMarginCountsWhenChoosingTheSide(t *testing.T) {
+	margin := Edges[Pixels]{Top: Px(8.), Right: Px(8.), Bottom: Px(8.), Left: Px(8.)}
+	bounds := anchoredParentBounds(t, func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(
+			NewDiv().Absolute().Left(Px(10.)).Top(Px(476.)).W(Px(80.)).H(Px(20.)).Child(
+				NewDeferred(NewAnchored().AttachToParent(AnchorBottomLeft).ClampToWindowWithMargin(margin).Child(anchoredCard(100, 100))),
+			),
+		)
+	})
+	if want := NewBounds(NewPoint(Px(10.), Px(376.)), NewSize(Px(100.), Px(100.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v (flipped above instead of clamped over the trigger)", bounds, want)
+	}
+}

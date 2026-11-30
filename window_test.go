@@ -2901,6 +2901,8 @@ func TestWindow_ResizeThenToTheCurrentSizeAndTimeout(t *testing.T) {
 
 type hitboxListenerView struct {
 	raw, clipped *int
+	scrolls      *int
+	overlay      bool
 }
 
 func (v *hitboxListenerView) Render(*Window, *Context[hitboxListenerView]) IntoElement {
@@ -2921,13 +2923,22 @@ func (v *hitboxListenerView) Render(*Window, *Context[hitboxListenerView]) IntoE
 					*v.clipped++
 				}
 			})
+			window.OnHitboxMouseEvent(hitbox, func(_ *ScrollEvent, phase DispatchPhase, _ *Window, _ *App) {
+				if phase == DispatchPhaseBubble && v.scrolls != nil {
+					*v.scrolls++
+				}
+			})
 		},
 	}
-	return NewDiv().Size(Px(400)).Child(
+	root := NewDiv().Size(Px(400)).Child(
 		NewDiv().ID("clip").W(Px(100)).H(Px(50)).OverflowYScroll().Child(
 			NewDiv().W(Px(100)).H(Px(200)).Child(canvas),
 		),
 	)
+	if v.overlay {
+		root = root.Child(NewDiv().Absolute().Top0().Left0().Size(Px(400)).BlockMouseExceptScroll())
+	}
+	return root
 }
 
 func TestWindow_HitboxMouseListenerRespectsClipping(t *testing.T) {
@@ -2985,6 +2996,80 @@ func TestWindow_TextTooltipAndListenerValue(t *testing.T) {
 		cx.Update(func(_ *Window, cx *App) { hovered = view.Read(cx).hovered })
 		if !slices.Equal(hovered, []bool{true, false}) {
 			t.Fatalf("hover events = %v, want [true false]", hovered)
+		}
+	})
+}
+
+func TestWindow_HitboxMouseListenerScrollMatchesElements(t *testing.T) {
+	for _, overlay := range []bool{false, true} {
+		RunTest(t, func(tc *TestRun) {
+			raw, clipped, scrolls := 0, 0, 0
+			view, cx := tc.Cx().AddWindowView(func(*Window, *Context[hitboxListenerView]) *hitboxListenerView {
+				return &hitboxListenerView{raw: &raw, clipped: &clipped, scrolls: &scrolls, overlay: overlay}
+			})
+			defer view.Release()
+			cx.RunUntilParked()
+
+			at := NewPoint(Px(50), Px(25))
+			cx.SimulateMouseMove(at, None[MouseButton](), Modifiers{})
+			cx.SimulateKeystrokes("a")
+			cx.SimulateEvent(ScrollEvent{Position: at, Delta: ScrollDeltaPixels(NewPoint(Px(0), Px(-10)))})
+			if scrolls != 1 {
+				t.Fatalf("overlay %v: scrolls after a keystroke = %d, want 1", overlay, scrolls)
+			}
+			cx.SimulateMouseDown(at, MouseButtonLeft, Modifiers{})
+			want := 1
+			if overlay {
+				want = 0
+			}
+			if clipped != want {
+				t.Fatalf("overlay %v: mouse downs = %d, want %d", overlay, clipped, want)
+			}
+		})
+	}
+}
+
+type revealUniformView struct {
+	handles []FocusHandle
+	scroll  UniformListScrollHandle
+}
+
+func (v *revealUniformView) Drop(*App) {
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *revealUniformView) Render(*Window, *Context[revealUniformView]) IntoElement {
+	handles := v.handles
+	return NewDiv().Size(Px(400)).Child(
+		NewUniformList("rows", len(handles), func(r Range, _ *Window, _ *App) []*Div {
+			rows := make([]*Div, 0, r.End-r.Start)
+			for i := r.Start; i < r.End; i++ {
+				rows = append(rows, NewDiv().H(Px(40)).TrackFocus(handles[i]))
+			}
+			return rows
+		}).TrackUniformListScroll(v.scroll).W(Px(200)).H(Px(100)),
+	)
+}
+
+func TestWindow_ScrollIntoViewRevealsRenderedUniformListRow(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[revealUniformView]) *revealUniformView {
+			v := &revealUniformView{scroll: NewUniformListScrollHandle()}
+			for range 20 {
+				v.handles = append(v.handles, cx.FocusHandle())
+			}
+			return v
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.Update(func(window *Window, cx *App) { window.ScrollIntoView(view.Read(cx).handles[2]) })
+		cx.RunUntilParked()
+		got := cx.UpdateR(func(_ *Window, cx *App) Pixels { return view.Read(cx).scroll.State.BaseHandle.Offset().Y })
+		if got != Px(-20) {
+			t.Fatalf("uniform list offset = %v, want -20", got)
 		}
 	})
 }
