@@ -133,6 +133,7 @@ func runExample() {
 | D-TABNAV | Tab and Shift-Tab move focus between tab stops when nothing else handles the key. `window.SetTabNavigation(false)` turns it off. |
 | D-FOCUSREVEAL | Keyboard focus changes scroll the focused element into view inside its scrolling divs; `window.ScrollIntoView(handle)` does it on demand, `ScrollPadding` on the container keeps a margin, `window.SetScrollFocusIntoView(false)` turns it off. |
 | D-RESIZEDONE | `window.ResizeThen(size, cx, applied)` resizes and calls back once the platform applied a size (or after `ResizeTimeout`), with the size the window got. |
+| D-HITBOXLISTENER | `window.OnHitboxMouseEvent(hitbox, listener)` is `OnMouseEvent` that runs only while the hitbox is hovered (clipped by its content mask, blocked by elements above). |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

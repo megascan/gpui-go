@@ -314,6 +314,25 @@ The callback receives `delta` from 0 to 1 and returns the element styled for tha
 
 `gpui.NewCanvas` takes a prepaint function and a paint function that draw straight into the window. See [examples/gradient](../../examples/gradient/main.go) and [examples/painting](../../examples/painting/main.go).
 
+Mouse input in a canvas: `window.OnMouseEvent` sees every event in the window, so a bounds check still fires where a scroll container or overflow clip hides the canvas, and under elements drawn above it. Insert a hitbox in prepaint and register through it in paint; the listener then runs only while the hitbox is hovered, as element listeners do (D-HITBOXLISTENER):
+
+```go
+gpui.NewCanvas(
+	func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, _ *gpui.App) gpui.Hitbox {
+		return window.InsertHitbox(bounds, gpui.HitboxBehaviorNormal)
+	},
+	func(bounds gpui.Bounds[gpui.Pixels], hitbox gpui.Hitbox, window *gpui.Window, _ *gpui.App) {
+		window.OnHitboxMouseEvent(hitbox, func(e *gpui.MouseDownEvent, phase gpui.DispatchPhase, window *gpui.Window, cx *gpui.App) {
+			if phase == gpui.DispatchPhaseBubble {
+				startDrag(e.Position)
+			}
+		})
+	},
+)
+```
+
+Keep `OnMouseEvent` for the moves and the release of a drag that started there, since those must arrive outside the hitbox too.
+
 ## Debugging layout
 
 Call `.Debug()` on an element to draw a debug border around it. In tests, `DebugSelector` names an element so `VisualTestContext.DebugBounds` can find it (see [Testing](testing.md#click-an-element)).

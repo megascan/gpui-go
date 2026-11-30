@@ -2898,3 +2898,57 @@ func TestWindow_ResizeThenToTheCurrentSizeAndTimeout(t *testing.T) {
 		}
 	})
 }
+
+type hitboxListenerView struct {
+	raw, clipped *int
+}
+
+func (v *hitboxListenerView) Render(*Window, *Context[hitboxListenerView]) IntoElement {
+	var hitbox Hitbox
+	canvas := &windowTestCanvas{
+		sizeFull: true,
+		prepaint: func(bounds Bounds[Pixels], window *Window, _ *App) {
+			hitbox = window.InsertHitbox(bounds, HitboxBehaviorNormal)
+		},
+		paint: func(bounds Bounds[Pixels], window *Window, _ *App) {
+			window.OnMouseEvent(func(event *MouseDownEvent, phase DispatchPhase, _ *Window, _ *App) {
+				if phase == DispatchPhaseBubble && bounds.Contains(event.Position) {
+					*v.raw++
+				}
+			})
+			window.OnHitboxMouseEvent(hitbox, func(_ *MouseDownEvent, phase DispatchPhase, _ *Window, _ *App) {
+				if phase == DispatchPhaseBubble {
+					*v.clipped++
+				}
+			})
+		},
+	}
+	return NewDiv().Size(Px(400)).Child(
+		NewDiv().ID("clip").W(Px(100)).H(Px(50)).OverflowYScroll().Child(
+			NewDiv().W(Px(100)).H(Px(200)).Child(canvas),
+		),
+	)
+}
+
+func TestWindow_HitboxMouseListenerRespectsClipping(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		raw, clipped := 0, 0
+		view, cx := tc.Cx().AddWindowView(func(*Window, *Context[hitboxListenerView]) *hitboxListenerView {
+			return &hitboxListenerView{raw: &raw, clipped: &clipped}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(NewPoint(Px(50), Px(25)), None[MouseButton](), Modifiers{})
+		cx.SimulateMouseDown(NewPoint(Px(50), Px(25)), MouseButtonLeft, Modifiers{})
+		cx.SimulateMouseUp(NewPoint(Px(50), Px(25)), MouseButtonLeft, Modifiers{})
+		if raw != 1 || clipped != 1 {
+			t.Fatalf("inside the clip: raw %d, clipped %d; want 1, 1", raw, clipped)
+		}
+		cx.SimulateMouseMove(NewPoint(Px(50), Px(120)), None[MouseButton](), Modifiers{})
+		cx.SimulateMouseDown(NewPoint(Px(50), Px(120)), MouseButtonLeft, Modifiers{})
+		if raw != 2 || clipped != 1 {
+			t.Fatalf("clipped away: raw %d, clipped %d; want 2, 1", raw, clipped)
+		}
+	})
+}
