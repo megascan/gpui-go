@@ -281,3 +281,83 @@ func TestAnchored_ClampMarginCountsWhenChoosingTheSide(t *testing.T) {
 		t.Fatalf("bounds = %v, want %v (flipped above instead of clamped over the trigger)", bounds, want)
 	}
 }
+
+func anchoredFitTrigger(left, top, width float32, popover *Anchored) func() IntoElement {
+	return func() IntoElement {
+		return NewDiv().Size(Px(800.)).Child(
+			NewDiv().Absolute().Left(Px(left)).Top(Px(top)).W(Px(width)).H(Px(24.)).Child(NewDeferred(popover)),
+		)
+	}
+}
+
+func anchoredFitPopover(corner, anchor Anchor) *Anchored {
+	margin := Edges[Pixels]{Top: Px(8.), Right: Px(8.), Bottom: Px(8.), Left: Px(8.)}
+	return NewAnchored().AttachToParent(corner).Anchor(anchor).Offset(NewPoint(Px(0.), Px(6.))).ClampToWindowWithMargin(margin)
+}
+
+func anchoredScrollingCard(w, h float32) *Stateful[*Div] {
+	return NewDiv().ID("menu-scroll").DebugSelector(func() string { return "MENU" }).OverflowYScroll().Child(NewDiv().W(Px(w)).H(Px(h)))
+}
+
+func TestAnchored_MatchTargetWidthStretchesANarrowChild(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 50, 240, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).MatchTargetWidth().Child(anchoredCard(0, 40).WAuto())))
+	if want := NewBounds(NewPoint(Px(100.), Px(80.)), NewSize(Px(240.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_MatchTargetWidthKeepsAWiderChild(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 50, 120, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).MatchTargetWidth().Child(anchoredCard(300, 40))))
+	if want := NewBounds(NewPoint(Px(100.), Px(80.)), NewSize(Px(300.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_MatchTargetWidthStaysInsideTheMargin(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(0, 50, 800, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).MatchTargetWidth().Child(anchoredCard(0, 40).WAuto())))
+	if want := NewBounds(NewPoint(Px(8.), Px(80.)), NewSize(Px(784.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightShiftsInsideTheMargin(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(700, 50, 80, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).MatchTargetWidth().FitHeight().Child(anchoredCard(200, 40))))
+	if want := NewBounds(NewPoint(Px(592.), Px(80.)), NewSize(Px(200.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightEndAligned(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(300, 50, 80, anchoredFitPopover(AnchorBottomRight, AnchorTopRight).MatchTargetWidth().FitHeight().Child(anchoredCard(200, 40))))
+	if want := NewBounds(NewPoint(Px(180.), Px(80.)), NewSize(Px(200.), Px(40.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightStaysBelowWhenItFits(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 50, 200, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).FitHeight().Child(anchoredScrollingCard(200, 300))))
+	if want := NewBounds(NewPoint(Px(100.), Px(80.)), NewSize(Px(200.), Px(300.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightGoesAboveWhenOnlyAboveFits(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 500, 200, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).FitHeight().Child(anchoredScrollingCard(200, 300))))
+	if want := NewBounds(NewPoint(Px(100.), Px(194.)), NewSize(Px(200.), Px(300.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightCapsBelowWhenBelowIsLarger(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 200, 200, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).FitHeight().Child(anchoredScrollingCard(200, 500))))
+	if want := NewBounds(NewPoint(Px(100.), Px(230.)), NewSize(Px(200.), Px(362.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}
+
+func TestAnchored_FitHeightCapsAboveWhenAboveIsLarger(t *testing.T) {
+	bounds := anchoredParentBounds(t, anchoredFitTrigger(100, 380, 200, anchoredFitPopover(AnchorBottomLeft, AnchorTopLeft).FitHeight().Child(anchoredScrollingCard(200, 500))))
+	if want := NewBounds(NewPoint(Px(100.), Px(8.)), NewSize(Px(200.), Px(366.))); bounds != want {
+		t.Fatalf("bounds = %v, want %v", bounds, want)
+	}
+}

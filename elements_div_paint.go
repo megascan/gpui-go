@@ -769,6 +769,10 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 
 	dragListener := i.dragListener
 	i.dragListener = nil
+	threshold := dragThreshold
+	if i.dragThreshold > 0 {
+		threshold = float64(i.dragThreshold)
+	}
 	dropListeners := i.dropListeners
 	i.dropListeners = nil
 	clickListeners := i.clickListeners
@@ -843,7 +847,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 				}
 
 				mouseDown, ok := pendingMouseDown.Get()
-				if !ok || cx.HasActiveDrag() || event.Position.Sub(mouseDown.Position).Magnitude() <= dragThreshold || dragListener == nil {
+				if !ok || cx.HasActiveDrag() || event.Position.Sub(mouseDown.Position).Magnitude() <= threshold || dragListener == nil {
 					return
 				}
 				listener := dragListener

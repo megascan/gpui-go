@@ -364,6 +364,12 @@ func (i *Interactivity) OnDrag[T, W any](value T, constructor func(value T, offs
 	}
 }
 
+// DragThreshold sets how far the pointer must move from the press before OnDrag starts a
+// drag; zero or less keeps the default of 2 px. A press released within it still clicks.
+func (i *Interactivity) DragThreshold(threshold Pixels) {
+	i.dragThreshold = threshold
+}
+
 // ExternalDragPayload sets how the drag started by OnDrag resolves the payload handed to the
 // platform when it leaves the window; T must be OnDrag's value type.
 func (i *Interactivity) ExternalDragPayload[T any](resolver func(value T, window *Window, cx *App) (ExternalDragPayload, bool)) {
@@ -1002,6 +1008,12 @@ func (m *StatefulInteractive[S]) OnDrag[T, W any](value T, constructor func(valu
 	return m.self
 }
 
+// DragThreshold sets how far the pointer must move before OnDrag starts a drag (default 2 px).
+func (m *StatefulInteractive[S]) DragThreshold(threshold Pixels) S {
+	m.self.Interactivity().DragThreshold(threshold)
+	return m.self
+}
+
 // ExternalDragPayload sets how the drag started by OnDrag resolves its platform payload.
 func (m *StatefulInteractive[S]) ExternalDragPayload[T any](resolver func(value T, window *Window, cx *App) (ExternalDragPayload, bool)) S {
 	m.self.Interactivity().ExternalDragPayload(resolver)
@@ -1274,6 +1286,7 @@ type Interactivity struct {
 	clickListeners              []clickListener
 	auxClickListeners           []clickListener
 	dragListener                *dragListener
+	dragThreshold               Pixels
 	hoverListener               func(hovered bool, window *Window, cx *App)
 	hoverListenerMode           HoverListenerMode
 	tooltipBuilder              *tooltipBuilder

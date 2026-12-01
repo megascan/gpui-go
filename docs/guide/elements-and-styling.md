@@ -400,6 +400,9 @@ gpui.NewDiv().ID("trigger").Child(label).Child(gpui.NewDeferred(
 - `AttachToParent(corner)` puts the element's `Anchor` corner on `corner` of the parent's padding box and flips to the other side when that side has more room, as `Attach` does.
 - `PositionModeLocal` with `Position`/`Attach` measures from where the anchored element would sit in flow (the static position, as upstream), so inside a centring flex parent it starts at the parent's centre. Use `AttachToParent` when you mean the parent's box.
 - `SnapToWindowWithMargin` adds its margin only once the element crosses the window edge. `ClampToWindowWithMargin` keeps it inside the window inset by the margin, overflowing or not (D-ANCHOREDCLAMP).
+- `MatchTargetWidth()` makes an attached element at least as wide as its target (the trigger), capped to the window less the clamp margins. End-aligned triggers use `AttachToParent(gpui.AnchorBottomRight).Anchor(gpui.AnchorTopRight)` so right edges line up.
+- `FitHeight()` keeps an attached element below its target when it fits, else above when that fits, else on the side with more room with its height capped to that room. The gap is the `Offset`, the room ends at the `ClampToWindowWithMargin` margin. Give the child that should shrink `OverflowYScroll()` so its content scrolls.
+- With either option the children are stacked in a column and stretched to the element's width. See the dropdown in [examples/anchor](../../examples/anchor/main.go).
 
 ## Custom painting
 
