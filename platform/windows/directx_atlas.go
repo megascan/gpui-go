@@ -87,6 +87,14 @@ func (a *DirectXAtlas) Release() {
 	a.state.Backend.releaseAll()
 }
 
+// GetTile returns the cached tile for key without invoking a build closure.
+func (a *DirectXAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
+	a.mu.Lock()
+	tile, ok := a.state.Get(key)
+	a.mu.Unlock()
+	return tile, ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *DirectXAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()

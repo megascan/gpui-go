@@ -49,7 +49,7 @@ func (e *DragMoveEvent[T]) DraggedItem() any {
 
 // NewInteractivity creates an Interactivity, capturing the caller location.
 func NewInteractivity() *Interactivity {
-	return &Interactivity{sourceLocation: CallerSourceLocation(1)}
+	return &Interactivity{sourceLocation: debugCallerSourceLocation(1)}
 }
 
 // SourceLocation returns the source location of construction, or nil.
@@ -1162,7 +1162,7 @@ type groupDragOverStyle struct {
 // NewDiv constructs a Div, the basic container element.
 func NewDiv() *Div {
 	d := &Div{}
-	d.interactivity.sourceLocation = CallerSourceLocation(1)
+	d.interactivity.sourceLocation = debugCallerSourceLocation(1)
 	BindStyled(&d.Styled, d)
 	BindInteractive(&d.Interactive, d)
 	BindInteractiveID(&d.InteractiveID, d)

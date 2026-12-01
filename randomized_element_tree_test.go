@@ -72,8 +72,8 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 		})
 	}
 	ids := map[uint64]struct{}{}
-	for _, entries := range window.renderedFrame.elementStates.buckets {
-		for _, entry := range entries {
+	for _, b := range window.renderedFrame.elementStates.buckets {
+		for _, entry := range append([]elementStateEntry{b.first}, b.overflow...) {
 			path := entry.key.id.ids
 			if len(path) == 0 {
 				continue

@@ -105,7 +105,7 @@ func (v AnyView) IntoAnyElement() AnyElement {
 }
 
 func (v AnyView) intoElement() *ViewElement {
-	return newViewElementWithTypeName(anyViewView{view: v}, v.viewTypeName, v.viewTypeName, CallerSourceLocation(2))
+	return newViewElementWithTypeName(anyViewView{view: v}, v.viewTypeName, v.viewTypeName, debugCallerSourceLocation(2))
 }
 
 type anyViewView struct {
@@ -130,7 +130,7 @@ func (v anyViewView) releaseView() {
 func (e Entity[T]) IntoAnyElement() AnyElement {
 	mustRender[T]()
 	name := typeNameOf(reflect.TypeFor[T]())
-	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, CallerSourceLocation(1)).IntoAnyElement()
+	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, debugCallerSourceLocation(1)).IntoAnyElement()
 }
 
 // Cached embeds this entity as a cached ViewElement laid out at style; *T must implement
@@ -139,7 +139,7 @@ func (e Entity[T]) IntoAnyElement() AnyElement {
 func (e Entity[T]) Cached(style StyleRefinement) *ViewElement {
 	mustRender[T]()
 	name := typeNameOf(reflect.TypeFor[T]())
-	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, CallerSourceLocation(1)).cached(style)
+	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, debugCallerSourceLocation(1)).cached(style)
 }
 
 type entityView[T any] struct {
@@ -244,7 +244,7 @@ func (v componentView[C]) Render(window *Window, cx *App) IntoElement {
 // #[derive(IntoElement)].
 func NewComponent[C RenderOnce](component C) AnyElement {
 	name := typeNameOf(reflect.TypeFor[C]())
-	return newViewElementWithTypeName(componentView[C]{component: component}, name, name, CallerSourceLocation(1)).IntoAnyElement()
+	return newViewElementWithTypeName(componentView[C]{component: component}, name, name, debugCallerSourceLocation(1)).IntoAnyElement()
 }
 
 // ViewElement is the element type for View implementations: it wraps a View and hooks it into
@@ -262,7 +262,7 @@ type ViewElement struct {
 // NewViewElement wraps a View as an element.
 func NewViewElement(view View) *ViewElement {
 	name := typeNameOf(reflect.TypeOf(view))
-	return newViewElementWithTypeName(view, name, name, CallerSourceLocation(1))
+	return newViewElementWithTypeName(view, name, name, debugCallerSourceLocation(1))
 }
 
 func newViewElementWithTypeName(view View, viewTypeName, componentName string, source *SourceLocation) *ViewElement {

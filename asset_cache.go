@@ -107,6 +107,22 @@ func (l *cachedLoad[T]) release() {
 	}
 }
 
+func (l *cachedLoad[T]) dropEvicted(cx *App) {
+	if cx == nil || !l.state.loaded {
+		return
+	}
+	var image *RenderImage
+	switch res := any(l.state.result).(type) {
+	case scheduler.Result[*RenderImage]:
+		image = res.Value
+	case *RenderImage:
+		image = res
+	}
+	if image != nil {
+		cx.Defer(func(cx *App) { cx.DropImage(image, nil) })
+	}
+}
+
 const (
 	maxAssetCacheEntries       = 4096
 	maxAssetCacheBytes   int64 = 1 << 30
@@ -217,7 +233,7 @@ func (c *assetCache) pinned(slot *assetSlot) bool {
 	return false
 }
 
-func (c *assetCache) trim(keep *assetSlot, _ *App) {
+func (c *assetCache) trim(keep *assetSlot, cx *App) {
 	if !c.overBudget() {
 		return
 	}
@@ -226,6 +242,9 @@ func (c *assetCache) trim(keep *assetSlot, _ *App) {
 		slot := element.Value.(*assetSlot)
 		if slot != keep && !c.pinned(slot) {
 			c.remove(slot.key)
+			if dropper, ok := slot.load.(interface{ dropEvicted(*App) }); ok {
+				dropper.dropEvicted(cx)
+			}
 			slot.load.release()
 		}
 		element = previous

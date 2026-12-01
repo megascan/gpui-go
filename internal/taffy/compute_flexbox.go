@@ -194,14 +194,6 @@ func ComputeFlexboxLayout(tree LayoutFlexboxContainer, node NodeID, inputs Layou
 		}
 	}
 
-	if runMode == RunModeComputeSize {
-		width, wok := styledBasedKnownDimensions.Width.Get()
-		height, hok := styledBasedKnownDimensions.Height.Get()
-		if wok && hok {
-			return LayoutOutputFromOuterSize(Size[float32]{Width: width, Height: height})
-		}
-	}
-
 	knownDimensionsAreDefinite := inputs.KnownDimensionsAreDefinite.ZipMap(knownDimensions, func(isDefinite bool, knownDimension Option[float32]) bool {
 		return isDefinite || knownDimension.IsNone()
 	})
@@ -519,7 +511,7 @@ func generateAnonymousFlexItems(tree LayoutFlexboxContainer, node NodeID, consta
 		percentResolutionSize = constants.nodeInnerSize.withMain(constants.dir, none[float32]())
 	}
 
-	var items []flexItem
+	items := make([]flexItem, 0, tree.ChildCount(node))
 	index := 0
 	for child := range tree.ChildIds(node) {
 		childStyle := tree.GetFlexboxChildStyle(child)
@@ -560,8 +552,8 @@ func generateAnonymousFlexItems(tree LayoutFlexboxContainer, node NodeID, consta
 			relativeInset: relativeInset,
 			margin:        RectResolveOrZeroOptionF32(childStyle.Margin(), constants.nodeInnerSize.Width, calcFn),
 			marginIsAuto:  childStyle.Margin().Map(LengthPercentageAuto.IsAuto),
-			padding:       RectResolveOrZeroOptionF32(childStyle.Padding(), constants.nodeInnerSize.Width, calcFn),
-			border:        RectResolveOrZeroOptionF32(childStyle.Border(), constants.nodeInnerSize.Width, calcFn),
+			padding:       padding,
+			border:        border,
 			alignSelf: resolveNormalAlignment(childStyle.AlignSelf().UnwrapOr(constants.alignItems)).
 				ResolveSelfRelative(childStyle.Direction(), constants.layoutDirection, constants.isColumn),
 			overflow:       childStyle.Overflow(),

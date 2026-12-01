@@ -1007,8 +1007,14 @@ type elementStateEntry struct {
 	state elementStateBox
 }
 
+type elementStateBucketEntries struct {
+	first    elementStateEntry
+	overflow []elementStateEntry
+}
+
 type elementStateMap struct {
-	buckets map[elementStateBucket][]elementStateEntry
+	buckets map[elementStateBucket]elementStateBucketEntries
+	spare   map[elementStateBucket]elementStateBucketEntries
 	count   int
 }
 
@@ -1016,48 +1022,64 @@ func (m *elementStateMap) bucket(key elementStateKey) elementStateBucket {
 	return elementStateBucket{hash: uint64(key.id.hash), typ: key.typ}
 }
 
-func (m *elementStateMap) get(key elementStateKey) (*elementStateBox, bool) {
-	entries := m.buckets[m.bucket(key)]
-	for i := range entries {
-		if entries[i].key.id.Equal(key.id) {
-			return &entries[i].state, true
-		}
-	}
-	return nil, false
-}
-
 func (m *elementStateMap) insert(key elementStateKey, state elementStateBox) {
 	if m.buckets == nil {
-		m.buckets = make(map[elementStateBucket][]elementStateEntry)
+		m.buckets = make(map[elementStateBucket]elementStateBucketEntries)
 	}
-	b := m.bucket(key)
-	entries := m.buckets[b]
-	for i := range entries {
-		if entries[i].key.id.Equal(key.id) {
-			old := entries[i].state
-			entries[i].state = state
+	bk := m.bucket(key)
+	b, ok := m.buckets[bk]
+	if !ok {
+		m.buckets[bk] = elementStateBucketEntries{first: elementStateEntry{key: key, state: state}}
+		m.count++
+		return
+	}
+	if b.first.key.id.Equal(key.id) {
+		old := b.first.state
+		b.first.state = state
+		m.buckets[bk] = b
+		if old.inner != state.inner {
+			old.release()
+		}
+		return
+	}
+	for i := range b.overflow {
+		if b.overflow[i].key.id.Equal(key.id) {
+			old := b.overflow[i].state
+			b.overflow[i].state = state
 			if old.inner != state.inner {
 				old.release()
 			}
 			return
 		}
 	}
-	m.buckets[b] = append(entries, elementStateEntry{key: key, state: state})
+	b.overflow = append(b.overflow, elementStateEntry{key: key, state: state})
+	m.buckets[bk] = b
 	m.count++
 }
 
 func (m *elementStateMap) removeEntry(key elementStateKey) (elementStateKey, elementStateBox, bool) {
-	b := m.bucket(key)
-	entries := m.buckets[b]
-	for i := range entries {
-		if entries[i].key.id.Equal(key.id) {
-			entry := entries[i]
-			entries = slices.Delete(entries, i, i+1)
-			if len(entries) == 0 {
-				delete(m.buckets, b)
-			} else {
-				m.buckets[b] = entries
-			}
+	bk := m.bucket(key)
+	b, ok := m.buckets[bk]
+	if !ok {
+		return elementStateKey{}, elementStateBox{}, false
+	}
+	if b.first.key.id.Equal(key.id) {
+		entry := b.first
+		if len(b.overflow) == 0 {
+			delete(m.buckets, bk)
+		} else {
+			b.first = b.overflow[0]
+			b.overflow = slices.Delete(b.overflow, 0, 1)
+			m.buckets[bk] = b
+		}
+		m.count--
+		return entry.key, entry.state, true
+	}
+	for i := range b.overflow {
+		if b.overflow[i].key.id.Equal(key.id) {
+			entry := b.overflow[i]
+			b.overflow = slices.Delete(b.overflow, i, i+1)
+			m.buckets[bk] = b
 			m.count--
 			return entry.key, entry.state, true
 		}
@@ -1070,13 +1092,22 @@ func (m *elementStateMap) len() int {
 }
 
 func (m *elementStateMap) clear() {
-	buckets := m.buckets
-	m.buckets = nil
 	m.count = 0
-	for _, entries := range buckets {
-		for _, entry := range entries {
-			entry.state.release()
+	if len(m.buckets) == 0 {
+		return
+	}
+	buckets := m.buckets
+	m.buckets = m.spare
+	m.spare = nil
+	for _, b := range buckets {
+		b.first.state.release()
+		for i := range b.overflow {
+			b.overflow[i].state.release()
 		}
+	}
+	clear(buckets)
+	if m.spare == nil {
+		m.spare = buckets
 	}
 }
 
@@ -1200,15 +1231,22 @@ func (f *frame) cursorStyle(window *Window) (CursorStyle, bool) {
 }
 
 func (f *frame) hitTest(position Point[Pixels]) hitTest {
-	setHoverHitboxCount := false
 	var test hitTest
+	f.hitTestInto(position, &test)
+	return test
+}
+
+func (f *frame) hitTestInto(position Point[Pixels], dst *hitTest) {
+	dst.ids = dst.ids[:0]
+	dst.hoverHitboxCount = 0
+	setHoverHitboxCount := false
 	for i := len(f.hitboxes) - 1; i >= 0; i-- {
 		hitbox := &f.hitboxes[i]
 		bounds := hitbox.Bounds.Intersect(hitbox.ContentMask.Bounds)
 		if bounds.Contains(position) {
-			test.ids = append(test.ids, hitbox.ID)
+			dst.ids = append(dst.ids, hitbox.ID)
 			if !setHoverHitboxCount && hitbox.Behavior == HitboxBehaviorBlockMouseExceptScroll {
-				test.hoverHitboxCount = len(test.ids)
+				dst.hoverHitboxCount = len(dst.ids)
 				setHoverHitboxCount = true
 			}
 			if hitbox.Behavior == HitboxBehaviorBlockMouse {
@@ -1217,9 +1255,8 @@ func (f *frame) hitTest(position Point[Pixels]) hitTest {
 		}
 	}
 	if !setHoverHitboxCount {
-		test.hoverHitboxCount = len(test.ids)
+		dst.hoverHitboxCount = len(dst.ids)
 	}
-	return test
 }
 
 func (f *frame) focusPath() []FocusID {

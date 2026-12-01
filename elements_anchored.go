@@ -222,7 +222,7 @@ func (w *Window) resizeAnchoredFit(id LayoutID, width, height Option[Pixels], cx
 		space.Height = AvailableSpaceDefinite(v)
 	}
 	expectTaffy(engine.taffy.SetStyle(id.id, cloned))
-	engine.computedLayouts[id] = struct{}{}
+	engine.layoutSlot(id).computedGen = engine.layoutGen
 	w.ComputeLayout(id, space, cx)
 	return w.LayoutBounds(id)
 }

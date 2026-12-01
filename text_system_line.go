@@ -367,9 +367,12 @@ func paintLine(origin Point[Pixels], layout *LineLayout, lineHeight Pixels, alig
 		prevGlyphPosition := Point[Pixels]{}
 		maxGlyphSize := NewSize(Px(0.), Px(0.))
 		firstGlyphX := origin.X
+		contentMaskBounds := window.ContentMask().Bounds
+		glyphContext := window.glyphPaintContext()
 		for runIx := range layout.Runs {
 			run := &layout.Runs[runIx]
 			maxGlyphSize = textSystem.BoundingBox(run.FontID, layout.FontSize).Size
+			runSubpixel := window.shouldUseSubpixelRendering(run.FontID, layout.FontSize)
 
 			for glyphIx := range run.Glyphs {
 				glyph := &run.Glyphs[glyphIx]
@@ -495,15 +498,15 @@ func paintLine(origin Point[Pixels], layout *LineLayout, lineHeight Pixels, alig
 
 				maxGlyphBounds := Bounds[Pixels]{Origin: glyphOrigin, Size: maxGlyphSize}
 
-				contentMask := window.ContentMask()
-				if maxGlyphBounds.Intersects(contentMask.Bounds) {
+				if maxGlyphBounds.Intersects(contentMaskBounds) {
 					verticalOffset := NewPoint(Px(0.), glyph.Position.Y)
 					if glyph.IsEmoji {
 						if err := window.PaintEmoji(glyphOrigin.Add(baselineOffset).Add(verticalOffset), run.FontID, glyph.ID, layout.FontSize); err != nil {
 							return err
 						}
 					} else {
-						if err := window.PaintGlyph(glyphOrigin.Add(baselineOffset).Add(verticalOffset), run.FontID, glyph.ID, layout.FontSize, color); err != nil {
+						window.invalidator.debugAssertPaint()
+						if err := window.paintGlyph(glyphOrigin.Add(baselineOffset).Add(verticalOffset), run.FontID, glyph.ID, layout.FontSize, color, glyphContext, runSubpixel); err != nil {
 							return err
 						}
 					}

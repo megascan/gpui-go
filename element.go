@@ -218,6 +218,13 @@ func CallerSourceLocation(skip int) *SourceLocation {
 	return actual.(*SourceLocation)
 }
 
+func debugCallerSourceLocation(skip int) *SourceLocation {
+	if !gpuiutil.DebugAssertions {
+		return nil
+	}
+	return CallerSourceLocation(skip + 1)
+}
+
 // String formats the location as file:line:column.
 func (l SourceLocation) String() string {
 	return l.File + ":" + strconv.FormatUint(uint64(l.Line), 10) + ":" + strconv.FormatUint(uint64(l.Column), 10)

@@ -654,7 +654,7 @@ func (w *Window) scheduleTouchMomentumTick() {
 }
 
 func (w *Window) dispatchMouseEvent(event any, cx *App) {
-	w.mouseHitTest = w.renderedFrame.hitTest(w.MousePosition())
+	w.renderedFrame.hitTestInto(w.MousePosition(), &w.mouseHitTest)
 
 	if w.IsInspectorPicking(cx) {
 		w.resetCursorStyle(cx)
@@ -1803,14 +1803,17 @@ func (w *Window) SimulateMouseMove(position Point[Pixels], cx *App) {
 }
 
 func (w *Window) takeElementState(globalID *GlobalElementID, stateType reflect.Type) (elementStateKey, elementStateBox, bool) {
+	lookupKey := elementStateKey{id: *globalID, typ: stateType}
+	if key, state, ok := w.nextFrame.elementStates.removeEntry(lookupKey); ok {
+		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
+		return key, state, true
+	}
+	if key, state, ok := w.renderedFrame.elementStates.removeEntry(lookupKey); ok {
+		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
+		return key, state, true
+	}
 	key := elementStateKey{id: GlobalElementID{ids: slices.Clone(globalID.ids), hash: globalID.hash}, typ: stateType}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
-	if _, state, ok := w.nextFrame.elementStates.removeEntry(key); ok {
-		return key, state, true
-	}
-	if _, state, ok := w.renderedFrame.elementStates.removeEntry(key); ok {
-		return key, state, true
-	}
 	return key, elementStateBox{}, false
 }
 
