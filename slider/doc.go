@@ -32,7 +32,7 @@
 // the snapped value over SnapDuration on release (instantly while App.ReduceMotion is set). A
 // track press moves the nearest thumb; pressing stacked thumbs picks one by drag direction. Each
 // thumb is a tab stop with RoleSlider and handles Left/Right/Up/Down, PageUp/PageDown and
-// Home/End, plus the Increment, Decrement and SetValue accessibility actions. Values off the
+// Home/End (keyboard moves ease over SnapDuration too), plus the Increment, Decrement and SetValue accessibility actions. Values off the
 // step grid are drawn where they are and snap only when their thumb is moved. Drawing is up to
 // the host through the Style hooks.
 package slider

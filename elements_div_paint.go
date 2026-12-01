@@ -1343,6 +1343,15 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if toggled, ok := i.aria.toggled.Get(); ok {
 		node.SetToggled(toggled)
 	}
+	if disabled, ok := i.aria.disabled.Get(); ok && disabled {
+		node.SetDisabled()
+	}
+	if live, ok := i.aria.live.Get(); ok {
+		node.SetLive(live)
+	}
+	if popup, ok := i.aria.hasPopup.Get(); ok {
+		node.SetHasPopup(popup)
+	}
 	if value, ok := i.aria.numericValue.Get(); ok {
 		node.SetNumericValue(value)
 	}

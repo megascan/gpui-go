@@ -29,6 +29,7 @@ func (s *sliderHost) Render(window *gpui.Window, cx *gpui.Context[sliderHost]) g
 		Model:    s.model,
 		Labels:   []string{"A", "B", "C", "D"},
 		Disabled: s.disabled,
+		Wheel:    true,
 		Style: Style{
 			Thumb: func(t ThumbState) gpui.IntoElement {
 				s.thumbs = append(s.thumbs, t)
@@ -249,5 +250,61 @@ func TestSlider_DoubleClickResetsThumb(t *testing.T) {
 		f.cx.SimulateMouseUp(f.at(0.8), gpui.MouseButtonLeft, gpui.Modifiers{})
 		check(t, "reset", slices.Equal(f.host().resets, []int{1}), true)
 		check(t, "not dragging", f.host().handle.Dragging(), false)
+	})
+}
+
+func TestSlider_WheelStepsFocusedThumbOnly(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{4}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+		up := gpui.ScrollEvent{Position: f.at(0.5), Delta: gpui.ScrollDeltaPixels(gpui.NewPoint(gpui.Px(0), WheelStep))}
+		f.cx.SimulateEvent(up)
+		check(t, "unfocused ignores wheel", f.host().values, []float64{4})
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) { f.view.Read(cx).handle.Focus(0, window, cx) })
+		f.cx.RunUntilParked()
+		f.cx.SimulateEvent(up)
+		f.cx.SimulateEvent(up)
+		check(t, "wheel up steps", f.host().values, []float64{6})
+		down := gpui.ScrollEvent{Position: f.at(0.5), Delta: gpui.ScrollDeltaPixels(gpui.NewPoint(gpui.Px(0), -WheelStep/2))}
+		f.cx.SimulateEvent(down)
+		check(t, "half step waits", f.host().values, []float64{6})
+		f.cx.SimulateEvent(down)
+		check(t, "wheel down steps", f.host().values, []float64{5})
+	})
+}
+
+func TestSlider_KeyRejectionClearsAfterTimeout(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{6, 8, 17, 20}, Model{Min: 1, Max: 30, Step: 1, Relation: Nested(4)})
+		defer f.release()
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) { f.view.Read(cx).handle.Focus(1, window, cx) })
+		f.cx.RunUntilParked()
+		f.cx.SimulateKeystrokes("left left left")
+		_, ok := f.host().handle.Rejection()
+		check(t, "rejected", ok, true)
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) {
+			check(t, "focused thumb", f.view.Read(cx).handle.FocusedThumb(window), 1)
+		})
+		check(t, "focus visible after keys", f.host().thumbs[1].FocusVisible, true)
+		f.cx.Executor().AdvanceClock(KeyRejectDuration)
+		f.cx.RunUntilParked()
+		_, ok = f.host().handle.Rejection()
+		check(t, "cleared by timer", ok, false)
+		check(t, "thumb not styled rejected", f.host().thumbs[1].Rejected, false)
+	})
+}
+
+func TestSlider_KeyboardStepEases(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{4}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) { f.view.Read(cx).handle.Focus(0, window, cx) })
+		f.cx.RunUntilParked()
+		f.cx.SimulateKeystrokes("right")
+		check(t, "easing", f.host().handle.s.anim != nil, true)
+		f.cx.Executor().AdvanceClock(SnapDuration)
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		f.cx.RunUntilParked()
+		check(t, "lands", f.host().thumbs[0].Fraction, 0.5)
 	})
 }
