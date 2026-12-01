@@ -46,10 +46,45 @@ type TaffyLayoutEngine struct {
 	taffy                    *taffy.TaffyTree[struct{}]
 	contexts                 map[taffy.NodeID]measurer
 	cache                    layoutCache
-	absoluteLayoutBounds     map[LayoutID]Bounds[Pixels]
-	absoluteOuterOrigins     map[LayoutID]Point[float32]
-	computedLayouts          map[LayoutID]struct{}
+	layouts                  []absoluteLayout
+	layoutGen                uint64
 	layoutBoundsScratchSpace []LayoutID
+}
+
+type absoluteLayout struct {
+	id          LayoutID
+	boundsGen   uint64
+	computedGen uint64
+	bounds      Bounds[Pixels]
+	outerOrigin Point[float32]
+}
+
+func (e *TaffyLayoutEngine) layoutSlot(id LayoutID) *absoluteLayout {
+	idx := int(uint32(taffy.U64FromNodeID(id.id)))
+	if idx >= len(e.layouts) {
+		e.layouts = append(e.layouts, make([]absoluteLayout, idx+1-len(e.layouts))...)
+	}
+	slot := &e.layouts[idx]
+	if slot.id != id {
+		*slot = absoluteLayout{id: id}
+	}
+	return slot
+}
+
+func (e *TaffyLayoutEngine) cachedLayout(id LayoutID) (*absoluteLayout, bool) {
+	idx := int(uint32(taffy.U64FromNodeID(id.id)))
+	if idx >= len(e.layouts) {
+		return nil, false
+	}
+	slot := &e.layouts[idx]
+	if slot.id != id || slot.boundsGen != e.layoutGen {
+		return nil, false
+	}
+	return slot, true
+}
+
+func (e *TaffyLayoutEngine) resetAbsoluteLayouts() {
+	e.layoutGen++
 }
 
 type layoutScope struct {
@@ -94,9 +129,7 @@ func NewTaffyLayoutEngine() *TaffyLayoutEngine {
 		taffy:                    tree,
 		contexts:                 make(map[taffy.NodeID]measurer),
 		cache:                    newLayoutCache(),
-		absoluteLayoutBounds:     make(map[LayoutID]Bounds[Pixels]),
-		absoluteOuterOrigins:     make(map[LayoutID]Point[float32]),
-		computedLayouts:          make(map[LayoutID]struct{}),
+		layoutGen:                1,
 		layoutBoundsScratchSpace: nil,
 	}
 }
@@ -105,9 +138,7 @@ func (e *TaffyLayoutEngine) clearLayoutCache() {
 	e.taffy.Clear()
 	clear(e.contexts)
 	e.cache = newLayoutCache()
-	clear(e.absoluteLayoutBounds)
-	clear(e.absoluteOuterOrigins)
-	clear(e.computedLayouts)
+	e.resetAbsoluteLayouts()
 }
 
 func (e *TaffyLayoutEngine) clearIfScaleFactorChanged(scaleFactor float32) {
@@ -124,9 +155,7 @@ func (e *TaffyLayoutEngine) nodeCount() int {
 // Clear ends the frame: nodes that weren't requested during it are evicted.
 func (e *TaffyLayoutEngine) Clear() {
 	e.cache.evictUnrequested(e.taffy, e.contexts)
-	clear(e.absoluteLayoutBounds)
-	clear(e.absoluteOuterOrigins)
-	clear(e.computedLayouts)
+	e.resetAbsoluteLayouts()
 }
 
 // RequestLayout adds a node with the given style and children to the layout tree, reusing the
@@ -312,14 +341,15 @@ func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[Ava
 		}
 	}
 
-	if _, ok := e.computedLayouts[id]; ok {
+	if root := e.layoutSlot(id); root.computedGen == e.layoutGen {
 		stack := e.layoutBoundsScratchSpace
 		stack = append(stack, id)
 		for len(stack) > 0 {
 			id := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			delete(e.absoluteLayoutBounds, id)
-			delete(e.absoluteOuterOrigins, id)
+			if slot, ok := e.cachedLayout(id); ok {
+				slot.boundsGen = 0
+			}
 			children, err := e.taffy.Children(id.id)
 			expectTaffy(err)
 			for _, child := range children {
@@ -328,7 +358,7 @@ func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[Ava
 		}
 		e.layoutBoundsScratchSpace = stack[:0]
 	} else {
-		e.computedLayouts[id] = struct{}{}
+		root.computedGen = e.layoutGen
 	}
 
 	scaleFactor := window.ScaleFactor()
@@ -389,8 +419,8 @@ func optionPixelsFromF32(v Option[float32], scaleFactor float32) Option[Pixels] 
 
 // LayoutBounds returns the bounds of id relative to the window, snapped to device pixels.
 func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bounds[Pixels] {
-	if layout, ok := e.absoluteLayoutBounds[id]; ok {
-		return layout
+	if slot, ok := e.cachedLayout(id); ok {
+		return slot.bounds
 	}
 
 	layout, err := e.taffy.Layout(id.id)
@@ -403,15 +433,14 @@ func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bound
 	if parentNode, ok := parent.Get(); ok {
 		parentID := LayoutID{id: parentNode}
 		e.LayoutBounds(parentID, scaleFactor)
-		parentOrigin, ok := e.absoluteOuterOrigins[parentID]
+		parentSlot, ok := e.cachedLayout(parentID)
 		if !ok {
 			panic("parent absolute outer origin should be cached")
 		}
-		absoluteOuterOrigin = parentOrigin.Add(pointFromTaffy(layoutLocation))
+		absoluteOuterOrigin = parentSlot.outerOrigin.Add(pointFromTaffy(layoutLocation))
 	} else {
 		absoluteOuterOrigin = pointFromTaffy(layoutLocation)
 	}
-	e.absoluteOuterOrigins[id] = absoluteOuterOrigin
 
 	absoluteFar := absoluteOuterOrigin.Add(Point[float32]{X: layoutSize.Width, Y: layoutSize.Height})
 	snappedBounds := BoundsFromCorners(
@@ -420,7 +449,10 @@ func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bound
 	)
 
 	bounds := snappedBounds.Div(scaleFactor).Map(func(v float32) Pixels { return Pixels(v) })
-	e.absoluteLayoutBounds[id] = bounds
+	slot := e.layoutSlot(id)
+	slot.boundsGen = e.layoutGen
+	slot.bounds = bounds
+	slot.outerOrigin = absoluteOuterOrigin
 	return bounds
 }
 

@@ -35,7 +35,7 @@ func NewSvg() *Svg {
 		externalPath:   None[SharedString](),
 		dataPath:       None[SharedString](),
 	}
-	s.interactivity.sourceLocation = CallerSourceLocation(1)
+	s.interactivity.sourceLocation = debugCallerSourceLocation(1)
 	BindStyled(&s.Styled, s)
 	BindInteractive(&s.Interactive, s)
 	BindInteractiveID(&s.InteractiveID, s)

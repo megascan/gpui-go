@@ -1016,6 +1016,7 @@ type App struct {
 	keyboardMapper             PlatformKeyboardMapper
 	globalActionListeners      map[reflect.Type][]func(action any, phase DispatchPhase, cx *App)
 	pendingEffects             []effect
+	pendingEffectsHead         int
 	observers                  subscriberSet[EntityID, handler]
 	eventListeners             subscriberSet[EntityID, eventListener]
 	keystrokeObservers         singleSubscriberSet[keystrokeObserver]
@@ -2309,12 +2310,16 @@ func (cx *App) pushEffect(e effect) {
 }
 
 func (cx *App) popEffect() (effect, bool) {
-	if len(cx.pendingEffects) == 0 {
+	if cx.pendingEffectsHead >= len(cx.pendingEffects) {
 		return nil, false
 	}
-	e := cx.pendingEffects[0]
-	cx.pendingEffects[0] = nil
-	cx.pendingEffects = cx.pendingEffects[1:]
+	e := cx.pendingEffects[cx.pendingEffectsHead]
+	cx.pendingEffects[cx.pendingEffectsHead] = nil
+	cx.pendingEffectsHead++
+	if cx.pendingEffectsHead == len(cx.pendingEffects) {
+		cx.pendingEffects = cx.pendingEffects[:0]
+		cx.pendingEffectsHead = 0
+	}
 	return e, true
 }
 
@@ -2356,7 +2361,7 @@ func (cx *App) flushEffects() {
 				}
 			}
 
-			if len(cx.pendingEffects) == 0 {
+			if cx.pendingEffectsHead >= len(cx.pendingEffects) {
 				for _, window := range cx.windows.all() {
 					if window == nil {
 						continue
@@ -3127,35 +3132,53 @@ func (cx *App) FocusHandle() FocusHandle {
 // Notify tells GPUI that an entity has changed and observers of it should be notified.
 func (cx *App) Notify(entityID EntityID) {
 	windowInvalidators := cx.windowInvalidatorsByEntity[entityID]
-	if windowInvalidators == nil {
-		windowInvalidators = map[WindowID]windowInvalidator{}
+	if len(windowInvalidators) == 0 {
+		cx.queueNotifyEffect(entityID)
+		return
 	}
-	cx.windowInvalidatorsByEntity[entityID] = map[WindowID]windowInvalidator{}
+	delete(cx.windowInvalidatorsByEntity, entityID)
 
-	windowIDs := slices.Sorted(maps.Keys(windowInvalidators))
-	var liveInvalidators []windowInvalidator
-	for _, windowID := range windowIDs {
-		set, ok := cx.trackedEntities[windowID]
-		if !ok {
-			continue
-		}
-		if _, ok := set[entityID]; ok {
-			liveInvalidators = append(liveInvalidators, windowInvalidators[windowID])
-		}
-	}
-
-	if len(liveInvalidators) == 0 {
-		if _, ok := cx.pendingNotifications[entityID]; !ok {
-			cx.pendingNotifications[entityID] = struct{}{}
-			cx.pendingEffects = append(cx.pendingEffects, effectNotify{emitter: entityID})
+	var single [1]windowInvalidator
+	live := single[:0]
+	if len(windowInvalidators) == 1 {
+		for windowID, invalidator := range windowInvalidators {
+			if cx.windowTracksEntity(windowID, entityID) {
+				live = append(live, invalidator)
+			}
 		}
 	} else {
-		for _, invalidator := range liveInvalidators {
+		for _, windowID := range slices.Sorted(maps.Keys(windowInvalidators)) {
+			if cx.windowTracksEntity(windowID, entityID) {
+				live = append(live, windowInvalidators[windowID])
+			}
+		}
+	}
+
+	if len(live) == 0 {
+		cx.queueNotifyEffect(entityID)
+	} else {
+		for _, invalidator := range live {
 			invalidator.invalidateView(entityID, cx)
 		}
 	}
 
 	cx.windowInvalidatorsByEntity[entityID] = windowInvalidators
+}
+
+func (cx *App) windowTracksEntity(windowID WindowID, entityID EntityID) bool {
+	set, ok := cx.trackedEntities[windowID]
+	if !ok {
+		return false
+	}
+	_, ok = set[entityID]
+	return ok
+}
+
+func (cx *App) queueNotifyEffect(entityID EntityID) {
+	if _, ok := cx.pendingNotifications[entityID]; !ok {
+		cx.pendingNotifications[entityID] = struct{}{}
+		cx.pendingEffects = append(cx.pendingEffects, effectNotify{emitter: entityID})
+	}
 }
 
 // GetName returns the name for this App.
