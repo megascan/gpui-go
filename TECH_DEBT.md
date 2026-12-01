@@ -21,7 +21,12 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | MOTION-OVERLAYS | root, platform, shaders | gaps in the Elf #2/#14/#18/#19/#20 fixes (transforms, presence, tooltips, reduce motion, clipped shadows) |
 | FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 | ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
+| WL-DEBUG | internal/linux/wl | `WAYLAND_DEBUG=client` crashes at registry Bind |
 | FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
+
+## WL-DEBUG
+
+- Running a gpui-go app with `WAYLAND_DEBUG=client` (libwayland's protocol log) crashes inside the purego call to `wl_proxy_marshal_array_flags` at the first registry Bind (internal/linux/wl/proxy.go, `marshal`). Likely the debug logger walks the `wl_argument` array against the interface signature and reads the new_id/interface args differently than the purego layout supplies them. Seen 2026-12-01 from Elf while debugging popup input regions on Hyprland 0.56. Workaround: debug with `WAYLAND_DEBUG=server` on a nested compositor, or without the env var.
 
 ## FRAME-PACING
 
