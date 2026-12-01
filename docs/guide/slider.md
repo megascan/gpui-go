@@ -48,7 +48,7 @@ The handle owns one focus handle per thumb. They are freed by the garbage collec
 slider.Model{Min: 1, Max: 30, Step: 1, Relation: slider.Nested(4)}
 ```
 
-A rejection is cleared by the next valid move, by the end of a pointer drag, or when focus leaves the slider after a keyboard rejection. `Handle.Rejection` reads it and `Handle.ClearRejection` clears it, for example from a host timer.
+A rejection is cleared by the next valid move, by the end of a pointer drag, when focus leaves the slider after a keyboard rejection, or `KeyRejectDuration` (1.6 s) after a keyboard rejection. `Handle.Rejection` reads it and `Handle.ClearRejection` clears it.
 
 `Model` is pure. `Model.Move(values, i, want)` returns the new values, the mover's index after swaps and any rejection, so you can test the rules without a window.
 
@@ -59,7 +59,7 @@ A rejection is cleared by the next valid move, by the end of a pointer drag, or 
 - The drag listens for move and release in the capture phase, so a release over an element that stops propagation still ends it, and a move with the button already up ends a drag whose release was lost.
 - A double-click on a thumb calls `OnReset` with the thumb index instead of starting a drag.
 - When several thumbs share a value, a press on them waits until the pointer has moved `StackThreshold` (3 px), then takes the highest thumb when moving right and the lowest when moving left.
-- Each thumb is a tab stop. Left/Down and Right/Up move one step, PageDown/PageUp move a tenth of the range (at least one step), Home and End go to `Min` and `Max`. Keyboard moves follow the same rules, move focus with a swap and do not animate.
+- Each thumb is a tab stop. Left/Down and Right/Up move one step, PageDown/PageUp move a tenth of the range (at least one step), Home and End go to `Min` and `Max`. Keyboard moves follow the same rules, move focus with a swap and ease over `SnapDuration` (instant with ReduceMotion). With `Options.Wheel`, the scroll wheel steps the focused thumb (one step per `WheelStep` of scroll); over an unfocused slider the wheel scrolls the page. `Handle.FocusedThumb(window)` returns the focused thumb or -1.
 - Values off the step grid are drawn where they are. Only the thumb being moved snaps.
 
 `OnChange` runs for every value change. `OnCommit` runs once when a drag that changed something ends, and after every keyboard or accessibility change.
@@ -76,7 +76,7 @@ The slider positions everything. You draw it through the `Style` hooks, each ret
 | `Tick(tick, fraction, state)` | centred on each of `Options.Ticks` |
 | `Thumb(thumb)` | centred on each thumb, inside a `ThumbSize` square hit area |
 
-Every placement box is as tall as the slider (`Style.Height`, 20 px by default) and centres its child vertically, so a 4 px bar is drawn on the slider's centre line. Ticks with labels can push their label down with a top margin. Leave room for them below the slider. `State` and `ThumbState` carry the fractions the slider is drawing, including the smooth drag position, plus `Focused`, `Dragging`, `Rejected` and `Disabled`. `Container` styles the root element last.
+Every placement box is as tall as the slider (`Style.Height`, 20 px by default) and centres its child vertically, so a 4 px bar is drawn on the slider's centre line. Ticks with labels can push their label down with a top margin. Leave room for them below the slider. `State` and `ThumbState` carry the fractions the slider is drawing, including the smooth drag position, plus `Focused`, `FocusVisible` (focused after keyboard input), `Dragging`, `Rejected` and `Disabled`. `Container` styles the root element last.
 
 ## Accessibility
 

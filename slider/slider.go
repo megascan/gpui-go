@@ -14,6 +14,13 @@ import (
 // SnapDuration is how long a thumb eases onto its snapped value after a pointer drag.
 const SnapDuration = 140 * time.Millisecond
 
+// KeyRejectDuration is how long a Stop rejection from the keyboard stays shown when no other key
+// clears it.
+const KeyRejectDuration = 1600 * time.Millisecond
+
+// WheelStep is the scroll distance that moves a focused thumb by one step when Options.Wheel is set.
+const WheelStep = gpui.Pixels(20)
+
 // StackThreshold is how far the pointer must move before stacked thumbs pick one by direction.
 const StackThreshold = gpui.Pixels(3)
 
@@ -23,9 +30,11 @@ type ThumbState struct {
 	Value    float64
 	Fraction float64
 	Focused  bool
-	Dragging bool
-	Rejected bool
-	Disabled bool
+	// FocusVisible is Focused after keyboard input, for focus rings that hide on pointer focus.
+	FocusVisible bool
+	Dragging     bool
+	Rejected     bool
+	Disabled     bool
 }
 
 // Segment is the stretch of track between two neighbouring thumbs, as fractions of the track.
@@ -100,6 +109,9 @@ type Options struct {
 	OnReset func(thumb int, window *gpui.Window, cx *gpui.App)
 	// OnReject runs when a Stop rule holds a thumb back.
 	OnReject func(rejection Rejection, window *gpui.Window, cx *gpui.App)
+	// Wheel lets the scroll wheel step the focused thumb, one step per WheelStep; scrolling an
+	// unfocused slider passes through to the scroll container.
+	Wheel bool
 }
 
 type drag struct {
@@ -125,6 +137,8 @@ type handleState struct {
 	rejected bool
 	rej      Rejection
 	keyRej   bool
+	rejGen   int
+	wheel    gpui.Pixels
 }
 
 // Handle is the interaction state of one slider: drag, focus, rejection and the release ease.
@@ -141,6 +155,16 @@ func (h Handle) Dragging() bool { return h.s.drag != nil }
 
 // Rejection returns the current Stop rejection, if any.
 func (h Handle) Rejection() (Rejection, bool) { return h.s.rej, h.s.rejected }
+
+// FocusedThumb returns the index of the focused thumb, or -1.
+func (h Handle) FocusedThumb(window *gpui.Window) int {
+	for k, f := range h.s.focus {
+		if f.IsFocused(window) {
+			return k
+		}
+	}
+	return -1
+}
 
 // ClearRejection clears the current rejection.
 func (h Handle) ClearRejection() { h.s.rejected, h.s.keyRej = false, false }
@@ -181,29 +205,36 @@ func (h Handle) ensureFocus(n int, opts Options, cx *gpui.App) {
 func easeOut(t float64) float64 { return 1 - math.Pow(1-t, 3) }
 
 func (h Handle) fractions(opts Options, window *gpui.Window, cx *gpui.App) []float64 {
+	out, animating := h.current(opts, cx)
+	if animating {
+		window.RequestAnimationFrame()
+	}
+	return out
+}
+
+func (h Handle) current(opts Options, cx *gpui.App) ([]float64, bool) {
 	s := h.s
 	out := make([]float64, len(s.values))
 	for k, v := range s.values {
 		out[k] = opts.Model.Fraction(v)
 	}
 	if s.drag != nil && len(s.disp) == len(out) {
-		return slices.Clone(s.disp)
+		return slices.Clone(s.disp), false
 	}
 	if s.anim != nil && len(s.anim.from) == len(out) {
 		p := float64(cx.BackgroundExecutor().Now().Sub(s.anim.start)) / float64(SnapDuration)
 		if p >= 1 || cx.ReduceMotion() {
 			s.anim = nil
-			return out
+			return out, false
 		}
 		e := easeOut(math.Max(0, p))
 		for k := range out {
 			out[k] = s.anim.from[k] + (out[k]-s.anim.from[k])*e
 		}
-		window.RequestAnimationFrame()
-		return out
+		return out, true
 	}
 	s.anim = nil
-	return out
+	return out, false
 }
 
 func (h Handle) display(opts Options, thumb int, raw float64) []float64 {
@@ -359,10 +390,27 @@ func (h Handle) releaseDrag(opts Options, window *gpui.Window, cx *gpui.App) {
 }
 
 func (h Handle) stepTo(opts Options, thumb int, want float64, window *gpui.Window, cx *gpui.App) {
+	from, _ := h.current(opts, cx)
 	h.s.anim = nil
 	res := h.apply(opts, thumb, want, window, cx)
+	if res.Changed && !cx.ReduceMotion() && len(from) == len(h.s.values) {
+		h.s.anim = &anim{from: from, start: cx.BackgroundExecutor().Now()}
+	}
 	if res.Rejected {
 		h.s.keyRej = true
+		h.s.rejGen++
+		gen := h.s.rejGen
+		window.Spawn(cx, func(acx *gpui.AsyncWindowContext) (struct{}, error) {
+			if _, err := acx.BackgroundExecutor().Timer(KeyRejectDuration).Await(acx); err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, acx.Update(func(window *gpui.Window, _ *gpui.App) {
+				if h.s.rejGen == gen && h.s.keyRej && h.s.drag == nil {
+					h.s.rejected, h.s.keyRej = false, false
+					window.Refresh()
+				}
+			})
+		}).Detach()
 	}
 	if res.Changed && opts.OnCommit != nil {
 		opts.OnCommit(slices.Clone(res.Values), window, cx)
@@ -452,6 +500,25 @@ func New(h Handle, opts Options, window *gpui.Window, cx *gpui.App) *gpui.Statef
 	st := h.state(opts, fr)
 
 	root := gpui.NewDiv().ID(opts.ID).Relative().WFull().H(height)
+	if !opts.Disabled && opts.Wheel {
+		root = root.OnScroll(func(ev *gpui.ScrollEvent, window *gpui.Window, cx *gpui.App) {
+			k := h.FocusedThumb(window)
+			if k < 0 || s.drag != nil {
+				return
+			}
+			cx.StopPropagation()
+			d := ev.Delta.PixelDelta(WheelStep)
+			s.wheel += d.Y - d.X
+			for s.wheel >= WheelStep {
+				s.wheel -= WheelStep
+				h.stepBy(opts, h.FocusedThumb(window), 1, window, cx)
+			}
+			for s.wheel <= -WheelStep {
+				s.wheel += WheelStep
+				h.stepBy(opts, h.FocusedThumb(window), -1, window, cx)
+			}
+		})
+	}
 	if !opts.Disabled {
 		root = root.OnMouseDown(gpui.MouseButtonLeft, func(ev *gpui.MouseDownEvent, window *gpui.Window, cx *gpui.App) {
 			h.press(opts, -1, ev.Position.X, window, cx)
@@ -533,13 +600,14 @@ func (h Handle) thumb(opts Options, k int, fraction float64, focused bool, size 
 	s := h.s
 	v := s.values[k]
 	ts := ThumbState{
-		Index:    k,
-		Value:    v,
-		Fraction: fraction,
-		Focused:  focused,
-		Dragging: s.drag != nil && s.drag.stack == nil && s.drag.thumb == k,
-		Rejected: s.rejected && (s.rej.Thumb == k || s.rej.Limit == k),
-		Disabled: opts.Disabled,
+		Index:        k,
+		Value:        v,
+		Fraction:     fraction,
+		Focused:      focused,
+		FocusVisible: focused && window.LastInputWasKeyboard(),
+		Dragging:     s.drag != nil && s.drag.stack == nil && s.drag.thumb == k,
+		Rejected:     s.rejected && (s.rej.Thumb == k || s.rej.Limit == k),
+		Disabled:     opts.Disabled,
 	}
 	label := ""
 	if k < len(opts.Labels) {

@@ -86,7 +86,9 @@ func colors() *gpui.Div {
 }
 ```
 
-`gpui.Rgb(0xRRGGBB)` and `gpui.NewRgba(0xRRGGBBAA)` take hex values. `gpui.NewHsla(h, s, l, a)` takes values from 0 to 1. `Bg` also accepts gradients and patterns; see [examples/gradient](../../examples/gradient/main.go) and [examples/pattern](../../examples/pattern/main.go).
+`gpui.Rgb(0xRRGGBB)` and `gpui.NewRgba(0xRRGGBBAA)` take hex values. `gpui.NewHsla(h, s, l, a)` takes values from 0 to 1. `Bg` also accepts gradients and patterns; see [examples/gradient](../../examples/gradient/main.go) and [examples/pattern](../../examples/pattern/main.go). `PatternSlash(color, width, interval)` draws 45° stripes rising to the right (CSS `repeating-linear-gradient(135deg, color 0 a, transparent a b)` is `PatternSlash(color, a·√2, (b−a)·√2)`); stack it over a solid div for a tinted hatch.
+
+Accessibility setters (`Role`, `AriaLabel`, `AriaExpanded`, `AriaDisabled`, `AriaLive`, `AriaHasPopup` and the rest) need an element ID.
 
 ### Anti-aliasing
 

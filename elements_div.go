@@ -836,6 +836,24 @@ func (m *StatefulInteractive[S]) AriaExpanded(expanded bool) S {
 	return m.self
 }
 
+// AriaDisabled sets the accessible disabled state.
+func (m *StatefulInteractive[S]) AriaDisabled(disabled bool) S {
+	m.self.Interactivity().aria.disabled = Some(disabled)
+	return m.self
+}
+
+// AriaLive sets the live-region politeness announced when the element's content changes.
+func (m *StatefulInteractive[S]) AriaLive(live a11y.Live) S {
+	m.self.Interactivity().aria.live = Some(live)
+	return m.self
+}
+
+// AriaHasPopup sets the kind of popup the element opens.
+func (m *StatefulInteractive[S]) AriaHasPopup(popup a11y.HasPopup) S {
+	m.self.Interactivity().aria.hasPopup = Some(popup)
+	return m.self
+}
+
 // AriaToggled sets the accessible toggled state.
 func (m *StatefulInteractive[S]) AriaToggled(toggled a11y.Toggled) S {
 	m.self.Interactivity().aria.toggled = Some(toggled)
@@ -1222,6 +1240,9 @@ type ariaProperties struct {
 	keyshortcuts     Option[SharedString]
 	selected         Option[bool]
 	expanded         Option[bool]
+	disabled         Option[bool]
+	live             Option[a11y.Live]
+	hasPopup         Option[a11y.HasPopup]
 	toggled          Option[a11y.Toggled]
 	numericValue     Option[float64]
 	minNumericValue  Option[float64]
