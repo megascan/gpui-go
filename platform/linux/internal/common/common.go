@@ -989,6 +989,8 @@ func KeystrokeFromXkb(state *xkb.State, modifiers gpui.Modifiers, keycode xkb.Ke
 		key = "end"
 	case xkb.KEY_Insert:
 		key = "insert"
+	case xkb.KEY_Menu:
+		key = "menu"
 	default:
 		name := strings.ToLower(xkb.KeysymGetName(keySym))
 		first, _ := utf8.DecodeRuneInString(keyUTF8)

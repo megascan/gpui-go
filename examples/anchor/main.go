@@ -1,6 +1,8 @@
 package main
 
 import (
+	"fmt"
+
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/examples/internal/support"
 	"github.com/megascan/gpui-go/platform"
@@ -9,6 +11,7 @@ import (
 // AnchorDemo shows anchored popovers for each Anchor.
 type AnchorDemo struct {
 	hoveredButton gpui.Option[int]
+	dropdownOpen  bool
 }
 
 // ButtonDemo is one button of the demo grid.
@@ -149,6 +152,7 @@ func (d *AnchorDemo) Render(_ *gpui.Window, cx *gpui.Context[AnchorDemo]) gpui.I
 		Flex().
 		FlexCol().
 		SizeFull().
+		Child(d.dropdown(cx)).
 		ItemsCenter().
 		JustifyCenter().
 		Bg(gpui.White()).
@@ -164,6 +168,54 @@ func (d *AnchorDemo) Render(_ *gpui.Window, cx *gpui.Context[AnchorDemo]) gpui.I
 				Relative().
 				Children(children...),
 		)
+}
+
+func (d *AnchorDemo) dropdown(cx *gpui.Context[AnchorDemo]) gpui.IntoElement {
+	margin := gpui.Edges[gpui.Pixels]{Top: gpui.Px(8), Right: gpui.Px(8), Bottom: gpui.Px(8), Left: gpui.Px(8)}
+	items := make([]gpui.IntoElement, 0, 40)
+	for i := range 40 {
+		items = append(items, gpui.NewDiv().Px2().Py1().TextSm().Child(gpui.SharedString(fmt.Sprintf("Option %d", i+1))))
+	}
+	toggle := cx.Listener(func(this *AnchorDemo, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[AnchorDemo]) {
+		this.dropdownOpen = !this.dropdownOpen
+		cx.Notify()
+	})
+	return gpui.NewDiv().
+		ID("dropdown").
+		W(gpui.Px(240)).
+		H(gpui.Px(32)).
+		Px2().
+		Flex().
+		ItemsCenter().
+		Border1().
+		RoundedLg().
+		BorderColor(gpui.Black()).
+		Bg(gpui.White()).
+		OnClick(toggle).
+		Child(gpui.SharedString("Dropdown: matches width, fits height")).
+		When(d.dropdownOpen, func(this *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] {
+			return this.Child(gpui.NewDeferred(
+				gpui.NewAnchored().
+					AttachToParent(gpui.AnchorBottomLeft).
+					Offset(gpui.NewPoint(gpui.Px(0), gpui.Px(6))).
+					ClampToWindowWithMargin(margin).
+					MatchTargetWidth().
+					FitHeight().
+					Child(
+						gpui.NewDiv().
+							ID("dropdown-list").
+							OverflowYScroll().
+							Flex().
+							FlexCol().
+							Bg(gpui.White()).
+							Border1().
+							BorderColor(gpui.Black()).
+							RoundedSm().
+							ShadowSm().
+							Children(items...),
+					),
+			))
+		})
 }
 
 func runExample() {

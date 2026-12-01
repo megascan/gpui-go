@@ -1106,3 +1106,105 @@ func TestDiv_GridColsMaxContentSizesColumnsToTheirContent(t *testing.T) {
 		}
 	})
 }
+
+type divTestDragCard struct {
+	threshold   Pixels
+	clicks      *int
+	childClicks *int
+}
+
+func (v *divTestDragCard) Render(_ *Window, _ *Context[divTestDragCard]) IntoElement {
+	clicks, childClicks := v.clicks, v.childClicks
+	card := NewDiv().ID("card").Size(Px(200.).ToLength()).
+		OnDrag(struct{}{}, func(_ struct{}, _ Point[Pixels], _ *Window, cx *App) Entity[windowTestEmptyEntity] {
+			return windowTestNewEmpty(cx)
+		}).
+		OnClick(func(*ClickEvent, *Window, *App) { *clicks++ })
+	if v.threshold > 0 {
+		card = card.DragThreshold(v.threshold)
+	}
+	return card.Child(
+		NewDiv().ID("switch").Size(Px(20.).ToLength()).
+			OnMouseDown(MouseButtonLeft, func(_ *MouseDownEvent, _ *Window, cx *App) { cx.StopPropagation() }).
+			OnClick(func(*ClickEvent, *Window, *App) { *childClicks++ }),
+	)
+}
+
+func divTestPressMove(t *testing.T, threshold Pixels, from, to Point[Pixels]) (dragged bool, clicks int, childClicks int) {
+	t.Helper()
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(*Window, *Context[divTestDragCard]) *divTestDragCard {
+			return &divTestDragCard{threshold: threshold, clicks: &clicks, childClicks: &childClicks}
+		})
+		windowTestMust(cx.updateWindow(window.AnyWindowHandle, func(_ AnyView, window *Window, cx *App) {
+			*window.hovered = true
+			*window.active = true
+			window.Draw(cx).Clear(cx)
+			window.DispatchEvent(MouseMoveEvent{Position: from}, cx)
+			window.DispatchEvent(MouseDownEvent{Position: from, Button: MouseButtonLeft, ClickCount: 1}, cx)
+			window.Draw(cx).Clear(cx)
+			window.DispatchEvent(MouseMoveEvent{Position: to, PressedButton: Some(MouseButtonLeft)}, cx)
+			dragged = cx.HasActiveDrag()
+			window.Draw(cx).Clear(cx)
+			window.DispatchEvent(MouseUpEvent{Position: to, Button: MouseButtonLeft, ClickCount: 1}, cx)
+			window.Draw(cx).Clear(cx)
+		}))
+	})
+	return dragged, clicks, childClicks
+}
+
+func TestDiv_DragDefaultThresholdIsTwoPixels(t *testing.T) {
+	if dragged, _, _ := divTestPressMove(t, 0, NewPoint(Px(100.), Px(100.)), NewPoint(Px(103.), Px(100.))); !dragged {
+		t.Fatal("3 px move did not start a drag with the default threshold")
+	}
+}
+
+func TestDiv_DragThresholdHoldsBackDragAndKeepsClick(t *testing.T) {
+	dragged, clicks, _ := divTestPressMove(t, 5, NewPoint(Px(100.), Px(100.)), NewPoint(Px(104.), Px(100.)))
+	if dragged {
+		t.Fatal("4 px move started a drag with a 5 px threshold")
+	}
+	if clicks != 1 {
+		t.Fatalf("clicks = %d, want 1", clicks)
+	}
+}
+
+func TestDiv_DragThresholdStartsDragPastIt(t *testing.T) {
+	dragged, clicks, _ := divTestPressMove(t, 5, NewPoint(Px(100.), Px(100.)), NewPoint(Px(106.), Px(100.)))
+	if !dragged {
+		t.Fatal("6 px move did not start a drag with a 5 px threshold")
+	}
+	if clicks != 0 {
+		t.Fatalf("clicks = %d after a drag, want 0", clicks)
+	}
+}
+
+func TestDiv_DragChildStoppingMouseDownDoesNotDragParent(t *testing.T) {
+	dragged, clicks, childClicks := divTestPressMove(t, 5, NewPoint(Px(10.), Px(10.)), NewPoint(Px(60.), Px(10.)))
+	if dragged {
+		t.Fatal("press on a child that stops mouse-down started the parent's drag")
+	}
+	if clicks != 0 || childClicks != 0 {
+		t.Fatalf("clicks = %d, child clicks = %d after leaving the child", clicks, childClicks)
+	}
+	_, clicks, childClicks = divTestPressMove(t, 5, NewPoint(Px(10.), Px(10.)), NewPoint(Px(12.), Px(10.)))
+	if childClicks != 1 || clicks != 0 {
+		t.Fatalf("tap on child: clicks = %d, child clicks = %d", clicks, childClicks)
+	}
+}
+
+func TestKeystroke_ShiftF10AndMenuParse(t *testing.T) {
+	for _, source := range []string{"shift-f10", "menu"} {
+		k, err := KeystrokeParse(source)
+		if err != nil {
+			t.Fatalf("parse %q: %v", source, err)
+		}
+		if source == "shift-f10" && (k.Key != "f10" || !k.Modifiers.Shift) {
+			t.Fatalf("shift-f10 = %+v", k)
+		}
+		if source == "menu" && k.Key != "menu" {
+			t.Fatalf("menu = %+v", k)
+		}
+	}
+}
