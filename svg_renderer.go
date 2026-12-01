@@ -674,14 +674,22 @@ func (f *fontDatabase) ownedFace(db *svg.FontDatabase, id svg.FontID) svg.FontID
 	if !ok {
 		return id
 	}
-	if _, ok := f.ownedFaces[id]; !ok {
+	owned, ok := f.ownedFaces[id]
+	if ok {
+		want, wantOK := f.database.Face(owned)
+		have, haveOK := db.Face(owned)
+		if wantOK && haveOK && want == have {
+			return owned
+		}
+	} else {
 		f.ownFontFile(path)
+		owned, ok = f.ownedFaces[id]
 	}
 	*db = *f.database.Clone()
-	if owned, ok := f.ownedFaces[id]; ok {
-		return owned
+	if !ok {
+		return id
 	}
-	return id
+	return owned
 }
 
 func (f *fontDatabase) ownFontFile(path string) {

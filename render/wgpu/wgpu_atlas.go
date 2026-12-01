@@ -122,6 +122,14 @@ func (a *WgpuAtlas) HandleDeviceLost(context *WgpuContext) {
 	})
 }
 
+// GetTile returns the cached tile for key without invoking a build closure.
+func (a *WgpuAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
+	a.mu.Lock()
+	tile, ok := a.state.Get(key)
+	a.mu.Unlock()
+	return tile, ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *WgpuAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()
@@ -294,9 +302,10 @@ func (t *wgpuAtlasTextures) uploadTexture(id gpui.AtlasTextureID, bounds gpui.Bo
 }
 
 func (t *wgpuAtlasTextures) flushUploads() {
-	uploads := t.pendingUploads
-	t.pendingUploads = nil
-	for _, upload := range uploads {
+	if len(t.pendingUploads) == 0 {
+		return
+	}
+	for _, upload := range t.pendingUploads {
 		texture, ok := t.storage.get(upload.id)
 		if !ok {
 			continue
@@ -326,6 +335,8 @@ func (t *wgpuAtlasTextures) flushUploads() {
 			},
 		)
 	}
+	clear(t.pendingUploads)
+	t.pendingUploads = t.pendingUploads[:0]
 }
 
 type wgpuAtlasStorage struct {
