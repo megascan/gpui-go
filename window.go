@@ -972,10 +972,6 @@ func (s *elementIDStack) globalID() GlobalElementID {
 	return globalElementIDWithHash(s.ids, s.hash())
 }
 
-func (s *elementIDStack) borrowedGlobalID() GlobalElementID {
-	return GlobalElementID{ids: s.ids, hash: s.hash()}
-}
-
 func (s elementIDStack) clone() elementIDStack {
 	return elementIDStack{ids: slices.Clone(s.ids), hashes: slices.Clone(s.hashes)}
 }
