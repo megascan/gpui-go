@@ -46,9 +46,11 @@ type layer struct {
 // The zero value is an empty scene.
 type Scene struct {
 	paintOperations []paintOperation
+	ops             sceneOps
 	primitiveBounds boundsTree[ScaledPixels]
 	layerStack      []int
 	layers          []layer
+	sortKeys        []sortInPlaceKey
 	// Shadows are the scene's shadows, in drawing order after Finish.
 	Shadows []Shadow
 	// Quads are the scene's quads, in drawing order after Finish.
@@ -74,6 +76,7 @@ type Scene struct {
 // Clear empties the scene, keeping its allocations.
 func (s *Scene) Clear() {
 	s.paintOperations = s.paintOperations[:0]
+	s.ops.clear()
 	s.primitiveBounds.clear()
 	s.layerStack = s.layerStack[:0]
 	s.layers = s.layers[:0]
@@ -96,7 +99,7 @@ func (s *Scene) insertAnimatedSprite(sprite MonochromeSprite, animation spriteAn
 	if t, ok := s.transform.Get(); ok {
 		animation.affine = Some(t.affine)
 	}
-	if s.tryInsertPrimitive(sprite.IntoPrimitive()) {
+	if s.insertMonochromeSpritePrimitive(sprite) {
 		s.animations = append(s.animations, animation)
 	}
 }
@@ -173,50 +176,49 @@ func (s *Scene) insertLayer(l layer) {
 	for _, r := range l.primitives {
 		for index := r.Start; index < r.End; index++ {
 			if op := s.paintOperations[index]; op.kind == paintOperationPrimitive {
-				s.pushPrimitive(op.primitive, order)
+				s.pushOp(op, order)
 			}
 		}
 	}
 }
 
 func (s *Scene) insertLayerAroundNativeViews(l layer) {
-	var part []Primitive
+	var part []paintOperation
 	for _, r := range l.primitives {
 		for index := r.Start; index < r.End; index++ {
 			op := s.paintOperations[index]
 			if op.kind != paintOperationPrimitive {
 				continue
 			}
-			primitive := op.primitive
-			if primitive.kind() == primitiveKindNativeView {
+			if op.primitive == primitiveKindNativeView {
 				taken := part
 				part = nil
 				s.insertLayerPart(taken)
-				s.insertLayerPart([]Primitive{primitive})
+				s.insertLayerPart([]paintOperation{op})
 			} else {
-				part = append(part, primitive)
+				part = append(part, op)
 			}
 		}
 	}
 	s.insertLayerPart(part)
 }
 
-func (s *Scene) insertLayerPart(primitives []Primitive) {
-	if len(primitives) == 0 {
+func (s *Scene) insertLayerPart(ops []paintOperation) {
+	if len(ops) == 0 {
 		return
 	}
-	bounds := clippedBounds(primitives[0])
+	bounds := s.opClippedBounds(ops[0])
 	maxKind := primitiveKindShadow
 	maxSharedKind := primitiveKindNativeView
-	for _, primitive := range primitives {
-		kind := primitive.kind()
-		bounds = bounds.Join(clippedBounds(primitive))
+	for _, op := range ops {
+		kind := op.primitive
+		bounds = bounds.Join(s.opClippedBounds(op))
 		maxKind = max(maxKind, kind)
 		maxSharedKind = min(maxSharedKind, kind.maxSharedKind())
 	}
 	order := s.primitiveBounds.insert(bounds, maxKind, maxSharedKind)
-	for _, primitive := range primitives {
-		s.pushPrimitive(primitive, order)
+	for _, op := range ops {
+		s.pushOp(op, order)
 	}
 }
 
@@ -225,20 +227,46 @@ func (s *Scene) InsertPrimitive(primitive IntoPrimitive) {
 	s.tryInsertPrimitive(primitive.IntoPrimitive())
 }
 
-func (s *Scene) insertQuadPrimitive(quad Quad) {
-	s.tryInsertPrimitive(PrimitiveQuad{quad})
+func (s *Scene) insertShadowPrimitive(shadow Shadow) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitiveShadow{shadow})
+	}
+	return s.insertShadow(shadow)
 }
 
-func (s *Scene) insertMonochromeSpritePrimitive(sprite MonochromeSprite) {
-	s.tryInsertPrimitive(PrimitiveMonochromeSprite{sprite})
+func (s *Scene) insertQuadPrimitive(quad Quad) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitiveQuad{quad})
+	}
+	return s.insertQuad(quad)
 }
 
-func (s *Scene) insertSubpixelSpritePrimitive(sprite SubpixelSprite) {
-	s.tryInsertPrimitive(PrimitiveSubpixelSprite{sprite})
+func (s *Scene) insertUnderlinePrimitive(underline Underline) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitiveUnderline{underline})
+	}
+	return s.insertUnderline(underline)
 }
 
-func (s *Scene) insertPolychromeSpritePrimitive(sprite PolychromeSprite) {
-	s.tryInsertPrimitive(PrimitivePolychromeSprite{sprite})
+func (s *Scene) insertMonochromeSpritePrimitive(sprite MonochromeSprite) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitiveMonochromeSprite{sprite})
+	}
+	return s.insertMonochromeSprite(sprite)
+}
+
+func (s *Scene) insertSubpixelSpritePrimitive(sprite SubpixelSprite) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitiveSubpixelSprite{sprite})
+	}
+	return s.insertSubpixelSprite(sprite)
+}
+
+func (s *Scene) insertPolychromeSpritePrimitive(sprite PolychromeSprite) bool {
+	if s.transform.IsSome() {
+		return s.tryInsertPrimitive(PrimitivePolychromeSprite{sprite})
+	}
+	return s.insertPolychromeSprite(sprite)
 }
 
 func (s *Scene) tryInsertPrimitive(primitive Primitive) bool {
@@ -247,68 +275,265 @@ func (s *Scene) tryInsertPrimitive(primitive Primitive) bool {
 			primitive = t.apply(primitive)
 		}
 	}
-	clipped := clippedBounds(primitive)
+	switch p := primitive.(type) {
+	case PrimitiveShadow:
+		return s.insertShadow(p.Shadow)
+	case PrimitiveQuad:
+		return s.insertQuad(p.Quad)
+	case PrimitivePath:
+		return s.insertPath(p.PaintedPath)
+	case PrimitiveUnderline:
+		return s.insertUnderline(p.Underline)
+	case PrimitiveMonochromeSprite:
+		return s.insertMonochromeSprite(p.MonochromeSprite)
+	case PrimitiveSubpixelSprite:
+		return s.insertSubpixelSprite(p.SubpixelSprite)
+	case PrimitivePolychromeSprite:
+		return s.insertPolychromeSprite(p.PolychromeSprite)
+	case PrimitiveSurface:
+		return s.insertSurface(p.PaintSurface)
+	case PrimitiveNativeView:
+		return s.insertNativeView(p.PaintNativeView)
+	}
+	return false
+}
+
+type sceneOps struct {
+	shadows           []Shadow
+	quads             []Quad
+	paths             []PaintedPath
+	underlines        []Underline
+	monochromeSprites []MonochromeSprite
+	subpixelSprites   []SubpixelSprite
+	polychromeSprites []PolychromeSprite
+	surfaces          []PaintSurface
+	nativeViews       []PaintNativeView
+}
+
+func clearOps[T any](ops *[]T) {
+	clear(*ops)
+	*ops = (*ops)[:0]
+}
+
+func (o *sceneOps) clear() {
+	clearOps(&o.shadows)
+	clearOps(&o.quads)
+	clearOps(&o.paths)
+	clearOps(&o.underlines)
+	clearOps(&o.monochromeSprites)
+	clearOps(&o.subpixelSprites)
+	clearOps(&o.polychromeSprites)
+	clearOps(&o.surfaces)
+	clearOps(&o.nativeViews)
+}
+
+func storeOp[T any](ops *[]T, value T) uint32 {
+	*ops = append(*ops, value)
+	return uint32(len(*ops) - 1)
+}
+
+func clipPrimitive(transformation TransformationMatrix, bounds Bounds[ScaledPixels], mask ContentMask[ScaledPixels]) Bounds[ScaledPixels] {
+	return transformation.transformBounds(bounds).Intersect(mask.Bounds)
+}
+
+func shadowClippedBounds(p *Shadow) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.PaintBounds(), p.ContentMask)
+}
+
+func quadClippedBounds(p *Quad) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.Bounds, p.ContentMask)
+}
+
+func pathClippedBounds(p *PaintedPath) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.bounds, p.paint.ContentMask)
+}
+
+func underlineClippedBounds(p *Underline) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.Bounds, p.ContentMask)
+}
+
+func monochromeSpriteClippedBounds(p *MonochromeSprite) Bounds[ScaledPixels] {
+	return clipPrimitive(p.Transformation, p.Bounds, p.ContentMask)
+}
+
+func subpixelSpriteClippedBounds(p *SubpixelSprite) Bounds[ScaledPixels] {
+	return clipPrimitive(p.Transformation, p.Bounds, p.ContentMask)
+}
+
+func polychromeSpriteClippedBounds(p *PolychromeSprite) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.Bounds, p.ContentMask)
+}
+
+func surfaceClippedBounds(p *PaintSurface) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.Bounds, p.ContentMask)
+}
+
+func nativeViewClippedBounds(p *PaintNativeView) Bounds[ScaledPixels] {
+	return clipPrimitive(TransformationMatrixUnit(), p.Bounds, p.ContentMask)
+}
+
+func (s *Scene) opClippedBounds(op paintOperation) Bounds[ScaledPixels] {
+	switch op.primitive {
+	case primitiveKindShadow:
+		return shadowClippedBounds(&s.ops.shadows[op.index])
+	case primitiveKindQuad:
+		return quadClippedBounds(&s.ops.quads[op.index])
+	case primitiveKindPath:
+		return pathClippedBounds(&s.ops.paths[op.index])
+	case primitiveKindUnderline:
+		return underlineClippedBounds(&s.ops.underlines[op.index])
+	case primitiveKindMonochromeSprite:
+		return monochromeSpriteClippedBounds(&s.ops.monochromeSprites[op.index])
+	case primitiveKindSubpixelSprite:
+		return subpixelSpriteClippedBounds(&s.ops.subpixelSprites[op.index])
+	case primitiveKindPolychromeSprite:
+		return polychromeSpriteClippedBounds(&s.ops.polychromeSprites[op.index])
+	case primitiveKindSurface:
+		return surfaceClippedBounds(&s.ops.surfaces[op.index])
+	case primitiveKindNativeView:
+		return nativeViewClippedBounds(&s.ops.nativeViews[op.index])
+	}
+	return Bounds[ScaledPixels]{}
+}
+
+func (s *Scene) insertShadow(p Shadow) bool {
+	clipped := shadowClippedBounds(&p)
 	if clipped.IsEmpty() {
 		return false
 	}
+	s.recordPrimitive(primitiveKindShadow, storeOp(&s.ops.shadows, p), clipped)
+	return true
+}
 
-	kind := primitive.kind()
+func (s *Scene) insertQuad(p Quad) bool {
+	clipped := quadClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindQuad, storeOp(&s.ops.quads, p), clipped)
+	return true
+}
+
+func (s *Scene) insertPath(p PaintedPath) bool {
+	clipped := pathClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindPath, storeOp(&s.ops.paths, p), clipped)
+	return true
+}
+
+func (s *Scene) insertUnderline(p Underline) bool {
+	clipped := underlineClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindUnderline, storeOp(&s.ops.underlines, p), clipped)
+	return true
+}
+
+func (s *Scene) insertMonochromeSprite(p MonochromeSprite) bool {
+	clipped := monochromeSpriteClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindMonochromeSprite, storeOp(&s.ops.monochromeSprites, p), clipped)
+	return true
+}
+
+func (s *Scene) insertSubpixelSprite(p SubpixelSprite) bool {
+	clipped := subpixelSpriteClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindSubpixelSprite, storeOp(&s.ops.subpixelSprites, p), clipped)
+	return true
+}
+
+func (s *Scene) insertPolychromeSprite(p PolychromeSprite) bool {
+	clipped := polychromeSpriteClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindPolychromeSprite, storeOp(&s.ops.polychromeSprites, p), clipped)
+	return true
+}
+
+func (s *Scene) insertSurface(p PaintSurface) bool {
+	clipped := surfaceClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindSurface, storeOp(&s.ops.surfaces, p), clipped)
+	return true
+}
+
+func (s *Scene) insertNativeView(p PaintNativeView) bool {
+	clipped := nativeViewClippedBounds(&p)
+	if clipped.IsEmpty() {
+		return false
+	}
+	s.recordPrimitive(primitiveKindNativeView, storeOp(&s.ops.nativeViews, p), clipped)
+	return true
+}
+
+func (s *Scene) recordPrimitive(kind primitiveKind, index uint32, clipped Bounds[ScaledPixels]) {
+	op := paintOperation{kind: paintOperationPrimitive, primitive: kind, index: index}
 	if len(s.layerStack) > 0 && s.layerStack[len(s.layerStack)-1] < len(s.layers) {
 		l := &s.layers[s.layerStack[len(s.layerStack)-1]]
 		l.bounds = l.bounds.Join(clipped)
 		l.maxKind = max(l.maxKind, kind)
 		l.maxSharedKind = min(l.maxSharedKind, kind.maxSharedKind())
 		l.hasNativeView = l.hasNativeView || kind == primitiveKindNativeView
-		index := len(s.paintOperations)
-		if n := len(l.primitives); n > 0 && l.primitives[n-1].End == index {
+		opIndex := len(s.paintOperations)
+		if n := len(l.primitives); n > 0 && l.primitives[n-1].End == opIndex {
 			l.primitives[n-1].End++
 		} else {
-			l.primitives = append(l.primitives, Range{Start: index, End: index + 1})
+			l.primitives = append(l.primitives, Range{Start: opIndex, End: opIndex + 1})
 		}
 	} else {
 		order := s.primitiveBounds.insert(clipped, kind, kind.maxSharedKind())
-		s.pushPrimitive(primitive, order)
+		s.pushOp(op, order)
 	}
-	s.paintOperations = append(s.paintOperations, paintOperation{kind: paintOperationPrimitive, primitive: primitive})
-	return true
+	s.paintOperations = append(s.paintOperations, op)
 }
 
-func (s *Scene) pushPrimitive(primitive Primitive, order DrawOrder) {
-	switch p := primitive.(type) {
-	case PrimitiveShadow:
-		shadow := p.Shadow
+func (s *Scene) pushOp(op paintOperation, order DrawOrder) {
+	switch op.primitive {
+	case primitiveKindShadow:
+		shadow := s.ops.shadows[op.index]
 		shadow.Order = order
 		s.Shadows = append(s.Shadows, shadow)
-	case PrimitiveQuad:
-		quad := p.Quad
+	case primitiveKindQuad:
+		quad := s.ops.quads[op.index]
 		quad.Order = order
 		s.Quads = append(s.Quads, quad)
-	case PrimitivePath:
-		path := p.PaintedPath
+	case primitiveKindPath:
+		path := s.ops.paths[op.index]
 		path.order = order
 		s.Paths = append(s.Paths, path)
-	case PrimitiveUnderline:
-		underline := p.Underline
+	case primitiveKindUnderline:
+		underline := s.ops.underlines[op.index]
 		underline.Order = order
 		s.Underlines = append(s.Underlines, underline)
-	case PrimitiveMonochromeSprite:
-		sprite := p.MonochromeSprite
+	case primitiveKindMonochromeSprite:
+		sprite := s.ops.monochromeSprites[op.index]
 		sprite.Order = order
 		s.MonochromeSprites = append(s.MonochromeSprites, sprite)
-	case PrimitiveSubpixelSprite:
-		sprite := p.SubpixelSprite
+	case primitiveKindSubpixelSprite:
+		sprite := s.ops.subpixelSprites[op.index]
 		sprite.Order = order
 		s.SubpixelSprites = append(s.SubpixelSprites, sprite)
-	case PrimitivePolychromeSprite:
-		sprite := p.PolychromeSprite
+	case primitiveKindPolychromeSprite:
+		sprite := s.ops.polychromeSprites[op.index]
 		sprite.Order = order
 		s.PolychromeSprites = append(s.PolychromeSprites, sprite)
-	case PrimitiveSurface:
-		surface := p.PaintSurface
+	case primitiveKindSurface:
+		surface := s.ops.surfaces[op.index]
 		surface.Order = order
 		s.Surfaces = append(s.Surfaces, surface)
-	case PrimitiveNativeView:
-		nativeView := p.PaintNativeView
+	case primitiveKindNativeView:
+		nativeView := s.ops.nativeViews[op.index]
 		nativeView.Order = order
 		s.NativeViews = append(s.NativeViews, nativeView)
 	}
@@ -321,12 +546,7 @@ func (s *Scene) Replay(r Range, prevScene *Scene) {
 	for _, operation := range prevScene.paintOperations[r.Start:r.End] {
 		switch operation.kind {
 		case paintOperationPrimitive:
-			if sprite, ok := operation.primitive.(PrimitiveMonochromeSprite); ok &&
-				uint64(sprite.Animation) < uint64(len(prevScene.animations)) {
-				s.insertAnimatedSprite(sprite.MonochromeSprite, prevScene.animations[sprite.Animation])
-			} else {
-				s.InsertPrimitive(operation.primitive)
-			}
+			s.replayOp(operation, prevScene)
 		case paintOperationStartLayer:
 			s.PushLayer()
 		case paintOperationEndLayer:
@@ -335,12 +555,40 @@ func (s *Scene) Replay(r Range, prevScene *Scene) {
 	}
 }
 
+func (s *Scene) replayOp(op paintOperation, prev *Scene) {
+	switch op.primitive {
+	case primitiveKindShadow:
+		s.insertShadow(prev.ops.shadows[op.index])
+	case primitiveKindQuad:
+		s.insertQuad(prev.ops.quads[op.index])
+	case primitiveKindPath:
+		s.insertPath(prev.ops.paths[op.index])
+	case primitiveKindUnderline:
+		s.insertUnderline(prev.ops.underlines[op.index])
+	case primitiveKindMonochromeSprite:
+		sprite := prev.ops.monochromeSprites[op.index]
+		if uint64(sprite.Animation) < uint64(len(prev.animations)) {
+			s.insertAnimatedSprite(sprite, prev.animations[sprite.Animation])
+		} else {
+			s.insertMonochromeSprite(sprite)
+		}
+	case primitiveKindSubpixelSprite:
+		s.insertSubpixelSprite(prev.ops.subpixelSprites[op.index])
+	case primitiveKindPolychromeSprite:
+		s.insertPolychromeSprite(prev.ops.polychromeSprites[op.index])
+	case primitiveKindSurface:
+		s.insertSurface(prev.ops.surfaces[op.index])
+	case primitiveKindNativeView:
+		s.insertNativeView(prev.ops.nativeViews[op.index])
+	}
+}
+
 // Finish sorts the primitives into drawing order; call it once painting is done.
 func (s *Scene) Finish() {
 	if gpuiutil.DebugAssertions && len(s.layerStack) != 0 {
 		panic("unbalanced scene layers")
 	}
-	keys := &[]sortInPlaceKey{}
+	keys := &s.sortKeys
 	sortInPlace(s.Shadows, keys, func(shadow *Shadow) (uint32, uint32) { return shadow.Order, 0 })
 	sortInPlace(s.Quads, keys, func(quad *Quad) (uint32, uint32) { return quad.Order, 0 })
 	slices.SortStableFunc(s.Paths, func(a, b PaintedPath) int { return cmp.Compare(a.order, b.order) })
@@ -389,14 +637,7 @@ func (s *Scene) keepFirstPaintedNativeViews() {
 		hitboxID HitboxID
 	}
 	var firstPainted []firstPaintedView
-	for _, operation := range s.paintOperations {
-		if operation.kind != paintOperationPrimitive {
-			continue
-		}
-		nativeView, ok := operation.primitive.(PrimitiveNativeView)
-		if !ok {
-			continue
-		}
+	for _, nativeView := range s.ops.nativeViews {
 		if !slices.ContainsFunc(firstPainted, func(v firstPaintedView) bool { return v.id == nativeView.ID }) {
 			firstPainted = append(firstPainted, firstPaintedView{id: nativeView.ID, hitboxID: nativeView.HitboxID})
 		}
@@ -523,7 +764,8 @@ const (
 
 type paintOperation struct {
 	kind      paintOperationKind
-	primitive Primitive
+	primitive primitiveKind
+	index     uint32
 }
 
 // Primitive is one painted primitive: a PrimitiveShadow, PrimitiveQuad, PrimitivePath,
@@ -707,11 +949,6 @@ func (p PrimitiveSurface) IntoPrimitive() Primitive { return p }
 // IntoPrimitive returns p.
 func (p PrimitiveNativeView) IntoPrimitive() Primitive { return p }
 
-func clippedBounds(p Primitive) Bounds[ScaledPixels] {
-	transformation := p.transformation()
-	return transformation.transformBounds(p.Bounds()).Intersect(p.ContentMask().Bounds)
-}
-
 type batchIterator struct {
 	scene                  *Scene
 	shadowsStart           int
@@ -742,6 +979,11 @@ func orderAndKindLess(order uint32, kind primitiveKind, maxOrder uint32, maxKind
 	return order < maxOrder || (order == maxOrder && kind < maxKind)
 }
 
+func batchOrderLess(a, b batchOrderAndKind) bool {
+	ao, bo := a.sortOrder(), b.sortOrder()
+	return ao < bo || (ao == bo && a.kind < b.kind)
+}
+
 func peekOrder[T any](items []T, start int, order func(*T) DrawOrder, kind primitiveKind) batchOrderAndKind {
 	if start < len(items) {
 		return batchOrderAndKind{order: order(&items[start]), some: true, kind: kind}
@@ -762,15 +1004,18 @@ func (it *batchIterator) next() (PrimitiveBatch, bool) {
 		peekOrder(s.Surfaces, it.surfacesStart, func(v *PaintSurface) DrawOrder { return v.Order }, primitiveKindSurface),
 		peekOrder(s.NativeViews, it.nativeViewsStart, func(v *PaintNativeView) DrawOrder { return v.Order }, primitiveKindNativeView),
 	}
-	slices.SortFunc(ordersAndKinds[:], func(a, b batchOrderAndKind) int {
-		if c := cmp.Compare(a.sortOrder(), b.sortOrder()); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.kind, b.kind)
-	})
-
 	first := ordersAndKinds[0]
 	second := ordersAndKinds[1]
+	if batchOrderLess(second, first) {
+		first, second = second, first
+	}
+	for _, candidate := range ordersAndKinds[2:] {
+		if batchOrderLess(candidate, first) {
+			first, second = candidate, first
+		} else if batchOrderLess(candidate, second) {
+			second = candidate
+		}
+	}
 	if !first.some {
 		return nil, false
 	}
@@ -1437,9 +1682,8 @@ func (s *Scene) mark() sceneMark {
 
 func (s *Scene) updateQuads(from, to sceneMark, f func(quad *Quad)) {
 	for i := from.operations; i < to.operations; i++ {
-		if quad, ok := s.paintOperations[i].primitive.(PrimitiveQuad); ok {
-			f(&quad.Quad)
-			s.paintOperations[i].primitive = quad
+		if op := s.paintOperations[i]; op.kind == paintOperationPrimitive && op.primitive == primitiveKindQuad {
+			f(&s.ops.quads[op.index])
 		}
 	}
 	for i := from.quads; i < to.quads; i++ {
@@ -1449,7 +1693,7 @@ func (s *Scene) updateQuads(from, to sceneMark, f func(quad *Quad)) {
 
 func (s *Scene) anyPrimitiveSince(from sceneMark, f func(bounds Bounds[ScaledPixels]) bool) bool {
 	for _, operation := range s.paintOperations[from.operations:] {
-		if operation.kind == paintOperationPrimitive && f(clippedBounds(operation.primitive)) {
+		if operation.kind == paintOperationPrimitive && f(s.opClippedBounds(operation)) {
 			return true
 		}
 	}

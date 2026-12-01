@@ -1213,7 +1213,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 	w.invalidator.debugAssertPaint()
 	underline := w.underline(origin, width, style)
 	if len(exclusions) == 0 {
-		w.nextFrame.scene.InsertPrimitive(underline)
+		w.nextFrame.scene.insertUnderlinePrimitive(underline)
 		return
 	}
 
@@ -1231,7 +1231,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 		}
 	}
 	if len(spans) == 0 {
-		w.nextFrame.scene.InsertPrimitive(underline)
+		w.nextFrame.scene.insertUnderlinePrimitive(underline)
 		return
 	}
 	slices.SortFunc(spans, func(a, b ScaledPixelsRange) int { return cmp.Compare(a.Start, b.Start) })
@@ -1241,7 +1241,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 		span.ContentMask = ContentMask[ScaledPixels]{
 			Bounds: BoundsFromCorners(NewPoint(start, bounds.Top()), NewPoint(end, bounds.Bottom())),
 		}
-		w.nextFrame.scene.InsertPrimitive(span)
+		w.nextFrame.scene.insertUnderlinePrimitive(span)
 	}
 	start := bounds.Left()
 	for _, exclusion := range spans {
@@ -1635,7 +1635,7 @@ func (w *Window) drawRoots(cx *App) {
 		tooltipElement = w.prepaintTooltip(cx)
 	}
 
-	w.mouseHitTest = w.nextFrame.hitTest(w.mousePosition)
+	w.nextFrame.hitTestInto(w.mousePosition, &w.mouseHitTest)
 
 	if profilerFeatureEnabled {
 		paintStart = scheduler.InstantNow()
@@ -2363,7 +2363,7 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			primitive.CornerRadii = cornerRadii.Scale(scaleFactor).ClampRadiiForQuadSize(element.Size)
 			primitive.Inset = shadowOutsideOnly
 		}
-		w.nextFrame.scene.InsertPrimitive(primitive)
+		w.nextFrame.scene.insertShadowPrimitive(primitive)
 	}
 }
 
@@ -2396,7 +2396,7 @@ func (w *Window) PaintInsetShadows(bounds Bounds[Pixels], cornerRadii Corners[Pi
 		}
 		hole := bounds.Add(shadow.Offset).Dilate(-shadow.Spread)
 		holeCornerRadii := spreadCornerRadii(cornerRadii, -shadow.Spread)
-		w.nextFrame.scene.InsertPrimitive(Shadow{
+		w.nextFrame.scene.insertShadowPrimitive(Shadow{
 			Order:            0,
 			BlurRadius:       shadow.Blur.Scale(scaleFactor),
 			Bounds:           elementBounds,
@@ -2534,7 +2534,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 	path, contentMask := w.transformPath(path, w.ContentMask())
 	painted := NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()))
 	painted.paint.Aliased = w.elementAliased()
-	w.nextFrame.scene.InsertPrimitive(painted)
+	w.nextFrame.scene.insertPath(painted)
 }
 
 // PaintUnderline paints an underline into the scene for the next frame; call it only during
@@ -2542,7 +2542,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 func (w *Window) PaintUnderline(origin Point[Pixels], width Pixels, style UnderlineStyle) {
 	w.invalidator.debugAssertPaint()
 	underline := w.underline(origin, width, style)
-	w.nextFrame.scene.InsertPrimitive(underline)
+	w.nextFrame.scene.insertUnderlinePrimitive(underline)
 }
 
 // PaintStrikethrough paints a strikethrough into the scene for the next frame; call it only
@@ -2558,7 +2558,7 @@ func (w *Window) PaintStrikethrough(origin Point[Pixels], width Pixels, style St
 	}
 	opacity := w.elementOpacity()
 
-	w.nextFrame.scene.InsertPrimitive(Underline{
+	w.nextFrame.scene.insertUnderlinePrimitive(Underline{
 		Order:       0,
 		Aliased:     w.elementAliased(),
 		Bounds:      bounds,
@@ -2581,9 +2581,52 @@ func devicePixelsToScaled(d DevicePixels) ScaledPixels {
 // during paint. Prefer ShapedLine.Paint or WrappedLine.Paint.
 func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID, fontSize Pixels, color Hsla) error {
 	w.invalidator.debugAssertPaint()
+	return w.paintGlyph(origin, fontID, glyphID, fontSize, color, w.glyphPaintContext(), w.shouldUseSubpixelRendering(fontID, fontSize))
+}
 
-	elementOpacity := w.elementOpacity()
-	scaleFactor := w.ScaleFactor()
+type glyphPaintContext struct {
+	scaleFactor    float32
+	elementOpacity float32
+	contentMask    ContentMask[ScaledPixels]
+	tiles          atlasTileGetter
+}
+
+func (w *Window) glyphPaintContext() glyphPaintContext {
+	tiles, _ := w.spriteAtlas.(atlasTileGetter)
+	return glyphPaintContext{
+		scaleFactor:    w.ScaleFactor(),
+		elementOpacity: w.elementOpacity(),
+		contentMask:    w.snappedContentMask(),
+		tiles:          tiles,
+	}
+}
+
+func (w *Window) glyphTile(params RenderGlyphParams, tiles atlasTileGetter) (AtlasTile, error) {
+	key := AtlasKeyFromGlyph(params)
+	if tiles != nil {
+		if tile, ok := tiles.GetTile(key); ok {
+			return tile, nil
+		}
+	}
+	tile, ok, err := w.spriteAtlas.GetOrInsertWith(key, func() (Size[DevicePixels], []byte, bool, error) {
+		size, bytes, err := w.TextSystem().rasterizeGlyph(params)
+		if err != nil {
+			return Size[DevicePixels]{}, nil, false, err
+		}
+		return size, bytes, true, nil
+	})
+	if err != nil {
+		return AtlasTile{}, err
+	}
+	if !ok {
+		panic("Callback above only errors or returns Some")
+	}
+	return tile, nil
+}
+
+func (w *Window) paintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID, fontSize Pixels, color Hsla, ctx glyphPaintContext, subpixelRendering bool) error {
+	elementOpacity := ctx.elementOpacity
+	scaleFactor := ctx.scaleFactor
 	glyphOrigin := origin.Scale(scaleFactor)
 
 	quantizedOrigin := NewPoint(
@@ -2595,7 +2638,6 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		Y: saturatingF32ToU8(fract32(quantizedOrigin.Y) * float32(SubpixelVariantsY)),
 	}
 	integerOrigin := quantizedOrigin.Map(func(c float32) ScaledPixels { return ScaledPixels(float32(math.Trunc(float64(c)))) })
-	subpixelRendering := w.shouldUseSubpixelRendering(fontID, fontSize)
 	dilation := w.TextSystem().glyphDilationForColor(color)
 	params := RenderGlyphParams{
 		FontID:            fontID,
@@ -2613,24 +2655,15 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		return err
 	}
 	if !rasterBounds.IsZero() {
-		tile, ok, err := w.spriteAtlas.GetOrInsertWith(AtlasKeyFromGlyph(params), func() (Size[DevicePixels], []byte, bool, error) {
-			size, bytes, err := w.TextSystem().rasterizeGlyph(params)
-			if err != nil {
-				return Size[DevicePixels]{}, nil, false, err
-			}
-			return size, bytes, true, nil
-		})
+		tile, err := w.glyphTile(params, ctx.tiles)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			panic("Callback above only errors or returns Some")
 		}
 		bounds := Bounds[ScaledPixels]{
 			Origin: integerOrigin.Add(rasterBounds.Origin.Map(devicePixelsToScaled)),
 			Size:   tile.Bounds.Size.Map(devicePixelsToScaled),
 		}
-		contentMask := w.snappedContentMask()
+		contentMask := ctx.contentMask
 
 		if subpixelRendering {
 			w.nextFrame.scene.insertSubpixelSpritePrimitive(SubpixelSprite{
@@ -2698,18 +2731,10 @@ func (w *Window) PaintEmoji(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		return err
 	}
 	if !rasterBounds.IsZero() {
-		tile, ok, err := w.spriteAtlas.GetOrInsertWith(AtlasKeyFromGlyph(params), func() (Size[DevicePixels], []byte, bool, error) {
-			size, bytes, err := w.TextSystem().rasterizeGlyph(params)
-			if err != nil {
-				return Size[DevicePixels]{}, nil, false, err
-			}
-			return size, bytes, true, nil
-		})
+		tiles, _ := w.spriteAtlas.(atlasTileGetter)
+		tile, err := w.glyphTile(params, tiles)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			panic("Callback above only errors or returns Some")
 		}
 
 		bounds := Bounds[ScaledPixels]{

@@ -1817,6 +1817,16 @@ func NewAtlasState[B AtlasBackend](backend B) *AtlasState[B] {
 	}
 }
 
+type atlasTileGetter interface {
+	GetTile(key AtlasKey) (AtlasTile, bool)
+}
+
+// Get returns the key's tile if present.
+func (s *AtlasState[B]) Get(key AtlasKey) (AtlasTile, bool) {
+	tile, ok := s.tilesByKey[key]
+	return tile, ok
+}
+
 // Contains reports whether the state holds a tile for the key.
 func (s *AtlasState[B]) Contains(key AtlasKey) bool {
 	_, ok := s.tilesByKey[key]
@@ -1900,6 +1910,13 @@ func (b *HeadlessAtlasBackend) Insert(kind AtlasTextureKind, size Size[DevicePix
 
 // Remove frees nothing.
 func (b *HeadlessAtlasBackend) Remove(tile AtlasTile) {}
+
+// GetTile returns the cached tile for key without invoking a build closure.
+func (a *HeadlessAtlas) GetTile(key AtlasKey) (AtlasTile, bool) {
+	state := a.lock()
+	defer a.mu.Unlock()
+	return state.Get(key)
+}
 
 // GetOrInsertWith returns the key's tile, building it on a miss.
 func (a *HeadlessAtlas) GetOrInsertWith(key AtlasKey, build AtlasBuildFunc) (AtlasTile, bool, error) {

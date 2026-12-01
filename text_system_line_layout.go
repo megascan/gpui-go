@@ -522,6 +522,8 @@ func (c *LineLayoutCache) finishFrame() {
 	currentFrame := &c.state.currentFrame
 	clear(currentFrame.lines)
 	clear(currentFrame.wrappedLines)
+	clear(currentFrame.usedLines)
+	clear(currentFrame.usedWrappedLines)
 	currentFrame.usedLines = currentFrame.usedLines[:0]
 	currentFrame.usedWrappedLines = currentFrame.usedWrappedLines[:0]
 }
@@ -627,26 +629,35 @@ type FontRun struct {
 type lineLayoutCacheKey struct {
 	text       string
 	fontSize   Pixels
-	runs       string
+	runCount   int
+	firstRun   FontRun
+	extraRuns  string
 	wrapWidth  Option[Pixels]
 	maxLines   Option[int]
 	forceWidth Option[Pixels]
 }
 
 func newLineLayoutCacheKey(text string, fontSize Pixels, runs []FontRun, wrapWidth Option[Pixels], maxLines Option[int], forceWidth Option[Pixels]) lineLayoutCacheKey {
-	encoded := make([]byte, 0, len(runs)*16)
-	for _, run := range runs {
-		encoded = binary.LittleEndian.AppendUint64(encoded, uint64(run.Len))
-		encoded = binary.LittleEndian.AppendUint64(encoded, uint64(run.FontID))
-	}
-	return lineLayoutCacheKey{
+	key := lineLayoutCacheKey{
 		text:       text,
 		fontSize:   fontSize,
-		runs:       string(encoded),
+		runCount:   len(runs),
 		wrapWidth:  canonicalOptionPixels(wrapWidth),
 		maxLines:   OptionFrom(maxLines.Get()),
 		forceWidth: canonicalOptionPixels(forceWidth),
 	}
+	if len(runs) > 0 {
+		key.firstRun = runs[0]
+	}
+	if len(runs) > 1 {
+		encoded := make([]byte, 0, (len(runs)-1)*16)
+		for _, run := range runs[1:] {
+			encoded = binary.LittleEndian.AppendUint64(encoded, uint64(run.Len))
+			encoded = binary.LittleEndian.AppendUint64(encoded, uint64(run.FontID))
+		}
+		key.extraRuns = string(encoded)
+	}
+	return key
 }
 
 func canonicalOptionPixels(o Option[Pixels]) Option[Pixels] {
