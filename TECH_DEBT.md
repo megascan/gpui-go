@@ -21,8 +21,21 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | MOTION-OVERLAYS | root, platform, shaders | gaps in the Elf #2/#14/#18/#19/#20 fixes (transforms, presence, tooltips, reduce motion, clipped shadows) |
 | FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 | ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
+| PERF-REVIEW | root, render/wgpu, platform | rejected or deferred parts of the 2026-12-01 perf/optimizations review |
 | WL-DEBUG | internal/linux/wl | `WAYLAND_DEBUG=client` crashes at registry Bind |
 | FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
+
+## PERF-REVIEW
+
+Review of `origin/perf/optimizations` (3 commits, based on old main), ported onto dev as perf/review-port. Rejected, do not re-apply without the fix named:
+- Linux `Ping` coalescing with an atomic flag: `drain` cleared the flag before reading the eventfd, so a `Ping` landing between the two left the flag set with the fd empty and every later `Ping` was skipped (lost wake-up, frozen loop). Needs the flag cleared only after a read that saw zero pending pings.
+- Atlas `GetOrInsertWith` building outside the lock (wgpu/Metal/DirectX): no concurrent callers to win from, and it lost `AtlasState`'s "empty build is not cached" rule.
+- `gammaUploaded`: skipped the 32-byte gamma write per frame but did not reset on device loss or renderer recreation.
+- `borrowedGlobalID` in `WithGlobalID`: aliased the element-ID stack, so any callee storing the `GlobalElementID` was corrupted on the next push.
+- UniformList measuring once per frame: deviates from upstream (`measure_item` in both request_layout and prepaint); no benchmark covers it.
+Known limits of what was kept:
+- Asset-cache trim now drops evicted `RenderImage` atlas tiles (deferred to the next effect flush, because the drawing window is leased during trim). A cached view that replays an old paint without calling `UseAsset` can then reference a freed tile; the same holds for upstream `drop_image` and `ImageCache` eviction.
+- `debugCallerSourceLocation` only saves the stack walk with `-tags gpui_release`; Elf builds without it.
 
 ## WL-DEBUG
 
@@ -294,7 +307,7 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 - path_winding.go: upstream's `thread_local!` BINNER scratch is a `sync.Pool` of `*pathBinner`; same reuse, but a binner can move between goroutines and the pool may drop it under GC pressure.
 - path_winding.go: `listed` is an `iter.Seq` closure per cell; upstream's iterator is allocation-free. Profile once the wgpu renderer draws real paths.
-- scene.go: `Primitive` values are interfaces, so every inserted primitive is boxed (one allocation); upstream stores the enum inline. Hot paint paths use `insertQuadPrimitive` / `insert*SpritePrimitive` to avoid a second box through `IntoPrimitive`; other `InsertPrimitive` callers still box twice.
+- scene.go: primitives are stored unboxed in typed slices; only `InsertPrimitive` callers (public API, surfaces, native views, debug overlay) and primitives painted under an element transform still box once.
 - Frame cost after D-LAYOUTCACHE (Elf, 200 Hz, one pulsing element): about 44% of a core, of which wgpu/driver submit+present about 0.6 ms/frame, GC about 10% (each `NewDiv` allocates a 2.4 KB `Div`, 40% of allocated bytes; small live heaps make GC run ~25x/s). Next levers: shrink or pool `Div`/`Interactivity`, skip redraw work for unchanged frames.
 - path_builder.go: strokes use xo/okage/path, a port of tiny-skia-path 0.12.0, while upstream locks 0.11.4. Diffed stroker.rs, dash.rs, path.rs, path_builder.rs, path_geometry.rs and scalar.rs between the two: only lifetimes, derives and one unused helper differ, no behaviour.
 - path_builder.go: `Transform`'s constructors (`TransformTranslation`, `TransformRotation`, ...) and `Angle` live in internal/lyon/geom, so code outside the module can build a `Transform` only as a composite literal (`gpui.Transform{M11: ...}`) or through `PathBuilder.Translate` / `Scale` / `Rotate`. Upstream users call euclid directly.
