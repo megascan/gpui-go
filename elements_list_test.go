@@ -1117,3 +1117,314 @@ func TestList_ScrollAfterRemeasureClampsToShrunkItemHeight(t *testing.T) {
 		}
 	})
 }
+
+func TestList_WithEstimatedHeightSurvivesResizeAndSplice(t *testing.T) {
+	listTestRun(t, func(t *testing.T, cx *VisualTestContext) {
+		estimate := func(ix int) Pixels {
+			if ix%2 == 0 {
+				return Px(30.)
+			}
+			return Px(50.)
+		}
+		state := NewListState(10, ListAlignmentTop, Px(0.)).WithEstimatedHeight(estimate)
+
+		render := func(index int, _ *Window, _ *App) AnyElement {
+			return NewDiv().H(estimate(index)).WFull().IntoAnyElement()
+		}
+		view := listTestUpdateR(cx, func(cx *App) Entity[listTestClosureView] {
+			return listTestNewView(cx, state, render)
+		})
+
+		listTestDrawView(cx, NewSize(Px(100.), Px(100.)), func(*App) Entity[listTestClosureView] { return view.Clone() })
+		if got := state.MaxOffsetForScrollbar().Y; got != Px(300.) {
+			t.Fatalf("initial max offset = %v, want 300", got)
+		}
+
+		listTestDrawView(cx, NewSize(Px(200.), Px(100.)), func(*App) Entity[listTestClosureView] { return view.Clone() })
+		if got := state.MaxOffsetForScrollbar().Y; got != Px(300.) {
+			t.Fatalf("max offset after width resize = %v, want 300", got)
+		}
+
+		state.Splice(Range{Start: 10, End: 10}, 2)
+		if got := state.MaxOffsetForScrollbar().Y; got != Px(380.) {
+			t.Fatalf("max offset after splice = %v, want 380", got)
+		}
+
+		state.Reset(4)
+		listTestDrawView(cx, NewSize(Px(200.), Px(100.)), func(*App) Entity[listTestClosureView] { return view })
+		if got := state.MaxOffsetForScrollbar().Y; got != Px(60.) {
+			t.Fatalf("max offset after reset = %v, want 60", got)
+		}
+
+		uniform := NewListState(10, ListAlignmentTop, Px(0.)).WithUniformItemHeight(Px(40.))
+		uniformView := listTestUpdateR(cx, func(cx *App) Entity[listTestClosureView] {
+			return listTestNewView(cx, uniform, func(int, *Window, *App) AnyElement {
+				return NewDiv().H(Px(40.)).WFull().IntoAnyElement()
+			})
+		})
+		listTestDrawView(cx, NewSize(Px(100.), Px(100.)), func(*App) Entity[listTestClosureView] { return uniformView.Clone() })
+		listTestDrawView(cx, NewSize(Px(250.), Px(100.)), func(*App) Entity[listTestClosureView] { return uniformView })
+		if got := uniform.MaxOffsetForScrollbar().Y; got != Px(300.) {
+			t.Fatalf("uniform max offset after width resize = %v, want 300", got)
+		}
+	})
+}
+
+func TestList_SyncCountPreservesMeasuredHeights(t *testing.T) {
+	listTestRun(t, func(t *testing.T, cx *VisualTestContext) {
+		state := NewListState(4, ListAlignmentTop, Px(0.)).WithEstimatedHeight(func(int) Pixels { return Px(20.) })
+		defer state.Release()
+
+		listTestDrawList(state, 200., func(index int) AnyElement {
+			return NewDiv().H(Px(float32(30 + index*10))).WFull().IntoAnyElement()
+		}, cx)
+
+		state.SyncCount(4)
+		if got := state.ItemCount(); got != 4 {
+			t.Fatalf("same count = %d, want 4", got)
+		}
+
+		state.SyncCount(6)
+		if got := state.ItemCount(); got != 6 {
+			t.Fatalf("grown count = %d, want 6", got)
+		}
+		if got := state.inner.items.Summary().renderedCount; got != 4 {
+			t.Fatalf("rendered count after grow = %d, want 4 preserved", got)
+		}
+		if got := state.inner.items.Summary().height; got != Px(30+40+50+60+20+20) {
+			t.Fatalf("total height after grow = %v, want 220", got)
+		}
+
+		state.SyncCount(2)
+		if got := state.ItemCount(); got != 2 {
+			t.Fatalf("shrunk count = %d, want 2", got)
+		}
+		if got := state.inner.items.Summary().renderedCount; got != 2 {
+			t.Fatalf("rendered count after shrink = %d, want 2 preserved", got)
+		}
+		if got := state.inner.items.Summary().height; got != Px(70.) {
+			t.Fatalf("total height after shrink = %v, want 70", got)
+		}
+
+		focusState := NewListState(0, ListAlignmentTop, Px(0.))
+		defer focusState.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			focusState.SpliceFocusable(Range{Start: 0, End: 0}, Some(cx.FocusHandle()), Some(cx.FocusHandle()), Some(cx.FocusHandle()))
+		})
+		focusState.SyncCount(1)
+		if got := focusState.ItemCount(); got != 1 {
+			t.Fatalf("focusable shrunk count = %d, want 1", got)
+		}
+	})
+}
+
+func TestList_ScrollToItemStrategiesAndOffset(t *testing.T) {
+	listTestRun(t, func(t *testing.T, cx *VisualTestContext) {
+		heights := func(ix int) float32 {
+			switch ix % 3 {
+			case 0:
+				return 30
+			case 1:
+				return 50
+			default:
+				return 40
+			}
+		}
+
+		runCase := func(name string, setup func(ListState), action func(ListState), target int, wantTop, wantBottom Pixels) {
+			t.Helper()
+			state := NewListState(20, ListAlignmentTop, Px(0.))
+			var painted []listTestPainted
+			draw := func() {
+				painted = painted[:0]
+				listTestDrawList(state, 200., func(index int) AnyElement {
+					return listTestPaintedItem(index, heights(index), &painted)
+				}, cx)
+			}
+			if setup != nil {
+				setup(state)
+				draw()
+			}
+			action(state)
+			draw()
+			got := listTestFind(painted, target)
+			want := Some(listTestPainted{target, wantTop, wantBottom})
+			if got != want {
+				t.Fatalf("%s: item %d painted %v, want %v (all=%v)", name, target, got, want, painted)
+			}
+		}
+
+		runCase("top", nil, func(s ListState) { s.ScrollToItem(8, ScrollStrategyTop) }, 8, Px(0.), Px(40.))
+		runCase("top with offset", nil, func(s ListState) { s.ScrollToItemWithOffset(8, ScrollStrategyTop, Px(20.)) }, 8, Px(20.), Px(60.))
+		runCase("center", nil, func(s ListState) { s.ScrollToItem(8, ScrollStrategyCenter) }, 8, Px(80.), Px(120.))
+		runCase("center with offset", nil, func(s ListState) { s.ScrollToItemWithOffset(8, ScrollStrategyCenter, Px(20.)) }, 8, Px(90.), Px(130.))
+		runCase("bottom", nil, func(s ListState) { s.ScrollToItem(8, ScrollStrategyBottom) }, 8, Px(160.), Px(200.))
+		runCase("bottom with offset", nil, func(s ListState) { s.ScrollToItemWithOffset(8, ScrollStrategyBottom, Px(20.)) }, 8, Px(140.), Px(180.))
+
+		runCase("nearest already visible", nil, func(s ListState) {
+			s.ScrollTo(listTestOffset(0, 0.))
+		}, 1, Px(30.), Px(80.))
+		runCase("nearest visible stays put", func(s ListState) {
+			s.ScrollTo(listTestOffset(0, 0.))
+		}, func(s ListState) {
+			s.ScrollToItem(1, ScrollStrategyNearest)
+		}, 1, Px(30.), Px(80.))
+		runCase("nearest below aligns bottom", func(s ListState) {
+			s.ScrollTo(listTestOffset(0, 0.))
+		}, func(s ListState) {
+			s.ScrollToItem(10, ScrollStrategyNearest)
+		}, 10, Px(150.), Px(200.))
+		runCase("nearest above aligns top", func(s ListState) {
+			s.ScrollTo(listTestOffset(10, 0.))
+		}, func(s ListState) {
+			s.ScrollToItem(3, ScrollStrategyNearest)
+		}, 3, Px(0.), Px(30.))
+	})
+}
+
+func TestList_GapSpacingAndStylePaint(t *testing.T) {
+	listTestRun(t, func(t *testing.T, cx *VisualTestContext) {
+		state := NewListState(5, ListAlignmentTop, Px(0.)).MeasureAll()
+		var painted []listTestPainted
+		bgColor := Red()
+
+		listTestDrawView(cx, NewSize(Px(100.), Px(80.)), func(cx *App) Entity[listTestClosureView] {
+			return cx.New(func(*Context[listTestClosureView]) *listTestClosureView {
+				return &listTestClosureView{render: func(*Window, *Context[listTestClosureView]) IntoElement {
+					return NewList(state, func(ix int, _ *Window, _ *App) AnyElement {
+						return listTestPaintedItem(ix, 20., &painted)
+					}).WFull().HFull().GapY(Px(10.)).Bg(bgColor)
+				}}
+			})
+		})
+
+		wantPainted := []listTestPainted{
+			{0, Px(0.), Px(20.)},
+			{1, Px(30.), Px(50.)},
+			{2, Px(60.), Px(80.)},
+		}
+		if !slices.Equal(painted, wantPainted) {
+			t.Fatalf("painted with gap = %v, want %v", painted, wantPainted)
+		}
+		if got := state.MaxOffsetForScrollbar().Y; got != Px(60.) {
+			t.Fatalf("max offset with 5x20 + 4x10 gap in 80px viewport = %v, want 60", got)
+		}
+		if b, ok := state.BoundsForItem(2); !ok || b.Top() != Px(60.) || b.Bottom() != Px(80.) {
+			t.Fatalf("BoundsForItem(2) = %v %v, want [60, 80]", b, ok)
+		}
+
+		hasBgQuad := cx.UpdateR(func(window *Window, _ *App) bool {
+			for _, q := range window.PaintedQuads() {
+				if q.Background.solid.H == bgColor.H && q.Background.solid.S == bgColor.S && q.Background.solid.L == bgColor.L {
+					return true
+				}
+			}
+			return false
+		})
+		if !hasBgQuad {
+			t.Fatal("List.Paint did not paint styled Bg quad")
+		}
+
+		painted = painted[:0]
+		state.ScrollBy(Px(30.))
+		listTestDrawView(cx, NewSize(Px(100.), Px(80.)), func(cx *App) Entity[listTestClosureView] {
+			return cx.New(func(*Context[listTestClosureView]) *listTestClosureView {
+				return &listTestClosureView{render: func(*Window, *Context[listTestClosureView]) IntoElement {
+					return NewList(state, func(ix int, _ *Window, _ *App) AnyElement {
+						return listTestPaintedItem(ix, 20., &painted)
+					}).WFull().HFull().GapY(Px(10.)).Bg(bgColor)
+				}}
+			})
+		})
+		if got := listTestFirst(painted); got != Some(listTestPainted{1, Px(0.), Px(20.)}) {
+			t.Fatalf("first painted after ScrollBy(30) with gap = %v, want item 1 at [0, 20]", got)
+		}
+	})
+}
+
+type listFocusRevealView struct {
+	state   ListState
+	handles []FocusHandle
+}
+
+func (v *listFocusRevealView) Drop(*App) {
+	v.state.Release()
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *listFocusRevealView) Render(*Window, *Context[listFocusRevealView]) IntoElement {
+	return NewDiv().Size(Px(200.)).Child(
+		NewList(v.state, func(ix int, _ *Window, _ *App) AnyElement {
+			return NewDiv().H(Px(40.)).WFull().TrackFocus(v.handles[ix]).IntoAnyElement()
+		}).W(Px(200.)).H(Px(120.)).GapY(Px(10.)),
+	)
+}
+
+func TestList_FocusRevealScrollsIntoView(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[listFocusRevealView]) *listFocusRevealView {
+			state := NewListState(0, ListAlignmentTop, Px(0.))
+			handles := make([]FocusHandle, 8)
+			opts := make([]Option[FocusHandle], 8)
+			for i := range handles {
+				handles[i] = cx.FocusHandle().WithTabStop(true)
+				opts[i] = Some(handles[i].Clone())
+			}
+			state.SpliceFocusable(Range{Start: 0, End: 0}, opts...)
+			return &listFocusRevealView{state: state, handles: handles}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		scrollTopPx := func() Pixels {
+			return cx.UpdateR(func(_ *Window, cx *App) Pixels {
+				return -view.Read(cx).state.ScrollPxOffsetForScrollbar().Y
+			})
+		}
+
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).handles[2], cx) })
+		cx.RunUntilParked()
+		if got := scrollTopPx(); got != Px(0.) {
+			t.Fatalf("mouse-modality focus scrolled list to %v, want 0", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) { window.ScrollIntoView(view.Read(cx).handles[2]) })
+		cx.RunUntilParked()
+		if got := scrollTopPx(); got != Px(20.) {
+			t.Fatalf("ScrollIntoView on clipped item 2 scrolled to %v, want 20", got)
+		}
+
+		cx.SimulateKeystrokes("shift-tab")
+		if got := scrollTopPx(); got != Px(20.) {
+			t.Fatalf("shift-tab to visible item 1 scrolled to %v, want 20", got)
+		}
+		cx.SimulateKeystrokes("shift-tab")
+		if got := scrollTopPx(); got != Px(0.) {
+			t.Fatalf("shift-tab to top-clipped item 0 scrolled to %v, want 0", got)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("tab")
+		if got := scrollTopPx(); got != Px(20.) {
+			t.Fatalf("tab to bottom-clipped item 2 scrolled to %v, want 20", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			window.lastInputModality = inputModalityKeyboard
+			window.Focus(view.Read(cx).handles[5], cx)
+		})
+		cx.Update(func(*Window, *App) {})
+		cx.RunUntilParked()
+
+		cx.Update(func(_ *Window, cx *App) {
+			s := view.Read(cx).state
+			above, aok := s.ItemIsAboveViewport(5)
+			below, bok := s.ItemIsBelowViewport(5)
+			if !aok || !bok || above || below {
+				t.Fatalf("offscreen SpliceFocusable item 5 not revealed: above=%v(%v) below=%v(%v) scrollTop=%+v", above, aok, below, bok, s.LogicalScrollTop())
+			}
+		})
+	})
+}

@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/megascan/gpui-go/sumtree"
 )
@@ -62,6 +63,7 @@ func (s ListState) Release() {
 	items := s.inner.items
 	s.inner.items = sumtree.NewSumTree[listItem, listItemSummary, listUnit](listUnit{})
 	s.inner.scrollAnchor = None[listScrollAnchor]()
+	s.inner.pendingScrollToItem = None[listDeferredScrollToItem]()
 	s.inner.scrollbarDragStartHeight = None[Pixels]()
 	if items.Summary().hasFocusHandles {
 		for item := range items.Iter() {
@@ -75,8 +77,10 @@ func (s ListState) Release() {
 type listStateInner struct {
 	lastLayoutBounds         Option[Bounds[Pixels]]
 	lastPadding              Option[Edges[Pixels]]
+	lastGap                  Pixels
 	items                    listItemTree
 	scrollAnchor             Option[listScrollAnchor]
+	pendingScrollToItem      Option[listDeferredScrollToItem]
 	alignment                ListAlignment
 	overdraw                 Pixels
 	reset                    bool
@@ -84,7 +88,15 @@ type listStateInner struct {
 	scrollbarDragStartHeight Option[Pixels]
 	measuringBehavior        ListMeasuringBehavior
 	itemMeasurementReady     func(index int, cx *App) bool
+	estimatedHeight          func(ix int) Pixels
+	uniformItemHeight        Option[Pixels]
 	followState              listFollowState
+}
+
+type listDeferredScrollToItem struct {
+	itemIx   int
+	strategy ScrollStrategy
+	offset   Pixels
 }
 
 type listScrollAnchor struct {
@@ -270,9 +282,10 @@ func (b ListHorizontalSizingBehavior) String() string {
 }
 
 type listLayoutItemsResponse struct {
-	maxItemWidth Pixels
-	scrollTop    ListOffset
-	itemLayouts  []listItemLayout
+	maxItemWidth   Pixels
+	scrollTop      ListOffset
+	itemLayouts    []listItemLayout
+	offscreenFocus bool
 }
 
 type listItemLayout struct {
@@ -428,10 +441,50 @@ func (c listCountSeek) Cmp(cursorLocation listItemSummary, _ listUnit) int {
 	return compareInts(int(c), cursorLocation.count)
 }
 
-type listHeightSeek Pixels
+type listOffsetSeek struct {
+	y   Pixels
+	gap Pixels
+}
 
-func (h listHeightSeek) Cmp(cursorLocation listItemSummary, _ listUnit) int {
-	return Pixels(h).Cmp(cursorLocation.height)
+func (s listOffsetSeek) Cmp(cursorLocation listItemSummary, _ listUnit) int {
+	loc := cursorLocation.height
+	if s.gap > Px(0.) && cursorLocation.count > 0 {
+		loc += pixelsMulUsize(s.gap, cursorLocation.count)
+	}
+	return s.y.Cmp(loc)
+}
+
+func listContentHeight(summary listItemSummary, gap Pixels) Pixels {
+	if gap <= Px(0.) || summary.count <= 1 {
+		return summary.height
+	}
+	return summary.height + pixelsMulUsize(gap, summary.count-1)
+}
+
+func listItemGap(style *Style, size Size[Pixels], remSize Pixels) Pixels {
+	return max(style.Gap.Height.ToPixels(AbsoluteLengthPixels(size.Height), remSize), Px(0.))
+}
+
+func (s *listStateInner) itemTopForSummary(summary listItemSummary) Pixels {
+	if s.lastGap <= Px(0.) || summary.count <= 0 {
+		return summary.height
+	}
+	total := s.items.Summary().count
+	gaps := summary.count
+	if gaps >= total && total > 0 {
+		gaps = total - 1
+	}
+	return summary.height + pixelsMulUsize(s.lastGap, gaps)
+}
+
+func (s *listStateInner) estimatedSizeHint(ix int) Option[Size[Pixels]] {
+	if s.estimatedHeight != nil {
+		return Some(Size[Pixels]{Width: Px(0.), Height: max(s.estimatedHeight(ix), Px(0.))})
+	}
+	if h, ok := s.uniformItemHeight.Get(); ok {
+		return Some(Size[Pixels]{Width: Px(0.), Height: h})
+	}
+	return None[Size[Pixels]]()
 }
 
 type listCountHeight = sumtree.Dimensions[listItemSummary, listUnit, listCount, listHeight, sumtree.Unit[listItemSummary, listUnit]]
@@ -502,6 +555,28 @@ func (s ListState) WithUniformItemHeight(height Pixels) ListState {
 	return s
 }
 
+// WithEstimatedHeight sets an estimator consulted for the initial height hint of unmeasured items,
+// including on creation, Splice, Reset, and width-change invalidation.
+func (s ListState) WithEstimatedHeight(fn func(ix int) Pixels) ListState {
+	state := s.inner
+	state.estimatedHeight = fn
+	if fn == nil {
+		return s
+	}
+	var newItems []listItem
+	ix := 0
+	for item := range state.items.Iter() {
+		if item.measured {
+			newItems = append(newItems, item)
+		} else {
+			newItems = append(newItems, listItemUnmeasured(state.estimatedSizeHint(ix), item.focusHandle))
+		}
+		ix++
+	}
+	state.items = newListItemTree(newItems)
+	return s
+}
+
 // Reset resets this instantiation of the list state.
 //
 // Note that this will cause scroll events to be dropped until the next paint.
@@ -509,6 +584,7 @@ func (s ListState) Reset(elementCount int) {
 	state := s.inner
 	state.reset = true
 	state.measuringBehavior.reset()
+	state.pendingScrollToItem = None[listDeferredScrollToItem]()
 	state.setScrollAnchor(None[ListOffset]())
 	state.scrollbarDragStartHeight = None[Pixels]()
 	oldCount := state.items.Summary().count
@@ -527,6 +603,7 @@ func (s ListState) ResetWithUniformHeight(elementCount int, height Pixels) {
 func (s ListState) applyUniformItemHeight(height Pixels) {
 	sizeHint := Size[Pixels]{Width: Px(0.), Height: height}
 	state := s.inner
+	state.uniformItemHeight = Some(height)
 	var newItems []listItem
 	for item := range state.items.Iter() {
 		hint, ok := item.itemSizeHint()
@@ -621,13 +698,28 @@ func (s ListState) IsScrolledToEnd() (scrolledToEnd bool, ok bool) {
 		return false, false
 	}
 	padding := state.lastPadding.UnwrapOrDefault()
-	contentHeight := summary.height + padding.Top + padding.Bottom
+	contentHeight := listContentHeight(summary, state.lastGap) + padding.Top + padding.Bottom
 	scrollMax := max(contentHeight-bounds.Size.Height, Px(0.))
 	if scrollMax <= Px(0.) {
 		return false, false
 	}
 	scrollTop := state.scrollTop(state.logicalScrollTop())
 	return scrollTop >= scrollMax, true
+}
+
+// SyncCount adjusts the list item count to count by appending or truncating at the end while
+// preserving measured heights of surviving prefix items.
+func (s ListState) SyncCount(count int) {
+	if count < 0 {
+		count = 0
+	}
+	current := s.ItemCount()
+	switch {
+	case count > current:
+		s.Splice(Range{Start: current, End: current}, count-current)
+	case count < current:
+		s.Splice(Range{Start: count, End: current}, 0)
+	}
 }
 
 // Splice informs the list state that the items in oldRange have been replaced by count new items
@@ -654,9 +746,9 @@ func (s ListState) SpliceFocusable(oldRange Range, focusHandles ...Option[FocusH
 
 	splicedCount := 0
 	spliced := make([]listItem, 0, len(focusHandles))
-	for _, focusHandle := range focusHandles {
+	for i, focusHandle := range focusHandles {
 		splicedCount++
-		spliced = append(spliced, listItemUnmeasured(None[Size[Pixels]](), focusHandle))
+		spliced = append(spliced, listItemUnmeasured(state.estimatedSizeHint(oldRange.Start+i), focusHandle))
 	}
 	newItems.Extend(spliced, listUnit{})
 	newItems.Append(oldItems.Suffix(), listUnit{})
@@ -679,6 +771,13 @@ func (s ListState) SpliceFocusable(oldRange Range, focusHandles ...Option[FocusH
 			anchor.position.ItemIx = anchor.position.ItemIx - (oldRange.End - oldRange.Start) + splicedCount
 		}
 	}
+	if pending := state.pendingScrollToItem.AsMut(); pending != nil {
+		if rangeContains(oldRange, pending.itemIx) {
+			state.pendingScrollToItem = None[listDeferredScrollToItem]()
+		} else if oldRange.End <= pending.itemIx {
+			pending.itemIx = pending.itemIx - (oldRange.End - oldRange.Start) + splicedCount
+		}
+	}
 }
 
 // SetScrollHandler sets a handler that will be called when the list is scrolled.
@@ -699,6 +798,7 @@ func (s ListState) ScrollBy(distance Pixels) {
 
 	currentOffset := s.LogicalScrollTop()
 	state := s.inner
+	state.pendingScrollToItem = None[listDeferredScrollToItem]()
 
 	if distance < Px(0.) {
 		state.followState.stopFollowing()
@@ -707,17 +807,17 @@ func (s ListState) ScrollBy(distance Pixels) {
 	cursor := state.summaryCursor()
 	cursor.Seek(listCountSeek(currentOffset.ItemIx), sumtree.BiasRight)
 
-	startPixelOffset := cursor.Start().height + currentOffset.OffsetInItem
+	startPixelOffset := state.itemTopForSummary(cursor.Start()) + currentOffset.OffsetInItem
 	newPixelOffset := max(startPixelOffset+distance, Px(0.))
 	if newPixelOffset > startPixelOffset {
-		cursor.SeekForward(listHeightSeek(newPixelOffset), sumtree.BiasRight)
+		cursor.SeekForward(listOffsetSeek{y: newPixelOffset, gap: state.lastGap}, sumtree.BiasRight)
 	} else {
-		cursor.Seek(listHeightSeek(newPixelOffset), sumtree.BiasRight)
+		cursor.Seek(listOffsetSeek{y: newPixelOffset, gap: state.lastGap}, sumtree.BiasRight)
 	}
 
 	scrollTop := ListOffset{
 		ItemIx:       cursor.Start().count,
-		OffsetInItem: newPixelOffset - cursor.Start().height,
+		OffsetInItem: newPixelOffset - state.itemTopForSummary(cursor.Start()),
 	}
 	state.setScrollAnchor(Some(scrollTop))
 }
@@ -729,6 +829,7 @@ func (s ListState) ScrollBy(distance Pixels) {
 // that item is still growing (e.g. during streaming).
 func (s ListState) ScrollToEnd() {
 	state := s.inner
+	state.pendingScrollToItem = None[listDeferredScrollToItem]()
 	itemCount := state.items.Summary().count
 	state.setScrollAnchor(Some(ListOffset{ItemIx: itemCount, OffsetInItem: Px(0.)}))
 }
@@ -746,6 +847,7 @@ func (s ListState) SetFollowMode(mode FollowMode) {
 	case FollowModeNormal:
 		state.followState = listFollowState{}
 	case FollowModeTail:
+		state.pendingScrollToItem = None[listDeferredScrollToItem]()
 		state.followState = listFollowState{tail: true, isFollowing: true}
 		itemCount := state.items.Summary().count
 		state.setScrollAnchor(Some(ListOffset{ItemIx: itemCount, OffsetInItem: Px(0.)}))
@@ -786,6 +888,7 @@ func (s ListState) IsFollowingTail() bool {
 // ScrollTo scrolls the list to the given offset.
 func (s ListState) ScrollTo(scrollTop ListOffset) {
 	state := s.inner
+	state.pendingScrollToItem = None[listDeferredScrollToItem]()
 	itemCount := state.items.Summary().count
 	if scrollTop.ItemIx >= itemCount {
 		scrollTop.ItemIx = itemCount
@@ -799,9 +902,41 @@ func (s ListState) ScrollTo(scrollTop ListOffset) {
 	state.setScrollAnchor(Some(scrollTop))
 }
 
+// ScrollToItem scrolls the list to bring item ix into view according to strategy.
+func (s ListState) ScrollToItem(ix int, strategy ScrollStrategy) {
+	s.ScrollToItemWithOffset(ix, strategy, Px(0.))
+}
+
+// ScrollToItemWithOffset scrolls the list to bring item ix into view according to strategy,
+// insetting the effective viewport edge by offset pixels.
+func (s ListState) ScrollToItemWithOffset(ix int, strategy ScrollStrategy, offset Pixels) {
+	state := s.inner
+	itemCount := state.items.Summary().count
+	if itemCount == 0 {
+		return
+	}
+	if ix < 0 {
+		ix = 0
+	} else if ix >= itemCount {
+		ix = itemCount - 1
+	}
+	state.followState.stopFollowing()
+	if strategy == ScrollStrategyTop && offset == Px(0.) {
+		state.pendingScrollToItem = None[listDeferredScrollToItem]()
+		state.setScrollAnchor(Some(ListOffset{ItemIx: ix, OffsetInItem: Px(0.)}))
+		return
+	}
+	state.pendingScrollToItem = Some(listDeferredScrollToItem{
+		itemIx:   ix,
+		strategy: strategy,
+		offset:   offset,
+	})
+}
+
 // ScrollToRevealItem scrolls the list to the given item, such that the item is fully visible.
 func (s ListState) ScrollToRevealItem(ix int) {
 	state := s.inner
+	state.pendingScrollToItem = None[listDeferredScrollToItem]()
 
 	scrollTop := state.logicalScrollTop()
 	height := Px(0.)
@@ -817,11 +952,14 @@ func (s ListState) ScrollToRevealItem(ix int) {
 		cursor := state.summaryCursor()
 		cursor.Seek(listCountSeek(ix+1), sumtree.BiasRight)
 		bottom := cursor.Start().height + padding.Top
+		if state.lastGap > Px(0.) && ix > 0 {
+			bottom += pixelsMulUsize(state.lastGap, ix)
+		}
 		goalTop := max(Px(0.), bottom-height+padding.Bottom)
 
-		cursor.Seek(listHeightSeek(goalTop), sumtree.BiasLeft)
+		cursor.Seek(listOffsetSeek{y: goalTop, gap: state.lastGap}, sumtree.BiasLeft)
 		startIx := cursor.Start().count
-		startItemTop := cursor.Start().height
+		startItemTop := state.itemTopForSummary(cursor.Start())
 
 		if startIx >= scrollTop.ItemIx {
 			scrollTop.ItemIx = startIx
@@ -848,12 +986,19 @@ func (s ListState) BoundsForItem(ix int) (Bounds[Pixels], bool) {
 	cursor.Seek(sumtree.DimensionsTarget[listItemSummary, listUnit, listCount, listHeight, sumtree.Unit[listItemSummary, listUnit]]{Target: listCount(logicalScrollTop.ItemIx)}, sumtree.BiasRight)
 
 	scrollTop := Pixels(cursor.Start().V1) + logicalScrollTop.OffsetInItem
+	if state.lastGap > Px(0.) && logicalScrollTop.ItemIx > 0 {
+		scrollTop += pixelsMulUsize(state.lastGap, logicalScrollTop.ItemIx)
+	}
 
 	cursor.SeekForward(sumtree.DimensionsTarget[listItemSummary, listUnit, listCount, listHeight, sumtree.Unit[listItemSummary, listUnit]]{Target: listCount(ix)}, sumtree.BiasRight)
 	if item, ok := cursor.Item(); ok && item.measured {
 		start := cursor.Start()
 		if int(start.V0) == ix {
-			top := bounds.Top() + Pixels(start.V1) - scrollTop
+			itemTop := Pixels(start.V1)
+			if state.lastGap > Px(0.) && ix > 0 {
+				itemTop += pixelsMulUsize(state.lastGap, ix)
+			}
+			top := bounds.Top() + itemTop - scrollTop
 			return BoundsFromCorners(
 				NewPoint(bounds.Left()+padding.Left, top),
 				NewPoint(bounds.Right()-padding.Right, top+item.size.Height),
@@ -869,7 +1014,7 @@ func (s ListState) BoundsForItem(ix int) (Bounds[Pixels], bool) {
 // in the overdraw get measured, and help offset scroll position changes accordingly.
 func (s ListState) ScrollbarDragStarted() {
 	state := s.inner
-	state.scrollbarDragStartHeight = Some(state.items.Summary().height)
+	state.scrollbarDragStartHeight = Some(listContentHeight(state.items.Summary(), state.lastGap))
 }
 
 // ScrollbarDragEnded is called when the user stops dragging the scrollbar.
@@ -915,7 +1060,7 @@ func (s ListState) ScrollPxOffsetForScrollbar() Point[Pixels] {
 
 	cursor := state.summaryCursor()
 	summary := cursor.Summary[listItemSummary](listCountSeek(logicalScrollTop.ItemIx), sumtree.BiasRight)
-	offset := summary.height + logicalScrollTop.OffsetInItem
+	offset := state.itemTopForSummary(summary) + logicalScrollTop.OffsetInItem
 
 	return NewPoint(Px(0.), -offset)
 }
@@ -975,16 +1120,35 @@ func (s *listStateInner) maxScrollOffset() Pixels {
 	bounds := s.lastLayoutBounds.UnwrapOrDefault()
 	height, ok := s.scrollbarDragStartHeight.Get()
 	if !ok {
-		height = s.items.Summary().height
+		height = listContentHeight(s.items.Summary(), s.lastGap)
 	}
 	return max(height-bounds.Size.Height, Px(0.))
 }
 
-func listVisibleRange(items listItemTree, height Pixels, scrollTop ListOffset) Range {
+func (s *listStateInner) effectiveScrollTopPx() Pixels {
+	if s.scrollAnchor.IsNone() && s.alignment == ListAlignmentBottom {
+		padding := s.lastPadding.UnwrapOrDefault()
+		height := s.lastLayoutBounds.UnwrapOrDefault().Size.Height
+		return max(listContentHeight(s.items.Summary(), s.lastGap)+padding.Top+padding.Bottom-height, Px(0.))
+	}
+	return s.scrollTop(s.logicalScrollTop())
+}
+
+func (s *listStateInner) setScrollTopPx(newScrollTop Pixels) {
+	newScrollTop = max(newScrollTop, Px(0.))
+	s.pendingScrollToItem = None[listDeferredScrollToItem]()
+	start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listOffsetSeek{y: newScrollTop, gap: s.lastGap}, sumtree.BiasRight)
+	s.setScrollAnchor(Some(ListOffset{ItemIx: start.count, OffsetInItem: newScrollTop - s.itemTopForSummary(start)}))
+}
+
+func listVisibleRange(items listItemTree, height Pixels, scrollTop ListOffset, gap Pixels) Range {
 	cursor := items.Cursor[listItemSummary](listUnit{})
 	cursor.Seek(listCountSeek(scrollTop.ItemIx), sumtree.BiasRight)
 	startY := cursor.Start().height + scrollTop.OffsetInItem
-	cursor.SeekForward(listHeightSeek(startY+height), sumtree.BiasLeft)
+	if gap > Px(0.) && cursor.Start().count > 0 {
+		startY += pixelsMulUsize(gap, cursor.Start().count)
+	}
+	cursor.SeekForward(listOffsetSeek{y: startY + height, gap: gap}, sumtree.BiasLeft)
 	return Range{Start: scrollTop.ItemIx, End: cursor.Start().count + 1}
 }
 
@@ -992,16 +1156,17 @@ func (s *listStateInner) scroll(scrollTop ListOffset, height Pixels, delta Point
 	if s.reset || delta.Y == Px(0.) {
 		return
 	}
+	s.pendingScrollToItem = None[listDeferredScrollToItem]()
 
 	padding := s.lastPadding.UnwrapOrDefault()
-	scrollMax := max(s.items.Summary().height+padding.Top+padding.Bottom-height, Px(0.))
+	scrollMax := max(listContentHeight(s.items.Summary(), s.lastGap)+padding.Top+padding.Bottom-height, Px(0.))
 	newScrollTop := min(max(s.scrollTop(scrollTop)-delta.Y, Px(0.)), scrollMax)
 
 	if s.alignment == ListAlignmentBottom && newScrollTop == scrollMax {
 		s.setScrollAnchor(None[ListOffset]())
 	} else {
-		start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listHeightSeek(newScrollTop), sumtree.BiasRight)
-		s.setScrollAnchor(Some(ListOffset{ItemIx: start.count, OffsetInItem: newScrollTop - start.height}))
+		start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listOffsetSeek{y: newScrollTop, gap: s.lastGap}, sumtree.BiasRight)
+		s.setScrollAnchor(Some(ListOffset{ItemIx: start.count, OffsetInItem: newScrollTop - s.itemTopForSummary(start)}))
 	}
 
 	if delta.Y > Px(0.) {
@@ -1009,7 +1174,7 @@ func (s *listStateInner) scroll(scrollTop ListOffset, height Pixels, delta Point
 	}
 
 	if s.scrollHandler != nil {
-		visibleRange := listVisibleRange(s.items, height, scrollTop)
+		visibleRange := listVisibleRange(s.items, height, scrollTop, s.lastGap)
 		s.scrollHandler(&ListScrollEvent{
 			VisibleRange:    visibleRange,
 			Count:           s.items.Summary().count,
@@ -1035,7 +1200,7 @@ func (s *listStateInner) logicalScrollTop() ListOffset {
 
 func (s *listStateInner) scrollTop(logicalScrollTop ListOffset) Pixels {
 	start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listCountSeek(logicalScrollTop.ItemIx), sumtree.BiasRight)
-	return start.height + logicalScrollTop.OffsetInItem
+	return s.itemTopForSummary(start) + logicalScrollTop.OffsetInItem
 }
 
 func (s *listStateInner) isItemReady(index int, cx *App) bool {
@@ -1107,7 +1272,169 @@ func (s *listStateInner) layoutAllItems(availableWidth Pixels, renderItem listRe
 	s.measuringBehavior = ListMeasuringBehaviorMeasure(s.items.Summary().unrenderedCount == 0)
 }
 
-func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHeight Pixels, padding Edges[Pixels], renderItem listRenderItemFn, window *Window, cx *App) listLayoutItemsResponse {
+func (s *listStateInner) resolvePendingScrollToItem(bounds Bounds[Pixels], padding Edges[Pixels], gap Pixels, renderItem listRenderItemFn, window *Window, cx *App) {
+	req, ok := s.pendingScrollToItem.Take().Get()
+	if !ok {
+		return
+	}
+	itemCount := s.items.Summary().count
+	if itemCount == 0 {
+		return
+	}
+	ix := min(max(req.itemIx, 0), itemCount-1)
+	viewportH := max(bounds.Size.Height-padding.Top-padding.Bottom, Px(0.))
+	itemWidth := bounds.Size.Width - padding.Along(AxisHorizontal)
+	availableItemSpace := NewSizeOf(AvailableSpaceDefinite(itemWidth), AvailableSpaceMinContent())
+
+	measured := make(map[int]listItem)
+	measureItem := func(idx int) Size[Pixels] {
+		if item, ok := measured[idx]; ok {
+			size, _ := item.itemSizeHint()
+			return size
+		}
+		cursor := s.countCursor()
+		cursor.Seek(listCount(idx), sumtree.BiasRight)
+		item, ok := cursor.Item()
+		if !ok {
+			return Size[Pixels]{}
+		}
+		if size, ok := item.itemSize(); ok {
+			return size
+		}
+		element := renderItem(idx, window, cx)
+		size := element.LayoutAsRoot(availableItemSpace, window, cx)
+		measured[idx] = item.withMeasurement(size, s.isItemReady(idx, cx))
+		return size
+	}
+
+	commitMeasured := func() {
+		if len(measured) == 0 {
+			return
+		}
+		indices := make([]int, 0, len(measured))
+		for idx := range measured {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		oldCursor := s.countCursor()
+		newItems := sumtree.NewSumTree[listItem, listItemSummary, listUnit](listUnit{})
+		for _, idx := range indices {
+			newItems.Append(oldCursor.Slice(listCount(idx), sumtree.BiasRight), listUnit{})
+			oldCursor.SeekForward(listCount(idx+1), sumtree.BiasRight)
+			newItems.Push(measured[idx], listUnit{})
+		}
+		newItems.Append(oldCursor.Suffix(), listUnit{})
+		s.items = newItems
+	}
+	defer commitMeasured()
+
+	itemSize := measureItem(ix)
+	itemH := itemSize.Height
+	strategy := req.strategy
+
+	if strategy == ScrollStrategyNearest {
+		scrollTop := s.logicalScrollTop()
+		switch {
+		case scrollTop.ItemIx >= itemCount:
+			fromBottom := Px(0.)
+			resolved := false
+			for cur := itemCount - 1; cur >= ix; cur-- {
+				curSize := measureItem(cur)
+				itemBottom := viewportH - fromBottom
+				itemTop := itemBottom - curSize.Height
+				if cur == ix {
+					resolved = true
+					if itemTop < req.offset {
+						strategy = ScrollStrategyTop
+					} else if itemBottom > viewportH-req.offset {
+						if itemH > viewportH-2*req.offset {
+							strategy = ScrollStrategyTop
+						} else {
+							strategy = ScrollStrategyBottom
+						}
+					} else {
+						return
+					}
+					break
+				}
+				fromBottom += curSize.Height + gap
+				if fromBottom >= viewportH-req.offset {
+					break
+				}
+			}
+			if !resolved {
+				strategy = ScrollStrategyTop
+			}
+		case ix < scrollTop.ItemIx:
+			strategy = ScrollStrategyTop
+		default:
+			y := -scrollTop.OffsetInItem
+			below := false
+			for cur := scrollTop.ItemIx; cur < ix; cur++ {
+				curSize := measureItem(cur)
+				y += curSize.Height + gap
+				if y >= viewportH-req.offset {
+					below = true
+					break
+				}
+			}
+			if below {
+				if itemH > viewportH-req.offset {
+					strategy = ScrollStrategyTop
+				} else {
+					strategy = ScrollStrategyBottom
+				}
+			} else if y < req.offset {
+				strategy = ScrollStrategyTop
+			} else if y+itemH > viewportH-req.offset {
+				if itemH > viewportH-2*req.offset {
+					strategy = ScrollStrategyTop
+				} else {
+					strategy = ScrollStrategyBottom
+				}
+			} else {
+				return
+			}
+		}
+	}
+
+	var desiredTop Pixels
+	switch strategy {
+	case ScrollStrategyTop:
+		desiredTop = req.offset
+	case ScrollStrategyCenter:
+		desiredTop = req.offset + (viewportH-req.offset-itemH)/2.0
+	case ScrollStrategyBottom:
+		desiredTop = viewportH - req.offset - itemH
+	default:
+		return
+	}
+
+	if desiredTop <= Px(0.) {
+		offsetInItem := min(-desiredTop, itemH)
+		s.setScrollAnchor(Some(ListOffset{ItemIx: ix, OffsetInItem: offsetInItem}))
+		return
+	}
+
+	remaining := desiredTop
+	anchorIx := ix
+	offsetInItem := Px(0.)
+	for remaining > Px(0.) && anchorIx > 0 {
+		prevIx := anchorIx - 1
+		prevSize := measureItem(prevIx)
+		step := prevSize.Height + gap
+		if remaining < step {
+			anchorIx = prevIx
+			offsetInItem = step - remaining
+			break
+		}
+		remaining -= step
+		anchorIx = prevIx
+	}
+	s.setScrollAnchor(Some(ListOffset{ItemIx: anchorIx, OffsetInItem: offsetInItem}))
+}
+
+func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHeight Pixels, padding Edges[Pixels], gap Pixels, renderItem listRenderItemFn, window *Window, cx *App) listLayoutItemsResponse {
 	oldItems := s.items
 	var measuredItems listDeque[listItem]
 	var itemLayouts listDeque[listItemLayout]
@@ -1138,6 +1465,9 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 	cursor.Seek(listCount(scrollTop.ItemIx), sumtree.BiasRight)
 	ix := 0
 	for item := range cursor.All() {
+		if ix > 0 {
+			renderedHeight += gap
+		}
 		visibleHeight := renderedHeight - scrollTop.OffsetInItem
 		if visibleHeight >= availableHeight+s.overdraw {
 			break
@@ -1189,6 +1519,7 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 
 	if !provisional && renderedHeight-scrollTop.OffsetInItem < availableHeight {
 		forwardFocused := renderedFocusedItem
+		hasLaidOutItem := ix > 0
 		for renderedHeight < availableHeight {
 			cursor.Prev()
 			item, ok := cursor.Item()
@@ -1200,7 +1531,11 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 			elementSize := element.LayoutAsRoot(availableItemSpace, window, cx)
 			ready := s.isItemReady(itemIndex, cx)
 			provisional = provisional || !ready
+			if hasLaidOutItem {
+				renderedHeight += gap
+			}
 			renderedHeight += elementSize.Height
+			hasLaidOutItem = true
 			measuredItems.pushFront(item.withMeasurement(elementSize, ready))
 			itemLayouts.pushFront(listItemLayout{index: itemIndex, element: element, size: elementSize})
 			if item.containsFocused(window, cx) {
@@ -1247,7 +1582,7 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 				size = element.LayoutAsRoot(availableItemSpace, window, cx)
 			}
 
-			leadingOverdraw += size.Height
+			leadingOverdraw += size.Height + gap
 			ready := s.isItemReady(int(cursor.Start()), cx)
 			measuredItems.pushFront(item.withMeasurement(size, ready))
 			if !ready {
@@ -1266,7 +1601,7 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 
 	if !provisional && s.followState.hasStoppedFollowing() {
 		padding := s.lastPadding.UnwrapOrDefault()
-		totalHeight := s.items.Summary().height + padding.Top + padding.Bottom
+		totalHeight := listContentHeight(s.items.Summary(), gap) + padding.Top + padding.Bottom
 		scrollOffset := s.scrollTop(scrollTop)
 		if scrollOffset+availableHeight >= totalHeight-Px(1.0) {
 			s.followState.startFollowing()
@@ -1274,6 +1609,7 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 	}
 
 	layouts := itemLayouts.items()
+	offscreenFocus := false
 	if !renderedFocusedItem {
 		focusCursor := s.items.Filter[listCount](listUnit{}, func(summary listItemSummary) bool { return summary.hasFocusHandles })
 		focusCursor.Next()
@@ -1287,6 +1623,7 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 				element := renderItem(itemIndex, window, cx)
 				size := element.LayoutAsRoot(availableItemSpace, window, cx)
 				layouts = append(layouts, listItemLayout{index: itemIndex, element: element, size: size})
+				offscreenFocus = true
 				break
 			}
 			focusCursor.Next()
@@ -1294,9 +1631,10 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 	}
 
 	return listLayoutItemsResponse{
-		maxItemWidth: maxItemWidth,
-		scrollTop:    scrollTop,
-		itemLayouts:  layouts,
+		maxItemWidth:   maxItemWidth,
+		scrollTop:      scrollTop,
+		itemLayouts:    layouts,
+		offscreenFocus: offscreenFocus,
 	}
 }
 
@@ -1308,22 +1646,41 @@ func (r listAutoscrollRequest) Error() string {
 	return fmt.Sprintf("list autoscroll request to %+v", r.offset)
 }
 
-func (s *listStateInner) prepaintItems(bounds Bounds[Pixels], padding Edges[Pixels], autoscroll bool, renderItem listRenderItemFn, window *Window, cx *App) (listLayoutItemsResponse, error) {
+func (s *listStateInner) prepaintItems(bounds Bounds[Pixels], padding Edges[Pixels], gap Pixels, autoscroll bool, renderItem listRenderItemFn, window *Window, cx *App) (listLayoutItemsResponse, error) {
 	itemWidth := bounds.Size.Width - padding.Along(AxisHorizontal)
 	return window.Transact(func(window *Window) (listLayoutItemsResponse, error) {
 		if s.measuringBehavior.measure && !s.measuringBehavior.hasMeasured {
 			s.layoutAllItems(itemWidth, renderItem, window, cx)
 		}
 
-		layoutResponse := s.layoutItems(Some(itemWidth), bounds.Size.Height, padding, renderItem, window, cx)
+		layoutResponse := s.layoutItems(Some(itemWidth), bounds.Size.Height, padding, gap, renderItem, window, cx)
 
 		window.TakeAutoscroll()
 
 		if bounds.Size.Height > padding.Top+padding.Bottom {
+			capturedScrollTop := max(s.scrollTop(layoutResponse.scrollTop), Px(0.))
+			scrollMax := max(listContentHeight(s.items.Summary(), gap)+padding.Top+padding.Bottom-bounds.Size.Height, Px(0.))
+			viewport := BoundsFromCorners(
+				bounds.Origin.Add(NewPoint(padding.Left, padding.Top)),
+				bounds.BottomRight().Sub(NewPoint(padding.Right, padding.Bottom)),
+			)
+			window.revealScrollers = append(window.revealScrollers, revealScroller{
+				list:     s,
+				captured: Point[Pixels]{Y: -capturedScrollTop},
+				max:      Point[Pixels]{Y: scrollMax},
+				viewport: viewport,
+				scrollY:  true,
+			})
+			defer func() { window.revealScrollers = window.revealScrollers[:len(window.revealScrollers)-1] }()
+			scrollerIdx := len(window.revealScrollers) - 1
+
 			itemOrigin := bounds.Origin.Add(NewPoint(padding.Left, padding.Top))
 			itemOrigin.Y -= layoutResponse.scrollTop.OffsetInItem
 			for i := range layoutResponse.itemLayouts {
 				item := &layoutResponse.itemLayouts[i]
+				if layoutResponse.offscreenFocus && i == len(layoutResponse.itemLayouts)-1 {
+					window.revealScrollers[scrollerIdx].listOffscreenItem = Some(item.index)
+				}
 				window.WithContentMask(Some(ContentMask[Pixels]{Bounds: bounds}), func(window *Window) struct{} {
 					item.element.PrepaintAt(itemOrigin, window, cx)
 					return struct{}{}
@@ -1350,7 +1707,7 @@ func (s *listStateInner) prepaintItems(bounds Bounds[Pixels], padding Edges[Pixe
 									size = element.LayoutAsRoot(NewSizeOf(AvailableSpaceDefinite(itemWidth), AvailableSpaceMinContent()), window, cx)
 								}
 								itemIx = int(cursor.Start())
-								offsetInItem += size.Height
+								offsetInItem += size.Height + gap
 							}
 						}
 
@@ -1374,7 +1731,7 @@ func (s *listStateInner) prepaintItems(bounds Bounds[Pixels], padding Edges[Pixe
 								element := renderItem(int(cursor.Start()), window, cx)
 								size = element.LayoutAsRoot(NewSizeOf(AvailableSpaceDefinite(itemWidth), AvailableSpaceMinContent()), window, cx)
 							}
-							height -= size.Height
+							height -= size.Height + gap
 						}
 
 						offsetInItem := PixelsZero
@@ -1385,7 +1742,7 @@ func (s *listStateInner) prepaintItems(bounds Bounds[Pixels], padding Edges[Pixe
 					}
 				}
 
-				itemOrigin.Y += item.size.Height
+				itemOrigin.Y += item.size.Height + gap
 			}
 		} else {
 			layoutResponse.itemLayouts = nil
@@ -1400,12 +1757,13 @@ func (s *listStateInner) setOffsetFromScrollbar(point Point[Pixels]) {
 	if !ok {
 		return
 	}
+	s.pendingScrollToItem = None[listDeferredScrollToItem]()
 	height := bounds.Size.Height
 
 	padding := s.lastPadding.UnwrapOrDefault()
 	contentHeight, ok := s.scrollbarDragStartHeight.Get()
 	if !ok {
-		contentHeight = s.items.Summary().height
+		contentHeight = listContentHeight(s.items.Summary(), s.lastGap)
 	}
 	scrollMax := max(contentHeight+padding.Top+padding.Bottom-height, Px(0.))
 	newScrollTop := min(max(-point.Y, Px(0.)), scrollMax)
@@ -1423,8 +1781,8 @@ func (s *listStateInner) setOffsetFromScrollbar(point Point[Pixels]) {
 	if s.alignment == ListAlignmentBottom && newScrollTop == scrollMax {
 		s.setScrollAnchor(None[ListOffset]())
 	} else {
-		start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listHeightSeek(newScrollTop), sumtree.BiasRight)
-		s.setScrollAnchor(Some(ListOffset{ItemIx: start.count, OffsetInItem: newScrollTop - start.height}))
+		start, _, _, _ := s.items.Find[listItemSummary](listUnit{}, listOffsetSeek{y: newScrollTop, gap: s.lastGap}, sumtree.BiasRight)
+		s.setScrollAnchor(Some(ListOffset{ItemIx: start.count, OffsetInItem: newScrollTop - s.itemTopForSummary(start)}))
 	}
 }
 
@@ -1463,13 +1821,16 @@ func (l *List) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *
 			if lastBounds, ok := state.lastLayoutBounds.Get(); ok {
 				availableHeight = lastBounds.Size.Height
 			}
-			padding := listContentInsets(&style, state.lastLayoutBounds.UnwrapOrDefault().Size, window.RemSize())
+			lastSize := state.lastLayoutBounds.UnwrapOrDefault().Size
+			padding := listContentInsets(&style, lastSize, window.RemSize())
+			gap := listItemGap(&style, lastSize, window.RemSize())
+			state.lastGap = gap
 
-			layoutResponse := state.layoutItems(None[Pixels](), availableHeight, padding, l.renderItem, window, cx)
+			layoutResponse := state.layoutItems(None[Pixels](), availableHeight, padding, gap, l.renderItem, window, cx)
 			maxElementWidth := layoutResponse.maxItemWidth
 
 			summary := state.items.Summary()
-			totalHeight := summary.height
+			totalHeight := listContentHeight(summary, gap)
 
 			return window.RequestMeasuredLayout(style, func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ *Window, _ *App) Size[Pixels] {
 				width, ok := knownDimensions.Width.Get()
@@ -1508,22 +1869,32 @@ func (l *List) Prepaint(_ *GlobalElementID, _ *InspectorElementID, bounds Bounds
 	hitbox := window.InsertHitbox(bounds, HitboxBehaviorNormal)
 
 	padding := listContentInsets(&style, bounds.Size, window.RemSize())
+	gap := listItemGap(&style, bounds.Size, window.RemSize())
+	state.lastGap = gap
 
 	lastBounds, hasBounds := state.lastLayoutBounds.Get()
 	lastPadding, hasPadding := state.lastPadding.Get()
 	if !hasBounds || !hasPadding || lastBounds.Size.Width-lastPadding.Along(AxisHorizontal) != bounds.Size.Width-padding.Along(AxisHorizontal) {
 		var newItems []listItem
+		ix := 0
 		for item := range state.items.Iter() {
-			newItems = append(newItems, listItemUnmeasured(None[Size[Pixels]](), item.focusHandle))
+			hint := state.estimatedSizeHint(ix)
+			if !hint.IsSome() && !hasBounds {
+				hint = item.sizeHint
+			}
+			newItems = append(newItems, listItemUnmeasured(hint, item.focusHandle))
+			ix++
 		}
 		state.items = newListItemTree(newItems)
 		state.measuringBehavior.reset()
 	}
 
+	state.resolvePendingScrollToItem(bounds, padding, gap, l.renderItem, window, cx)
+
 	autoscroll := true
 	var layout listLayoutItemsResponse
 	for {
-		result, err := state.prepaintItems(bounds, padding, autoscroll, l.renderItem, window, cx)
+		result, err := state.prepaintItems(bounds, padding, gap, autoscroll, l.renderItem, window, cx)
 		if err == nil {
 			layout = result
 			break
@@ -1554,11 +1925,15 @@ func (l *List) Paint(_ *GlobalElementID, _ *InspectorElementID, bounds Bounds[Pi
 		}
 	})
 
-	window.WithContentMask(Some(ContentMask[Pixels]{Bounds: bounds}), func(window *Window) struct{} {
-		for i := range prepaint.layout.itemLayouts {
-			prepaint.layout.itemLayouts[i].element.Paint(window, cx)
-		}
-		return struct{}{}
+	style := DefaultStyle()
+	style.Refine(&l.style)
+	style.Paint(bounds, window, cx, func(window *Window, cx *App) {
+		window.WithContentMask(Some(ContentMask[Pixels]{Bounds: bounds}), func(window *Window) struct{} {
+			for i := range prepaint.layout.itemLayouts {
+				prepaint.layout.itemLayouts[i].element.Paint(window, cx)
+			}
+			return struct{}{}
+		})
 	})
 }
 

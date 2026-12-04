@@ -403,6 +403,18 @@ func (i *Interactivity) OnHover(listener func(hovered bool, window *Window, cx *
 	i.hoverListener = listener
 }
 
+// OnBoundsChanged registers a listener invoked during prepaint on first layout and whenever the
+// element's bounds change.
+func (i *Interactivity) OnBoundsChanged(f func(bounds Bounds[Pixels], window *Window, cx *App)) {
+	i.boundsChangedListener = f
+}
+
+// OnSizeChanged registers a listener invoked during prepaint on first layout and whenever the
+// element's size changes, ignoring origin shifts.
+func (i *Interactivity) OnSizeChanged(f func(size Size[Pixels], window *Window, cx *App)) {
+	i.sizeChangedListener = f
+}
+
 // HoverListenerMode sets how the hover listener decides whether the element is hovered.
 func (i *Interactivity) HoverListenerMode(mode HoverListenerMode) {
 	i.hoverListenerMode = mode
@@ -427,6 +439,55 @@ func (i *Interactivity) HoverableTooltip(buildTooltip func(window *Window, cx *A
 // TooltipShowDelay sets the delay before the tooltip is shown.
 func (i *Interactivity) TooltipShowDelay(delay time.Duration) {
 	i.tooltipShowDelay = Some(delay)
+}
+
+// FocusTrapOptions configures a stateful focus trap's activation, initial focus and restoration.
+type FocusTrapOptions struct {
+	// Active reports whether the focus trap is enabled.
+	Active bool
+	// AutoFocus moves focus into the trap when it activates if focus is not already inside it.
+	AutoFocus bool
+	// RestoreFocus saves the focused handle on activation and restores it on deactivation or unmount.
+	RestoreFocus bool
+	// InitialFocus overrides the handle AutoFocus focuses instead of the trap's first tab stop.
+	InitialFocus Option[FocusHandle]
+}
+
+type focusTrapConfig struct {
+	active       bool
+	autoFocus    bool
+	restoreFocus bool
+	initialFocus Option[WeakFocusHandle]
+}
+
+// FocusTrap restricts Tab and Shift-Tab traversal to this element's subtree while painted.
+func (i *Interactivity) FocusTrap() {
+	i.focusTrap = true
+}
+
+// FocusTrapWhen conditionally restricts Tab and Shift-Tab traversal to this element's subtree.
+func (i *Interactivity) FocusTrapWhen(active bool) {
+	i.focusTrap = active
+}
+
+// FocusTrapOptions configures focus trapping, automatic focus entry, and focus restoration.
+func (i *Interactivity) FocusTrapOptions(options FocusTrapOptions) {
+	i.focusTrap = options.Active
+	initial := None[WeakFocusHandle]()
+	if handle, ok := options.InitialFocus.Get(); ok {
+		initial = Some(handle.Downgrade())
+	}
+	i.focusTrapOptions = Some(focusTrapConfig{
+		active:       options.Active,
+		autoFocus:    options.AutoFocus,
+		restoreFocus: options.RestoreFocus,
+		initialFocus: initial,
+	})
+}
+
+// AriaModal sets whether the element is a modal container.
+func (i *Interactivity) AriaModal(modal bool) {
+	i.aria.modal = Some(modal)
 }
 
 // OccludeMouse blocks mouse interactions with elements behind this one.
@@ -509,6 +570,18 @@ func (m *Interactive[S]) TabGroup() S {
 	if i.tabIndex.IsNone() {
 		i.tabIndex = Some(0)
 	}
+	return m.self
+}
+
+// FocusTrap restricts Tab and Shift-Tab traversal to this element's subtree while painted.
+func (m *Interactive[S]) FocusTrap() S {
+	m.self.Interactivity().FocusTrap()
+	return m.self
+}
+
+// FocusTrapWhen conditionally restricts Tab and Shift-Tab traversal to this element's subtree.
+func (m *Interactive[S]) FocusTrapWhen(active bool) S {
+	m.self.Interactivity().FocusTrapWhen(active)
 	return m.self
 }
 
@@ -842,6 +915,18 @@ func (m *StatefulInteractive[S]) AriaDisabled(disabled bool) S {
 	return m.self
 }
 
+// AriaModal sets whether the element is a modal container.
+func (m *StatefulInteractive[S]) AriaModal(modal bool) S {
+	m.self.Interactivity().AriaModal(modal)
+	return m.self
+}
+
+// FocusTrapOptions configures focus trapping, automatic focus entry, and focus restoration.
+func (m *StatefulInteractive[S]) FocusTrapOptions(options FocusTrapOptions) S {
+	m.self.Interactivity().FocusTrapOptions(options)
+	return m.self
+}
+
 // AriaLive sets the live-region politeness announced when the element's content changes.
 func (m *StatefulInteractive[S]) AriaLive(live a11y.Live) S {
 	m.self.Interactivity().aria.live = Some(live)
@@ -1044,6 +1129,20 @@ func (m *StatefulInteractive[S]) OnHover(listener func(hovered bool, window *Win
 	return m.self
 }
 
+// OnBoundsChanged registers a listener invoked during prepaint on first layout and whenever the
+// element's bounds change.
+func (m *StatefulInteractive[S]) OnBoundsChanged(f func(bounds Bounds[Pixels], window *Window, cx *App)) S {
+	m.self.Interactivity().OnBoundsChanged(f)
+	return m.self
+}
+
+// OnSizeChanged registers a listener invoked during prepaint on first layout and whenever the
+// element's size changes, ignoring origin shifts.
+func (m *StatefulInteractive[S]) OnSizeChanged(f func(size Size[Pixels], window *Window, cx *App)) S {
+	m.self.Interactivity().OnSizeChanged(f)
+	return m.self
+}
+
 // HoverListenerMode sets how the hover listener decides whether the element is hovered.
 func (m *StatefulInteractive[S]) HoverListenerMode(mode HoverListenerMode) S {
 	m.self.Interactivity().HoverListenerMode(mode)
@@ -1241,6 +1340,7 @@ type ariaProperties struct {
 	selected         Option[bool]
 	expanded         Option[bool]
 	disabled         Option[bool]
+	modal            Option[bool]
 	live             Option[a11y.Live]
 	hasPopup         Option[a11y.HasPopup]
 	toggled          Option[a11y.Toggled]
@@ -1310,6 +1410,8 @@ type Interactivity struct {
 	dragThreshold               Pixels
 	hoverListener               func(hovered bool, window *Window, cx *App)
 	hoverListenerMode           HoverListenerMode
+	boundsChangedListener       func(bounds Bounds[Pixels], window *Window, cx *App)
+	sizeChangedListener         func(size Size[Pixels], window *Window, cx *App)
 	tooltipBuilder              *tooltipBuilder
 	tooltipShowDelay            Option[time.Duration]
 	tooltipOptions              TooltipOptions
@@ -1318,6 +1420,8 @@ type Interactivity struct {
 	tabIndex                    Option[int]
 	tabGroup                    bool
 	tabStop                     bool
+	focusTrap                   bool
+	focusTrapOptions            Option[focusTrapConfig]
 	scrollPadding               Edges[Pixels]
 	a11yActionListeners         []a11yActionEntry
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)

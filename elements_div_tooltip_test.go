@@ -251,3 +251,149 @@ func TestTooltip_ZeroOptionsKeepCursorPlacementAndIgnoreFocus(t *testing.T) {
 		t.Fatalf("tooltip origin = %v, want %v (1px from the cursor)", bounds.Origin, want)
 	}
 }
+
+type manyTooltipsView struct {
+	handles     []FocusHandle
+	parentEsc   int
+	parentFocus FocusHandle
+}
+
+func (v *manyTooltipsView) Drop(*App) {
+	v.parentFocus.Release()
+	for _, h := range v.handles {
+		h.Release()
+	}
+}
+
+func (v *manyTooltipsView) Render(_ *Window, _ *Context[manyTooltipsView]) IntoElement {
+	root := NewDiv().
+		SizeFull().
+		Pl(Px(40)).
+		Pt(Px(40)).
+		Flex().
+		FlexWrap().
+		TrackFocus(v.parentFocus).
+		OnKeyDown(func(event *KeyDownEvent, _ *Window, _ *App) {
+			if event.Keystroke.Key == "escape" {
+				v.parentEsc++
+			}
+		})
+	for i, h := range v.handles {
+		root = root.Child(
+			NewDiv().
+				ID(ElementIDNamedInteger("tip", uint64(i))).
+				TrackFocus(h).
+				W(Px(20)).
+				H(Px(20)).
+				Tooltip(func(_ *Window, cx *App) AnyView {
+					return AnyViewFromEntity(cx.New(func(*Context[testTooltipView]) *testTooltipView { return &testTooltipView{} }))
+				}).
+				TooltipOptions(AnchoredTooltipOptions()),
+		)
+	}
+	return root
+}
+
+func TestTooltip_EscapeDismissalIsO1AcrossManyElements(t *testing.T) {
+	cx := TestAppContextSingle()
+	defer cx.Close()
+
+	var view *manyTooltipsView
+	window := cx.AddWindow(func(_ *Window, cx *Context[manyTooltipsView]) *manyTooltipsView {
+		handles := make([]FocusHandle, 200)
+		for i := range handles {
+			handles[i] = cx.FocusHandle()
+		}
+		view = &manyTooltipsView{
+			handles:     handles,
+			parentFocus: cx.FocusHandle(),
+		}
+		return view
+	})
+	win := window.AnyWindowHandle
+	divTestDraw(cx, win)
+
+	var interceptors int
+	var tracked int
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		interceptors = len(cx.keystrokeInterceptors.state.subscribers.entries)
+		tracked = len(window.dismissibleTooltips)
+	})
+	if interceptors != 0 {
+		t.Fatalf("registered %d keystroke interceptors for 200 tooltips, want 0", interceptors)
+	}
+	if tracked != 0 {
+		t.Fatalf("tracked %d dismissible tooltips while idle, want 0", tracked)
+	}
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.lastInputModality = inputModalityKeyboard
+		window.Focus(view.handles[150], cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+
+	var hasTooltip bool
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		hasTooltip = window.tooltipBounds.IsSome()
+		interceptors = len(cx.keystrokeInterceptors.state.subscribers.entries)
+		tracked = len(window.dismissibleTooltips)
+	})
+	if !hasTooltip {
+		t.Fatal("focused tooltip #150 did not show")
+	}
+	if interceptors != 0 {
+		t.Fatalf("registered %d keystroke interceptors after showing tooltip, want 0", interceptors)
+	}
+	if tracked != 1 {
+		t.Fatalf("tracked %d dismissible tooltips with one active, want 1", tracked)
+	}
+
+	var result DispatchEventResult
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		result = window.DispatchEvent(KeyDownEvent{Keystroke: Keystroke{Key: "escape"}}.ToPlatformInput(), cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	if result.Propagate {
+		t.Fatal("escape did not consume key when visible tooltip was dismissed")
+	}
+	if view.parentEsc != 0 {
+		t.Fatalf("parent OnKeyDown saw %d escapes while visible tooltip consumed escape", view.parentEsc)
+	}
+	divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+		hasTooltip = window.tooltipBounds.IsSome()
+	})
+	if hasTooltip {
+		t.Fatal("tooltip #150 still visible after escape")
+	}
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		result = window.DispatchEvent(KeyDownEvent{Keystroke: Keystroke{Key: "escape"}}.ToPlatformInput(), cx)
+	})
+	if view.parentEsc != 1 {
+		t.Fatalf("second escape with no visible tooltip: parentEsc = %d, want 1", view.parentEsc)
+	}
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.DispatchEvent(MouseMoveEvent{Position: NewPoint(Px(50), Px(50))}.ToPlatformInput(), cx)
+	})
+	cx.RunUntilParked()
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		result = window.DispatchEvent(KeyDownEvent{Keystroke: Keystroke{Key: "escape"}}.ToPlatformInput(), cx)
+	})
+	if !result.Propagate {
+		t.Fatal("escape while tooltip is only waiting to show should still propagate")
+	}
+	cx.dispatcher.AdvanceClock(time.Second)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+		hasTooltip = window.tooltipBounds.IsSome()
+	})
+	if hasTooltip {
+		t.Fatal("pending hover tooltip appeared after escape canceled it")
+	}
+}
