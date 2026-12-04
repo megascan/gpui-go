@@ -150,9 +150,17 @@ func NewDirectXRendererDevices(directxDevices *DirectXDevices, disableDirectComp
 	if err != nil {
 		deviceContext1 = nil
 	}
+	var adapter *d3d.IDXGIAdapter1
+	if directxDevices.Adapter != nil {
+		adapter = directxDevices.Adapter.Clone()
+	}
+	var dxgiFactory *d3d.IDXGIFactory6
+	if directxDevices.DxgiFactory != nil {
+		dxgiFactory = directxDevices.DxgiFactory.Clone()
+	}
 	return &DirectXRendererDevices{
-		Adapter:        directxDevices.Adapter.Clone(),
-		DxgiFactory:    directxDevices.DxgiFactory.Clone(),
+		Adapter:        adapter,
+		DxgiFactory:    dxgiFactory,
 		Device:         directxDevices.Device.Clone(),
 		DeviceContext:  directxDevices.DeviceContext.Clone(),
 		deviceContext1: deviceContext1,
@@ -169,10 +177,10 @@ func (d *DirectXRendererDevices) Release() {
 	releaseCOM(d.annotation)
 	releaseCOM(d.dxgiDevice)
 	releaseCOM(d.deviceContext1)
-	d.DeviceContext.Release()
-	d.Device.Release()
-	d.DxgiFactory.Release()
-	d.Adapter.Release()
+	releaseCOM(d.DeviceContext)
+	releaseCOM(d.Device)
+	releaseCOM(d.DxgiFactory)
+	releaseCOM(d.Adapter)
 	*d = DirectXRendererDevices{}
 }
 
@@ -428,11 +436,15 @@ func (r *DirectXRenderer) Draw(scene *gpui.Scene) bool {
 }
 
 func (r *DirectXRenderer) render(scene *gpui.Scene, backgroundAppearance gpui.WindowBackgroundAppearance) error {
-	depthScale := gpui.QuadDepthScale(len(scene.Quads))
 	clearColor := [4]float32{}
 	if backgroundAppearance == gpui.WindowBackgroundAppearanceOpaque {
 		clearColor = [4]float32{1, 1, 1, 1}
 	}
+	return r.renderWithClearColor(scene, clearColor)
+}
+
+func (r *DirectXRenderer) renderWithClearColor(scene *gpui.Scene, clearColor [4]float32) error {
+	depthScale := gpui.QuadDepthScale(len(scene.Quads))
 	if err := r.preDraw(&clearColor, depthScale); err != nil {
 		return err
 	}
@@ -820,6 +832,9 @@ func (r *DirectXRenderer) gpuSpecs() (gpui.GPUSpecs, error) {
 	if r.devices == nil {
 		return gpui.GPUSpecs{}, errors.New("devices missing")
 	}
+	if r.devices.Adapter == nil {
+		return gpui.GPUSpecs{}, errors.New("adapter missing")
+	}
 	desc, err := r.devices.Adapter.GetDesc1()
 	if err != nil {
 		return gpui.GPUSpecs{}, err
@@ -858,20 +873,32 @@ func (r *DirectXRenderer) gpuSpecs() (gpui.GPUSpecs, error) {
 	}, nil
 }
 
+func defaultDirectXFontInfo() *directXFontInfo {
+	return &directXFontInfo{
+		gammaRatios:               gpui.GetGammaCorrectionRatios(1.8),
+		grayscaleEnhancedContrast: 0.5,
+		subpixelEnhancedContrast:  1.0,
+		isBgr:                     false,
+	}
+}
+
 var cachedFontInfo = sync.OnceValue(func() *directXFontInfo {
 	factory, err := dwrite.DWriteCreateFactory(dwrite.DWRITE_FACTORY_TYPE_SHARED)
 	if err != nil {
-		panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
+		slog.Warn("DirectWrite unavailable; using default font rendering parameters", "err", err)
+		return defaultDirectXFontInfo()
 	}
 	defer factory.Release()
 	base, err := factory.CreateRenderingParams()
 	if err != nil {
-		panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
+		slog.Warn("DirectWrite CreateRenderingParams failed; using default font rendering parameters", "err", err)
+		return defaultDirectXFontInfo()
 	}
 	defer base.Release()
 	renderParams, err := base.CastRenderingParams1()
 	if err != nil {
-		panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
+		slog.Warn("DirectWrite CastRenderingParams1 failed; using default font rendering parameters", "err", err)
+		return defaultDirectXFontInfo()
 	}
 	defer renderParams.Release()
 	return &directXFontInfo{

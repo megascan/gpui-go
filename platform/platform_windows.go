@@ -23,5 +23,9 @@ func currentPlatform(headless bool) (Platform, error) {
 }
 
 func currentHeadlessRenderer() (gpui.PlatformHeadlessRenderer, error) {
-	return nil, nil
+	renderer, err := windows.NewDirectXHeadlessRenderer()
+	if err != nil {
+		return nil, err
+	}
+	return renderer, nil
 }
