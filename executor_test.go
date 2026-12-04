@@ -116,3 +116,59 @@ func TestExecutor_TimerZeroIsReady(t *testing.T) {
 		t.Fatal("zero timer must be ready")
 	}
 }
+
+func TestForegroundExecutor_DispatchCallback(t *testing.T) {
+	dispatcher := NewTestDispatcher(0)
+	foreground := NewForegroundExecutor(dispatcher.Clone())
+	send := foreground.ToSend()
+
+	var ran [2]bool
+	var onMain [2]bool
+	foreground.DispatchCallback(func() {
+		ran[0] = true
+		onMain[0] = dispatcher.IsMainThread()
+	})
+
+	done := make(chan struct{})
+	go func() {
+		send.DispatchCallback(func() {
+			ran[1] = true
+			onMain[1] = dispatcher.IsMainThread()
+		})
+		close(done)
+	}()
+	<-done
+
+	dispatcher.RunUntilParked()
+	if !ran[0] || !ran[1] {
+		t.Fatalf("ran = %v, want [true true]", ran)
+	}
+	if !onMain[0] || !onMain[1] {
+		t.Fatalf("onMain = %v, want [true true]", onMain)
+	}
+}
+
+func TestForegroundExecutor_AppBorrowed(t *testing.T) {
+	if AppBorrowed() {
+		t.Fatal("AppBorrowed() = true before borrow")
+	}
+	cell := newBareApp()
+	shared := cell.Borrow()
+	if !AppBorrowed() {
+		t.Fatal("AppBorrowed() = false during shared borrow")
+	}
+	shared.Release()
+	shared.Release()
+	if AppBorrowed() {
+		t.Fatal("AppBorrowed() = true after shared Release")
+	}
+	mut := cell.BorrowMut()
+	if !AppBorrowed() {
+		t.Fatal("AppBorrowed() = false during mutable borrow")
+	}
+	mut.Release()
+	mut.Release()
+	if AppBorrowed() {
+		t.Fatal("AppBorrowed() = true after mutable Release")
+	}
+}

@@ -21,9 +21,11 @@ import (
 // main-thread runnables wake the main thread with a message to the platform's message window.
 // Upstream uses the Windows thread pool; Go callbacks from pool threads are internally locked to
 // foreign OS threads, and an iter.Pull coroutine resumed on another pool thread is a fatal error.
-// For the same reason main-thread runnables run only from a window procedure entered directly by
-// the top-level message loop; a wake-up dispatched inside a nested modal loop sets
-// ForegroundDeferred and the top-level loop posts it again once the modal loop returns.
+// For the same reason coroutine main-thread runnables run only from a window procedure entered
+// directly by the top-level message loop; a coroutine runnable dequeued inside a nested modal
+// loop is parked and ForegroundDeferred is set so the top-level loop posts a wake-up once the
+// modal loop returns. Non-coroutine callback runnables run immediately when the App is not
+// borrowed.
 type WindowsDispatcher struct {
 	gpui.PlatformDispatcherDefaults
 	WakePosted           atomic.Bool
@@ -34,6 +36,8 @@ type WindowsDispatcher struct {
 	mainThreadID         uint32
 	PlatformWindowHandle SafeHwnd
 	validationNumber     uintptr
+	deferredMu           sync.Mutex
+	deferredForeground   []gpui.RunnableVariant
 }
 
 var _ gpui.PlatformDispatcher = (*WindowsDispatcher)(nil)
@@ -134,6 +138,13 @@ func (d *WindowsDispatcher) Close() {
 	}
 	d.backgroundSender.Close()
 	d.mainSender.Close()
+	d.deferredMu.Lock()
+	deferred := d.deferredForeground
+	d.deferredForeground = nil
+	d.deferredMu.Unlock()
+	for _, runnable := range deferred {
+		runnable.Close()
+	}
 }
 
 // IncreaseTimerResolution raises the system timer resolution to 1ms until the guard runs.
@@ -148,12 +159,43 @@ const minWorkerThreads = 2
 
 const foregroundCallbackDepth = 1
 
+func (d *WindowsDispatcher) deferForegroundTask(runnable gpui.RunnableVariant) {
+	d.deferredMu.Lock()
+	d.deferredForeground = append(d.deferredForeground, runnable)
+	d.deferredMu.Unlock()
+	d.ForegroundDeferred.Store(true)
+}
+
+func (d *WindowsDispatcher) popDeferredForeground(allowCoroutines bool) (gpui.RunnableVariant, bool) {
+	d.deferredMu.Lock()
+	defer d.deferredMu.Unlock()
+	for idx, runnable := range d.deferredForeground {
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			continue
+		}
+		copy(d.deferredForeground[idx:], d.deferredForeground[idx+1:])
+		last := len(d.deferredForeground) - 1
+		d.deferredForeground[last] = nil
+		d.deferredForeground = d.deferredForeground[:last]
+		return runnable, true
+	}
+	return nil, false
+}
+
+func (d *WindowsDispatcher) hasDeferredForeground() bool {
+	d.deferredMu.Lock()
+	n := len(d.deferredForeground)
+	d.deferredMu.Unlock()
+	return n != 0
+}
+
 // RepostDeferredWake posts the main-thread wake-up a nested modal loop deferred. The top-level
 // message loop calls it after each dispatched message.
 func (d *WindowsDispatcher) RepostDeferredWake() {
 	if !d.ForegroundDeferred.Swap(false) {
 		return
 	}
+	d.WakePosted.Store(true)
 	if err := win32.PostMessageW(
 		d.PlatformWindowHandle.AsRaw(),
 		WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,

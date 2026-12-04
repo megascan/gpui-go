@@ -315,3 +315,355 @@ func nestedModalLoopRoundTrip() string {
 	}
 	return ""
 }
+
+func TestModal_NonCoroutineRunsWhileCoroutineDeferred(t *testing.T) {
+	failure := make(chan string, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		failure <- modalLoopCallbackRoundTrip()
+	}()
+	select {
+	case message := <-failure:
+		if message != "" {
+			t.Fatal(message)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("modal loop callback round trip timed out")
+	}
+}
+
+func modalLoopCallbackRoundTrip() string {
+	var inner *windowsPlatformInner
+	var resumeWaker scheduler.Waker
+	released := false
+	coroFinished := false
+	cb1Ran := false
+	cb2Ran := false
+	cb3Ran := false
+	cb4Ran := false
+	cb1Depth := 0
+	modalFailure := ""
+
+	pumpNested := func(duration time.Duration) {
+		deadline := time.Now().Add(duration)
+		var msg win32.MSG
+		for time.Now().Before(deadline) {
+			for win32.PeekMessageW(&msg, 0, 0, 0, win32.PM_REMOVE) {
+				win32.TranslateMessage(&msg)
+				win32.DispatchMessageW(&msg)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	nestedModalLoop := func() {
+		released = true
+		resumeWaker.Wake()
+		inner.dispatcher.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+			cb1Ran = true
+			cb1Depth = scheduler.CallbackDepth()
+		}), scheduler.PriorityMedium)
+
+		pumpNested(150 * time.Millisecond)
+
+		if coroFinished {
+			modalFailure = "coroutine resumed inside the nested modal loop"
+			return
+		}
+		if !cb1Ran {
+			modalFailure = "first non-coroutine callback did not run inside the nested modal loop"
+			return
+		}
+		if cb1Depth < 2 {
+			modalFailure = "callback did not run at nested callback depth >= 2"
+			return
+		}
+		if !inner.dispatcher.ForegroundDeferred.Load() {
+			modalFailure = "coroutine runnable inside nested modal loop did not set ForegroundDeferred"
+			return
+		}
+
+		inner.dispatcher.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+			cb2Ran = true
+		}), scheduler.PriorityMedium)
+
+		pumpNested(150 * time.Millisecond)
+
+		if !cb2Ran {
+			modalFailure = "second non-coroutine callback did not wake and run inside the nested modal loop"
+			return
+		}
+		if coroFinished {
+			modalFailure = "coroutine resumed during second callback wake inside nested modal loop"
+			return
+		}
+
+		var cell gpui.AppCell
+		borrow := cell.BorrowMut()
+		inner.dispatcher.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+			cb3Ran = true
+		}), scheduler.PriorityMedium)
+
+		pumpNested(100 * time.Millisecond)
+
+		if cb3Ran {
+			borrow.Release()
+			modalFailure = "non-coroutine callback ran while App was borrowed"
+			return
+		}
+		borrow.Release()
+		inner.dispatcher.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+			cb4Ran = true
+		}), scheduler.PriorityMedium)
+
+		pumpNested(150 * time.Millisecond)
+
+		if !cb3Ran || !cb4Ran {
+			modalFailure = "deferred non-coroutine callbacks did not run after App borrow ended"
+			return
+		}
+		if coroFinished {
+			modalFailure = "coroutine resumed after App borrow ended while still inside nested modal loop"
+		}
+	}
+
+	wndProc := xwin.NewCallback(func(hwnd, msg, wparam, lparam uintptr) uintptr {
+		if inner == nil {
+			return uintptr(win32.DefWindowProcW(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+		}
+		if uint32(msg) == testModalLoopMsg {
+			nestedModalLoop()
+			return 0
+		}
+		return uintptr(inner.handleMsg(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+	})
+
+	className := win32.UTF16PtrFromString("GpuiModalCallbackTestClass")
+	instance, err := win32.GetModuleHandleW(nil)
+	if err != nil {
+		return err.Error()
+	}
+	if _, err := win32.RegisterClassW(&win32.WNDCLASSW{LpfnWndProc: wndProc, HInstance: instance, LpszClassName: className}); err != nil {
+		return err.Error()
+	}
+	defer win32.UnregisterClassW(className, instance)
+	hwnd, err := win32.CreateWindowExW(0, className, nil, 0, 0, 0, 0, 0, HWND(win32.HWND_MESSAGE), 0, instance, 0)
+	if err != nil {
+		return err.Error()
+	}
+	defer win32.DestroyWindow(hwnd)
+
+	sender, receiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
+	dispatcher := NewWindowsDispatcher(sender, hwnd, 1)
+	defer func() {
+		dispatcher.Close()
+		receiver.Close()
+	}()
+	inner = &windowsPlatformInner{validationNumber: 1, mainReceiver: receiver, dispatcher: dispatcher}
+
+	future := scheduler.Async(func(s *scheduler.Scope) int {
+		scheduler.Await(s, scheduler.PollFn(func(cx *scheduler.Context) (struct{}, bool) {
+			if released {
+				return struct{}{}, true
+			}
+			resumeWaker = cx.Waker().Clone()
+			return struct{}{}, false
+		}))
+		coroFinished = true
+		return 0
+	})
+	runnable, task := scheduler.SpawnAsyncTask(scheduler.NewRunnableMetaWithCallersLocation(), future, func(r *scheduler.Runnable) {
+		dispatcher.DispatchOnMainThread(r, scheduler.PriorityMedium)
+	})
+	task.Detach()
+	dispatcher.DispatchOnMainThread(runnable, scheduler.PriorityMedium)
+	if err := win32.PostMessageW(hwnd, testModalLoopMsg, 0, 0); err != nil {
+		return err.Error()
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var msg win32.MSG
+	for !coroFinished && time.Now().Before(deadline) {
+		if win32.GetMessageW(&msg, 0, 0, 0) <= 0 {
+			return "message loop ended early"
+		}
+		win32.TranslateMessage(&msg)
+		win32.DispatchMessageW(&msg)
+		dispatcher.RepostDeferredWake()
+	}
+	if modalFailure != "" {
+		return modalFailure
+	}
+	if !coroFinished {
+		return "deferred coroutine did not resume after nested modal loop returned"
+	}
+	if dispatcher.ForegroundDeferred.Load() {
+		return "deferred wake-up was not cleared"
+	}
+	return ""
+}
+
+const testModalTimerMsg = win32.WM_USER + 0x201
+
+func TestModal_SizeMoveTimerDrainsNonCoroutineAndDefersCoroutine(t *testing.T) {
+	failure := make(chan string, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		failure <- sizeMoveTimerModalRoundTrip()
+	}()
+	select {
+	case message := <-failure:
+		if message != "" {
+			t.Fatal(message)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("size-move timer modal round trip timed out")
+	}
+}
+
+func sizeMoveTimerModalRoundTrip() string {
+	var platformInner *windowsPlatformInner
+	var windowInner *WindowsWindowInner
+	var resumeWaker scheduler.Waker
+	released := false
+	coroFinished := false
+	timerCallbackRan := false
+	timerCallbackDepth := 0
+	modalFailure := ""
+
+	var windowHwnd HWND
+	nestedModalLoop := func() {
+		released = true
+		resumeWaker.Wake()
+		_ = platformInner.dispatcher.mainSender.Send(scheduler.PriorityMedium, scheduler.NewCallbackRunnable(func() {
+			timerCallbackRan = true
+			timerCallbackDepth = scheduler.CallbackDepth()
+		}))
+		win32.SendMessageW(windowHwnd, win32.WM_TIMER, win32.WPARAM(sizeMoveLoopTimerID), 0)
+		if coroFinished {
+			modalFailure = "size-move timer resumed coroutine inside nested modal loop"
+			return
+		}
+		if !timerCallbackRan {
+			modalFailure = "size-move timer did not run non-coroutine callback at nested depth"
+			return
+		}
+		if timerCallbackDepth < 2 {
+			modalFailure = "size-move timer callback did not run at nested callback depth >= 2"
+			return
+		}
+		if !platformInner.dispatcher.ForegroundDeferred.Load() {
+			modalFailure = "size-move timer did not mark coroutine runnable as ForegroundDeferred"
+		}
+	}
+
+	platformWndProc := xwin.NewCallback(func(hwnd, msg, wparam, lparam uintptr) uintptr {
+		if platformInner == nil {
+			return uintptr(win32.DefWindowProcW(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+		}
+		if uint32(msg) == testModalTimerMsg {
+			nestedModalLoop()
+			return 0
+		}
+		return uintptr(platformInner.handleMsg(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+	})
+
+	windowWndProc := xwin.NewCallback(func(hwnd, msg, wparam, lparam uintptr) uintptr {
+		if windowInner == nil {
+			return uintptr(win32.DefWindowProcW(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+		}
+		if uint32(msg) == win32.WM_TIMER {
+			result := windowInner.handleTimerMsg(HWND(hwnd), win32.WPARAM(wparam))
+			if result.ok {
+				return result.value
+			}
+		}
+		return uintptr(win32.DefWindowProcW(HWND(hwnd), uint32(msg), win32.WPARAM(wparam), win32.LPARAM(lparam)))
+	})
+
+	instance, err := win32.GetModuleHandleW(nil)
+	if err != nil {
+		return err.Error()
+	}
+	platformClass := win32.UTF16PtrFromString("GpuiModalTimerPlatformTestClass")
+	if _, err := win32.RegisterClassW(&win32.WNDCLASSW{LpfnWndProc: platformWndProc, HInstance: instance, LpszClassName: platformClass}); err != nil {
+		return err.Error()
+	}
+	defer win32.UnregisterClassW(platformClass, instance)
+	platformHwnd, err := win32.CreateWindowExW(0, platformClass, nil, 0, 0, 0, 0, 0, HWND(win32.HWND_MESSAGE), 0, instance, 0)
+	if err != nil {
+		return err.Error()
+	}
+	defer win32.DestroyWindow(platformHwnd)
+
+	windowClass := win32.UTF16PtrFromString("GpuiModalTimerWindowTestClass")
+	if _, err := win32.RegisterClassW(&win32.WNDCLASSW{LpfnWndProc: windowWndProc, HInstance: instance, LpszClassName: windowClass}); err != nil {
+		return err.Error()
+	}
+	defer win32.UnregisterClassW(windowClass, instance)
+	windowHwnd, err = win32.CreateWindowExW(0, windowClass, nil, 0, 0, 0, 0, 0, HWND(win32.HWND_MESSAGE), 0, instance, 0)
+	if err != nil {
+		return err.Error()
+	}
+	defer win32.DestroyWindow(windowHwnd)
+
+	sender, receiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
+	dispatcher := NewWindowsDispatcher(sender, platformHwnd, 1)
+	defer func() {
+		dispatcher.Close()
+		receiver.Close()
+	}()
+	platformInner = &windowsPlatformInner{validationNumber: 1, mainReceiver: receiver, dispatcher: dispatcher}
+	windowInner = &WindowsWindowInner{
+		hwnd:         windowHwnd,
+		mainReceiver: receiver.Clone(),
+		dispatcher:   dispatcher,
+		state: WindowsWindowState{
+			drawCoordinator: NewDrawCoordinator(),
+		},
+	}
+	defer windowInner.mainReceiver.Close()
+
+	future := scheduler.Async(func(s *scheduler.Scope) int {
+		scheduler.Await(s, scheduler.PollFn(func(cx *scheduler.Context) (struct{}, bool) {
+			if released {
+				return struct{}{}, true
+			}
+			resumeWaker = cx.Waker().Clone()
+			return struct{}{}, false
+		}))
+		coroFinished = true
+		return 0
+	})
+	runnable, task := scheduler.SpawnAsyncTask(scheduler.NewRunnableMetaWithCallersLocation(), future, func(r *scheduler.Runnable) {
+		dispatcher.DispatchOnMainThread(r, scheduler.PriorityMedium)
+	})
+	task.Detach()
+	dispatcher.DispatchOnMainThread(runnable, scheduler.PriorityMedium)
+	if err := win32.PostMessageW(platformHwnd, testModalTimerMsg, 0, 0); err != nil {
+		return err.Error()
+	}
+
+	deadline := time.Now().Add(20 * time.Second)
+	var msg win32.MSG
+	for !coroFinished && time.Now().Before(deadline) {
+		if win32.GetMessageW(&msg, 0, 0, 0) <= 0 {
+			return "message loop ended early"
+		}
+		win32.TranslateMessage(&msg)
+		win32.DispatchMessageW(&msg)
+		dispatcher.RepostDeferredWake()
+	}
+	if modalFailure != "" {
+		return modalFailure
+	}
+	if !coroFinished {
+		return "deferred coroutine did not resume after size-move timer modal loop returned"
+	}
+	if dispatcher.ForegroundDeferred.Load() {
+		return "deferred wake-up was not cleared"
+	}
+	return ""
+}

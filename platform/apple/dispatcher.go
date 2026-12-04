@@ -23,9 +23,11 @@ import (
 // main-thread runnables run on GCD's main queue and timers on time.AfterFunc. Upstream uses GCD's
 // global queues; Go callbacks from GCD threads are locked to foreign OS threads, and an iter.Pull
 // coroutine resumed on another GCD thread is a fatal error.
-// For the same reason main-thread runnables run only from a main-queue callback entered directly
-// by the run loop; one that arrives inside a nested event-tracking loop (live resize, menus,
-// modal sessions) is queued and retried until the nested loop returns.
+// For the same reason coroutine main-thread runnables run only from a main-queue callback
+// entered directly by the run loop; one that arrives inside a nested event-tracking loop (live
+// resize, menus, modal sessions) is queued and retried until the nested loop returns.
+// Non-coroutine callback runnables run immediately during nested loops when the App is not
+// borrowed.
 type AppleDispatcher struct {
 	gpui.PlatformDispatcherDefaults
 	backgroundSender *gpui.PriorityQueueSender[gpui.RunnableVariant]
@@ -262,13 +264,7 @@ func trampoline(context uintptr) {
 	if !ok {
 		return
 	}
-	if scheduler.CallbackDepth() != foregroundCallbackDepth {
-		deferredMain = append(deferredMain, runnable)
-		scheduleDeferredRetry()
-		return
-	}
-	runDeferredMain()
-	executeRunnable(runnable)
+	handleMainRunnable(runnable)
 }
 
 const (
@@ -279,32 +275,76 @@ const (
 var (
 	deferredMain         []gpui.RunnableVariant
 	deferredRetryPending bool
+	callbackDepth        = scheduler.CallbackDepth
+	scheduleRetry        func()
 )
+
+func handleMainRunnable(runnable gpui.RunnableVariant) {
+	if gpui.AppBorrowed() {
+		deferredMain = append(deferredMain, runnable)
+		scheduleDeferredRetry()
+		return
+	}
+	allowCoroutines := callbackDepth() == foregroundCallbackDepth
+	runDeferredMain(allowCoroutines)
+	if gpui.AppBorrowed() || (!allowCoroutines && runnable.UsesCoroutine()) {
+		deferredMain = append(deferredMain, runnable)
+		scheduleDeferredRetry()
+		return
+	}
+	executeRunnable(runnable)
+}
 
 func scheduleDeferredRetry() {
 	if deferredRetryPending {
 		return
 	}
 	deferredRetryPending = true
+	if scheduleRetry != nil {
+		scheduleRetry()
+		return
+	}
 	gcd.MainQueue().AsyncAfter(gcd.After(deferredRetryInterval), retryDeferredMain)
 }
 
 func retryDeferredMain() {
 	deferredRetryPending = false
-	if scheduler.CallbackDepth() != foregroundCallbackDepth {
+	if gpui.AppBorrowed() {
 		if len(deferredMain) != 0 {
 			scheduleDeferredRetry()
 		}
 		return
 	}
-	runDeferredMain()
+	allowCoroutines := callbackDepth() == foregroundCallbackDepth
+	runDeferredMain(allowCoroutines)
+	if len(deferredMain) != 0 {
+		scheduleDeferredRetry()
+	}
 }
 
-func runDeferredMain() {
-	for len(deferredMain) != 0 {
-		runnable := deferredMain[0]
-		deferredMain[0] = nil
-		deferredMain = deferredMain[1:]
+func popDeferredMain(allowCoroutines bool) (gpui.RunnableVariant, bool) {
+	for idx, runnable := range deferredMain {
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			continue
+		}
+		copy(deferredMain[idx:], deferredMain[idx+1:])
+		last := len(deferredMain) - 1
+		deferredMain[last] = nil
+		deferredMain = deferredMain[:last]
+		return runnable, true
+	}
+	return nil, false
+}
+
+func runDeferredMain(allowCoroutines bool) {
+	for !gpui.AppBorrowed() {
+		if allowCoroutines && callbackDepth() != foregroundCallbackDepth {
+			return
+		}
+		runnable, ok := popDeferredMain(allowCoroutines)
+		if !ok {
+			return
+		}
 		executeRunnable(runnable)
 	}
 }

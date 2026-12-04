@@ -600,10 +600,7 @@ type MacWindow struct {
 var _ gpui.PlatformWindow = (*MacWindow)(nil)
 
 func detachOnForeground(executor gpui.ForegroundExecutor, f func()) {
-	executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
-		f()
-		return struct{}{}, nil
-	}).Detach()
+	executor.DispatchCallback(f)
 }
 
 // MacWindowOpen opens a window with options on the main thread.

@@ -757,11 +757,11 @@ const nsModalResponseOK objc.NSInteger = 1
 // PromptForPaths shows an open panel and sends the chosen paths, or None when cancelled.
 func (p *MacPlatform) PromptForPaths(options gpui.PathPromptOptions) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[[]string]]] {
 	doneTx, doneRx := scheduler.Oneshot[scheduler.Result[gpui.Option[[]string]]]()
-	p.ForegroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
+	p.ForegroundExecutor().DispatchCallback(func() {
 		panel := objc.SendClass[objc.ID](objc.GetClass("NSOpenPanel"), objc.Sel("openPanel"))
 		if panel == objc.Nil {
 			_ = doneTx.Send(scheduler.Result[gpui.Option[[]string]]{Err: errors.New("macOS could not create the open dialog")})
-			return struct{}{}, nil
+			return
 		}
 		objc.SendVoid(panel, objc.Sel("setCanChooseDirectories:"), options.Directories)
 		objc.SendVoid(panel, objc.Sel("setCanChooseFiles:"), options.Files)
@@ -800,8 +800,7 @@ func (p *MacPlatform) PromptForPaths(options gpui.PathPromptOptions) *scheduler.
 
 		objc.SendVoid(panel, objc.Sel("beginWithCompletionHandler:"), handler)
 		handler.Release()
-		return struct{}{}, nil
-	}).Detach()
+	})
 	return doneRx
 }
 
@@ -809,12 +808,12 @@ func (p *MacPlatform) PromptForPaths(options gpui.PathPromptOptions) *scheduler.
 func (p *MacPlatform) PromptForNewPath(directory string, suggestedName gpui.Option[string]) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[string]]] {
 	url := nsURLFromDirectoryPath(directory)
 	doneTx, doneRx := scheduler.Oneshot[scheduler.Result[gpui.Option[string]]]()
-	p.ForegroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
+	p.ForegroundExecutor().DispatchCallback(func() {
 		defer url.Release()
 		panel := objc.SendClass[objc.ID](objc.GetClass("NSSavePanel"), objc.Sel("savePanel"))
 		if panel == objc.Nil {
 			_ = doneTx.Send(scheduler.Result[gpui.Option[string]]{Err: errors.New("macOS could not create the save dialog")})
-			return struct{}{}, nil
+			return
 		}
 		objc.SendVoid(panel, objc.Sel("setDirectoryURL:"), url.ID())
 
@@ -845,8 +844,7 @@ func (p *MacPlatform) PromptForNewPath(directory string, suggestedName gpui.Opti
 
 		objc.SendVoid(panel, objc.Sel("beginWithCompletionHandler:"), handler)
 		handler.Release()
-		return struct{}{}, nil
-	}).Detach()
+	})
 	return doneRx
 }
 

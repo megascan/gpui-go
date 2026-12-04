@@ -36,6 +36,12 @@ func (e SendForegroundExecutor) Spawn[R any](body func(s *scheduler.Scope) (R, e
 	return e.inner.SpawnAt(scheduler.CallerLocation(1), body)
 }
 
+// DispatchCallback enqueues fn to run directly on the main thread from any goroutine without an
+// iter.Pull coroutine, so it may run during nested native modal loops when the App is not borrowed.
+func (e SendForegroundExecutor) DispatchCallback(fn func()) {
+	e.inner.DispatchCallbackAt(scheduler.CallerLocation(1), fn)
+}
+
 // TaskDetachAndLogErr runs task to completion on the foreground executor and logs its error
 // (TaskExt::detach_and_log_err).
 func TaskDetachAndLogErr[T any](task *Task[T], cx *App) {
@@ -272,6 +278,12 @@ func NewForegroundExecutor(dispatcher PlatformDispatcher) ForegroundExecutor {
 // Spawn enqueues body to run on the main thread.
 func (e ForegroundExecutor) Spawn[R any](body func(s *scheduler.Scope) (R, error)) *Task[R] {
 	return e.inner.SpawnAt(scheduler.CallerLocation(1), body)
+}
+
+// DispatchCallback enqueues fn to run directly on the main thread without an iter.Pull
+// coroutine, so it may run during nested native modal loops when the App is not borrowed.
+func (e ForegroundExecutor) DispatchCallback(fn func()) {
+	e.inner.DispatchCallbackAt(scheduler.CallerLocation(1), fn)
 }
 
 // SpawnWithPriority enqueues body on the main thread; foreground tasks ignore priority and run

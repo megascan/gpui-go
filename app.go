@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -33,6 +34,13 @@ var trackThreadBorrows = func() bool {
 	_, ok := os.LookupEnv("TRACK_THREAD_BORROWS")
 	return ok
 }()
+
+var appBorrowCount atomic.Int32
+
+// AppBorrowed reports whether any AppCell currently holds an active borrow.
+func AppBorrowed() bool {
+	return appBorrowCount.Load() > 0
+}
 
 // AppCell wraps the App with upstream's borrow tracking, to help debug double borrows.
 type AppCell struct {
@@ -81,6 +89,7 @@ func (c *AppCell) Borrow() AppRef {
 		panic((&appBorrowError{attempted: attempted, kind: "shared", origin: c.borrowOrigin}).Error())
 	}
 	c.borrowFlag++
+	appBorrowCount.Add(1)
 	if startsBorrowGroup {
 		c.borrowOrigin = Some(appBorrowOrigin{location: attempted, kind: "shared"})
 	}
@@ -109,6 +118,7 @@ func (c *AppCell) tryBorrowMut(attempted gpuiutil.Location) (AppRefMut, error) {
 		return AppRefMut{}, &appBorrowError{attempted: attempted, kind: "mutable", origin: c.borrowOrigin}
 	}
 	c.borrowFlag = -1
+	appBorrowCount.Add(1)
 	c.borrowOrigin = Some(appBorrowOrigin{location: attempted, kind: "mutable"})
 	return AppRefMut{App: &c.app, guard: &appBorrowGuard{cell: c}}, nil
 }
@@ -139,6 +149,7 @@ func (r AppRef) Release() {
 		fmt.Fprintf(os.Stderr, "dropped borrow from ThreadId(%d)\n", goroutineID())
 	}
 	r.guard.cell.borrowFlag--
+	appBorrowCount.Add(-1)
 }
 
 // AppRefMut is a mutable borrow of the App.
@@ -157,6 +168,7 @@ func (r AppRefMut) Release() {
 		fmt.Fprintf(os.Stderr, "dropped ThreadId(%d)\n", goroutineID())
 	}
 	r.guard.cell.borrowFlag = 0
+	appBorrowCount.Add(-1)
 }
 
 // Application is a reference to a GPUI application, typically constructed in the main function
