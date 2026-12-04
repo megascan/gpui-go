@@ -41,7 +41,9 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Platforms park idle windows only through `ScheduleFrame` / `FrameWaker`; any new backend must implement both or it never wakes. Measure with `examples/frame_pacing` (logs fps per second).
 
 ## Go-only packages
-- `textinput/`: single-line text input (TextInput view + pure Model). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
+- `textinput/`: single- and multi-line text input (TextInput view + pure Model with undo/redo, masking, read-only/disabled, word/line drag selection, and RoleTextRun a11y). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
+- `slider/`, `sticky/`: multi-thumb slider and pinned section headers. Guide docs/guide/slider.md, examples examples/slider, examples/sticky.
+- `ui/`: unstyled-by-default core form/chrome primitives (`Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, `VirtualGrid`), importing only `gpui`, `a11y`, and stdlib. Guide docs/guide/ui-primitives.md, example examples/ui_primitives.
 
 ## State after M0-exit
 - Headless core complete: root package, scheduler, sumtree, collections, gpuiutil, refineable, a11y, jsonschema, internal/{taffy,lyon,etagere}. M0 parity rows are done / dev / n/a or `blocked:<M3 stage>` (profiler journal/hang, bench context, root capture, inspector reflection).

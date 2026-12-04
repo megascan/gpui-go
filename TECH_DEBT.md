@@ -54,10 +54,8 @@ Known limits of what was kept:
 
 ## TEXTINPUT
 
-Package textinput (Go-only, no upstream file) still lacks:
-- Undo/redo, multi-line editing, password masking, read-only/disabled state, right-to-left caret movement (movement is logical; bidi visual order untested).
-- Accessibility: value, placeholder, label and SetValue only. Caret and selection are not exposed (no text-run child nodes), so ActionSetTextSelection and ActionReplaceSelectedText are not handled.
-- Drag selection extends by grapheme, not by word after a double click.
+Package textinput (Go-only, no upstream file) remaining limits:
+- Right-to-left caret movement (movement is logical; bidi visual order untested).
 - IME tested only through EntityInputHandler calls in unit tests and SimulateInput. YOU: check preedit, commit and candidate window placement with fcitx5/ibus on Wayland and X11, and with Windows IME and macOS input sources.
 - Keys are matched in an OnKeyDown listener, not as rebindable actions; hosts change behaviour through SetKeyInterceptor.
 
@@ -78,11 +76,10 @@ Package textinput (Go-only, no upstream file) still lacks:
 - D-SHADOWCLIP shader edits: WGSL translated by glslgen/naga and verified on Vulkan (examples/motion screenshot), WebGL GLSL and HLSL (`glslangValidator -V -D`) compile; Metal is uncompiled until a macOS host or CI builds it.
 - D-ELEMENTTRANSFORM: `Deferred` children, native views and listeners that test layout bounds instead of a hitbox are not transformed; non-uniform scale scales radii and blur by the smaller factor; no rotation. Anchored tooltip placement uses the untransformed element bounds.
 - D-PRESENCE: `InteractiveText` and other custom elements that do not check `Window.IsInert` still take input while exiting.
-- D-TOOLTIPOPTS: Escape dismissal registers one keystroke interceptor per element with `DismissOnEscape`; fine for toolbars, wasteful for long lists.
 
 ## L-WGPUVER
 
-Bump github.com/oliverbestmann/webgpu when it ships wgpu-native v30, then re-run the M1-wgpu-context feature probe and drop the fallbacks it no longer needs.
+Bump github.com/oliverbestmann/webgpu when it ships wgpu-native v30, then re-run the M1-wgpu-context feature probe and drop the fallbacks it no longer needs. Also note wgpu-native v29 exposes no DMA-BUF, `VkImage`, or `WGPUExternalTexture` import API, so zero-copy external GPU `Surface` on Linux/wgpu is blocked until upstream adds it; use `Window.UpdateImage` / `App.UpdateImage` for cross-platform zero-clone dynamic textures.
 
 ## L-WEBTHREADS
 
@@ -106,8 +103,7 @@ From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache
 - DPI: 30f9e72 ran DPI-unaware (no manifest; bitmap-scaled at 125%). fix/windows-dpi-toast links upstream's manifest (D-WINMANIFEST). Re-test: Task Manager's DPI awareness column reads "Per-monitor (v2)"; moving hello_world to the 125% display gives crisp text and a corrected size (WM_DPICHANGED); file dialogs and prompts still work with common controls v6.
 - Clipboard: never verified on real Windows.
 - platform/apple dispatcher (fix/macos-dispatcher, D-APPLE-NESTEDLOOP): only cross-compiled. On a Mac run TestDispatcher_* in platform/apple, then live-resize and title-drag an image/async example while tasks are pending; no coro fatal, tasks resume after the drag.
-- `logLastError` reads `GetLastError` after the call returns; the Go runtime may clear it in between, so failures can log "X failed" with no cause. Convert the bool-returning win32 wrappers (ScreenToClient, ShowWindowAsync, ValidateRect, Imm*, FlashWindowEx, EnumThreadWindows) to return the error captured by `proc.Call`.
-- Foreground tasks pause during nested modal loops (D-WINMODALLOOP, D-APPLE-NESTEDLOOP) where upstream keeps running them. Lifting this needs foreground futures that are not iter.Pull coroutines. A per-task goroutine handoff is ruled out: bodies would leave the main OS thread (Win32 window calls hang, AppKit is main-thread only; Wine probe 2026-11-25). Remaining routes: explicit state-machine futures (rewrites every Scope body) or main-thread forwarding of all thread-affine calls; both need real Windows/Mac to verify.
+- `iter.Pull` foreground `Async` tasks still pause during nested modal loops (D-WINMODALLOOP, D-APPLE-NESTEDLOOP) because Go's `runtime/coro.go` enforces `mp.lockedInt == c.lockedInt` on every `coroswitch_m`. Non-coroutine callbacks (`ForegroundExecutor.DispatchCallback` / `scheduler.NewCallbackRunnable`) now execute live on the main thread during Windows (`sizeMoveLoopTimerID` drain) and macOS nested modal loops (guarded by `!gpui.AppBorrowed()`). Lifting the pause for `iter.Pull` tasks cleanly awaits an upstream Go runtime change checking entry-time rather than creation-time `lockedInt` (or full main-thread RPC forwarding, which needs real Windows/Mac verification).
 
 ## WINE-TEST
 
@@ -122,9 +118,7 @@ With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 
 
 - `Point[T].GoString` prints large floats as `3.4028235e+38`; Rust `{:?}` prints `3.4028235e38` (M0-scene handoff). Cosmetic, only visible in log output.
 - docs/api-contracts.md is stale against the ported code (handoffs of M0-contracts, M0-app-core, M0-app-effects, M0-profiler-core, M0-div-paint list the corrections: DESIGN 6.2 primitives superseded by api-contracts section 2, Spawn/WithWindow/Observe/ToAsync/ForegroundExecutor ownership, stubs.go now holding the journal no-op stubs, the WrappedLine and windowA11y stub list). The file has no owner after M0; update it in the next docs pass.
-- DESIGN 5.2 Drop table additions requested by M0-test-contexts: `HeadlessAppContext` -> `Close`; Go-only `Close` on `TestApp`, `VisualTestAppContext`, `TestAppContextSingle`. Also not listed: `ElementInputHandler.Release` (frames release input handlers), `FallbackPromptRenderer.Drop` (releases its focus handle), `Window.drop` (root, prompt, both frames, the platform input handler and the a11y channels, run when app.go removes the window and at shutdown / test teardown). `RendezvousReceiver` has no exported `Close`: the rendezvous is internal to `scheduler.Task` and ends with the task.
-- input_test.go keeps `inputTestReleaseHandlerViews`: the test's Render records one `cx.Entity()` clone per render in the view's own state for its canvas paint closure (upstream moves it into an `FnOnce` that drops with the element); Go elements have no drop hook, so the test releases them.
-- elementStateMap now releases a dropped state through `dropElementState` only for `InteractiveElementState` (active tooltip). Other element states that own handles (list / uniform-list scroll handles, image cache items, keyed-state entities from `UseKeyedState`) still rely on the GC safety net when they stop being rendered; give them `dropElementState` when one shows up in strict leak mode.
+- DESIGN 5.2 Drop table additions requested by M0-test-contexts: `HeadlessAppContext` -> `Close`; Go-only `Close` on `TestApp`, `VisualTestAppContext`, `TestAppContextSingle`. Also not listed: `ElementInputHandler.Release` (frames release input handlers), `FallbackPromptRenderer.Drop` (releases its focus handle), `Window.drop` (root, prompt, both frames, the platform input handler and the a11y channels, run when app.go removes the window and at shutdown / test teardown), `ElementStateDropper` / `Window.DeferFrameDrop`, and `ListState.Release`. `RendezvousReceiver` has no exported `Close`: the rendezvous is internal to `scheduler.Task` and ends with the task.
 
 ## STAGE-DEBT
 
@@ -170,7 +164,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M0-blocked-tests
 
-- input_test.go releases the views captured by `NewElementInputHandler` by hand (`inputTestReleaseHandlerViews`); see M0-EXIT-OPEN.
 - input_test.go uses window_test.go's `windowTestCanvas` in place of `canvas(...)`, which M0-elements-basic ports later; switch to `Canvas` once it exists.
 - `TestLineWrapper_WrapShapedLine` is gated with a runtime.GOOS skip instead of a darwin build constraint (the gate is one test in a shared file). It uses the NoopTextSystem as upstream does and also passes on Linux.
 
@@ -435,7 +428,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M0-window-paint
 
-- Element states that own handles other than `InteractiveElementState` still have no `dropElementState`; see M0-EXIT-OPEN.
 - `IsWindowHovered` picks the hovered flag with `runtime.GOOS` (windows, linux, freebsd) as upstream's `cfg!`; js/wasm and darwin use `IsWindowActive`.
 - `profiling::finish_frame!()` in `present` is not ported (no puffin).
 - The four `feat:profiler` debug-overlay methods call M3-profiler-hang placeholders: `DebugFrameOverlayMode` returns 0 and `CycleDebugFrameOverlayMode` panics until then.
@@ -751,8 +743,7 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M3-examples-d
 
-- Custom elements (input `TextElement`, view_example `EditorText`) release their owned `Entity` at the end of `Paint`, the element's last use; there is no exported hook to release on frame-arena drop. An element laid out but never painted would leak its handle.
-- view_example `standardActions` and TextArea's Enter listener capture a `WeakEntity[Editor]` instead of a strong clone (listener closures have no drop hook). The editor is kept alive by its owner, so behaviour matches upstream.
+- view_example `standardActions` and TextArea's Enter listener capture a `WeakEntity[Editor]` instead of a strong clone (listener closures have no drop hook). The editor is kept alive by its owner, so behaviour matches upstream. (Custom elements can now use `Window.DeferFrameDrop` for arena-clear cleanup.)
 
 ### M3-platform-benches
 
@@ -813,7 +804,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M3-exit
 
-- window_native_view.go: `nativeViewElement` holds the NativeView it was built from and never releases it (no element drop hook); native_view examples pass the view's own handle instead of `Clone()`. macOS-only, owner-checked.
 - window_positioning on Hyprland intermittently aborts in wgpuSurfaceConfigure: a configure size goes negative after the client inset and `UpdateDrawableSize` wraps it to u32, same arithmetic as upstream (handoff/M3-examples-c.md). Not reproduced or fixed here.
 - examples/a11y over a private a11y bus (STAGES M3-exit) was not walked with a godbus client; the adapter is wired (platform/linux/{wayland,x11}/a11y.go) and covered by a11y/atspi/bus tests only.
 - M3-examples-c verify isolation: the system_notifications verify line under `dbus-run-session` still activates xdg-desktop-portal and inherits GNOME_KEYRING_CONTROL; verify.sh not changed.
@@ -825,12 +815,8 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 ## PENDING-REAL-OS-TESTS
 M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
 
-## SEC-PLAUSIBLE (security sweep round 1, needs a Windows or macOS host)
-These are unverified, found by static review only. Details are in docs/security/LEDGER.md.
-- **SEC-018 (non-Linux):** OpenURL has no scheme allowlist on Windows (ShellExecuteW), macOS, iOS or web. The web build's window.open also lacks noopener.
-- **SEC-019:** Windows RevealPath/OpenWithSystem accept UNC paths, which can leak NTLM credentials.
-- **SEC-042:** bare-name LoadLibraryA of amd_ags_x64.dll and nvapi64.dll allows DLL planting (platform/windows/util.go:158).
-- **SEC-043:** the UIA COM adapters have no recover, so a panic from a UIA client crashes the app (a11y/windows/node.go, text.go).
+## SEC-PLAUSIBLE (security sweep round 1, code fixes landed; needs real Windows/macOS host confirmation)
+SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windows UNC/device/URL blocks + macOS `OpenWithSystem` checks via `internal/urlcheck`), SEC-042 (`LOAD_LIBRARY_SEARCH_SYSTEM32`), SEC-043 (UIA COM `defer recover()`), and SEC-088 (Windows clipboard image decode budget) are implemented and unit/WASM/Wine-verified. Post-fix real-host verification (Procmon/Responder + live UIA client + macOS/iOS OpenURL) remains tracked in `docs/port/OWNER-CHECKS.md`.
 
 ## SEC-FOLLOWUP (security sweep round 1 and 2 fixes)
 - **Text layout perf:** harness TestS03_07 went from 3.95 s to 7.9 s after the gotext panic-recovery changes (shape.go/font.go defers). The integration rerun measured 3.82 s (machine under gate load earlier). Re-measure on a quiet machine; if the regression is real, move the recover out of the per-glyph `charmap` path.
@@ -838,8 +824,7 @@ These are unverified, found by static review only. Details are in docs/security/
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
 - **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.
-- **FV-5, Linux OpenURL allowlist has no opt-out:** D-SEC-OPENURL hard-codes http/https/mailto in `OpenURIInternal` (platform/linux/internal/common/common.go) and D-SEC-R2-11 restricts `OpenWithSystem` to existing paths. An app that must open its own custom scheme (`myapp://`, `zed://`) or another trusted scheme has no hook to extend the allowlist and no way to bypass it. Add an app-level allowlist setter or per-call option.
-- **OpenURL scheme allowlist is Linux-only:** D-SEC-OPENURL / D-SEC-R2-11 (http/https/mailto only, mailto field filter, OpenWithSystem absolute existing paths) apply on Linux; Windows `ShellExecuteW`, macOS, iOS and web still open any scheme (SEC-018 non-Linux parts PLAUSIBLE), so platforms now behave differently. Port the allowlist when those platforms can be tested.
+- **FV-5, OpenURL allowlist has no app-level opt-out:** `internal/urlcheck.ValidateOpenURL` supports `extraSchemes`, but platforms pass no extra schemes yet, so an app that must open its own custom scheme (`myapp://`, `zed://`) still needs an app-level allowlist setter or per-call option.
 - **Background panics are swallowed:** D-SEC-TASKPANIC turns a background panic into a `*PanicError` (stderr log only). A caller that drops the error, or waits on state the panicking task would have produced, now hangs or misbehaves where the process used to crash. Audit `Detach()`ed background tasks and consider a process-wide panic hook / counter for apps that prefer crash-on-panic.
 
 ## SEC-INFO (security sweep INFO findings, unfixed by design)
@@ -847,13 +832,12 @@ Details and repros are in docs/security/LEDGER.md. None crosses a trust boundary
 - **SEC-028:** the Wayland, X11 and portal file-URL converters (wayland/client_input.go `fileURLToPath`, x11/client.go `urlToFilePath`, platform/linux/platform.go `fileURIToPath`) accept NUL, `..` and `%2F`. The paths are what the drag source names. s05/02-04 log the differential lines only. Reject NUL and normalise if paths are ever joined with a trusted base.
 - **SEC-038:** `jsonschema.Reflect` overflows the stack (fatal, not recoverable) on recursive non-struct types (`type T []T`, `map[string]T`, pointer cycles through non-struct types) (jsonschema/reflect.go:89/122/299). The types are the app's own. s13 `TestS13_SchemaRecursiveNonStruct` logs it as INFO. Add a visited set if schemas are ever built from types an untrusted party picks.
 - **SEC-039:** bidi override characters (U+202A-U+202E, U+2066-U+2069) are rendered and reorder glyphs, so a label can display text in a different order from its bytes (Trojan Source style) (text_system_line*.go). Every text renderer does this. s19 `TestS19_BidiOverrideReordersGlyphs` is log-only. Offer an opt-in to show or strip override controls in untrusted labels.
-- **SEC-088:** the Windows clipboard image decode (`platform/windows/clipboard.go:414`) has no `imageDecodeBudget`. User-initiated paste from a same-session owner. Route it through the raster decode budget when Windows can be tested (CI-BILLING).
 
 ## FOCUS-LAYOUT
 
 From feat/focus-layout (Elf feedback #7, #10, #11, #15, #16, #22, #23, #24, #25):
 - D-TABNAV runs only on the direct dispatch path. A Tab that was held as a pending multi-keystroke prefix and later replayed (`replayPendingInput`) does not fall back to focus traversal.
-- D-FOCUSREVEAL adjusts containers that scroll through `Interactivity.scrollOffset` (divs, `UniformList`). `List` keeps its own offset model and is not adjusted; unrendered rows of either list cannot be revealed. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
+- D-FOCUSREVEAL adjusts containers that scroll through `Interactivity.scrollOffset` (divs, `UniformList`) and `List` (visible clipped rows and `SpliceFocusable` items); unrendered non-focusable rows of either list cannot be revealed. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
 - D-FOCUSREVEAL: an element focused before it was ever painted is revealed one frame late (one frame drawn at the old offset).
 - D-RESIZEDONE resolves on the next content-size change from any cause; a user drag racing a programmatic resize can resolve it with the dragged size. Only the test platform was exercised here; confirm on real Wayland (floating and tiled Hyprland), X11 and Windows.
 - `PositionModeLocal` keeps upstream's static-position origin (examples/anchor depends on it); Elf #15 is covered by `AttachToParent`, not by changing Local.
