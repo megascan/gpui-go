@@ -582,9 +582,9 @@ func (p WaylandClientStatePtr) DispatchScheduledFrames() {
 
 // ScheduleFrameRetry queues a retry tick for surfaceID one refresh interval from now. An
 // immediate retry would spin against the frame-rate throttle that deferred the draw.
-func (p WaylandClientStatePtr) ScheduleFrameRetry(surfaceID ObjectID) {
+func (p WaylandClientStatePtr) ScheduleFrameRetry(surfaceID ObjectID, interval time.Duration) {
 	state := p.GetClient()
-	state.loopHandle.InsertTimerAfter(frameRetryInterval, func(deadline time.Time) common.TimeoutAction {
+	state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
 		client, ok := p.TryGetClient()
 		if !ok {
 			return common.TimeoutActionDrop()
@@ -1114,6 +1114,8 @@ func (p WaylandClientStatePtr) handleXDPEvent(event dbus.Event) {
 		for _, window := range client.windows {
 			window.SetButtonLayout()
 		}
+	case dbus.EventReduceMotion:
+		client.Common.SetReduceMotion(event.Reduce)
 	case dbus.EventCursorTheme:
 		client.cursor.SetTheme(event.Theme)
 	case dbus.EventCursorSize:

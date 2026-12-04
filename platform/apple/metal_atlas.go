@@ -45,6 +45,14 @@ func (a *MetalAtlas) MetalTexture(id gpui.AtlasTextureID) (mtl.Texture, bool) {
 	return mtl.Retain(texture.metalTexture), true
 }
 
+// GetTile returns the cached tile for key without invoking a build closure.
+func (a *MetalAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
+	a.mu.Lock()
+	tile, ok := a.state.Get(key)
+	a.mu.Unlock()
+	return tile, ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *MetalAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()
@@ -120,10 +128,17 @@ func (t *metalAtlasTextures) Remove(tile gpui.AtlasTile) {
 	id := tile.TextureID
 	textures := t.list(id.Kind)
 	var textureSlot *gpui.Option[*metalAtlasTexture]
-	for i := range textures.Textures {
-		if texture, ok := textures.Textures[i].Get(); ok && texture.id == id {
-			textureSlot = &textures.Textures[i]
-			break
+	if int(id.Index) < len(textures.Textures) {
+		if texture, ok := textures.Textures[id.Index].Get(); ok && texture.id == id {
+			textureSlot = &textures.Textures[id.Index]
+		}
+	}
+	if textureSlot == nil {
+		for i := range textures.Textures {
+			if texture, ok := textures.Textures[i].Get(); ok && texture.id == id {
+				textureSlot = &textures.Textures[i]
+				break
+			}
 		}
 	}
 	if textureSlot == nil {

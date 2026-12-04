@@ -57,10 +57,10 @@ var gpuLayouts = []gpuLayout{
 	}},
 	{reflect.TypeFor[Shadow](), unsafe.Sizeof(Shadow{}), "Shadow", []gpuLayoutField{
 		{"order", 0}, {"blur_radius", 4}, {"bounds", 8}, {"corner_radii", 24}, {"content_mask", 40},
-		{"color", 56}, {"shape_bounds", 72}, {"shape_corner_radii", 88}, {"inset", 104}, {"pad", 108},
+		{"color", 56}, {"shape_bounds", 72}, {"shape_corner_radii", 88}, {"inset", 104}, {"aliased", 108},
 	}},
 	{reflect.TypeFor[Underline](), unsafe.Sizeof(Underline{}), "Underline", []gpuLayoutField{
-		{"order", 0}, {"pad", 4}, {"bounds", 8}, {"content_mask", 24}, {"color", 40}, {"thickness", 56}, {"wavy", 60},
+		{"order", 0}, {"aliased", 4}, {"bounds", 8}, {"content_mask", 24}, {"color", 40}, {"thickness", 56}, {"wavy", 60},
 	}},
 	{reflect.TypeFor[MonochromeSprite](), unsafe.Sizeof(MonochromeSprite{}), "MonochromeSprite", []gpuLayoutField{
 		{"order", 0}, {"pad", 4}, {"tile", 8}, {"bounds", 40}, {"content_mask", 56}, {"color", 72}, {"transformation", 88},
@@ -69,14 +69,14 @@ var gpuLayouts = []gpuLayout{
 		{"order", 0}, {"pad", 4}, {"tile", 8}, {"bounds", 40}, {"content_mask", 56}, {"color", 72}, {"transformation", 88},
 	}},
 	{reflect.TypeFor[PolychromeSprite](), unsafe.Sizeof(PolychromeSprite{}), "PolychromeSprite", []gpuLayoutField{
-		{"order", 0}, {"pad", 4}, {"tile", 8}, {"grayscale", 40}, {"opacity", 44}, {"bounds", 48},
+		{"order", 0}, {"aliased", 4}, {"tile", 8}, {"grayscale", 40}, {"opacity", 44}, {"bounds", 48},
 		{"content_mask", 64}, {"corner_radii", 80},
 	}},
 	{reflect.TypeFor[PathCurve](), unsafe.Sizeof(PathCurve{}), "PathCurve", []gpuLayoutField{
 		{"p0", 0}, {"p1", 8}, {"a", 16}, {"b", 24}, {"sign", 32}, {"pad", 36},
 	}},
 	{reflect.TypeFor[PathPaint](), unsafe.Sizeof(PathPaint{}), "PathPaint", []gpuLayoutField{
-		{"bounds", 0}, {"content_mask", 16}, {"color", 32}, {"even_odd", 104}, {"pad", 108},
+		{"bounds", 0}, {"content_mask", 16}, {"color", 32}, {"even_odd", 104}, {"aliased", 108},
 	}},
 	{reflect.TypeFor[PathTile](), unsafe.Sizeof(PathTile{}), "PathTile", []gpuLayoutField{
 		{"paint", 0}, {"curve_start", 4}, {"curve_count", 8}, {"backdrop", 12}, {"top_left", 16},

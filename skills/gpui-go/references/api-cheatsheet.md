@@ -23,6 +23,7 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 | `platform.CurrentPlatform(headless bool)`, `platform.CurrentHeadlessRenderer()` | For headless rendering and screenshots |
 | `(*Application).Run(func(cx *gpui.App))` | Call from `main`. Importing `platform` pins main to the OS thread |
 | Builders on `*Application` | `WithAssets(AssetSource)`, `WithQuitMode`, `WithHTTPClient`, `OnOpenURLs`, `OnReopen` |
+| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
 
 ## Application and App
 
@@ -38,6 +39,7 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 `*gpui.Context[T]` embeds `*gpui.App`. Pass `cx.App` where an `*App` is wanted. Context-only methods:
 - `Notify()`, `Emit[E](event E)`, `Entity()` (the caller releases it), `WeakEntity()`, `EntityID()`
 - `Listener[E](func(this *T, e *E, w *gpui.Window, cx *gpui.Context[T])) func(*E, *gpui.Window, *gpui.App)`: weak, safe to hand to elements
+- `ListenerValue[E](func(this *T, e E, w *gpui.Window, cx *gpui.Context[T])) func(E, *gpui.Window, *gpui.App)`: the same for by-value callbacks (`OnHover`, element `OnAction`)
 - `Processor[E, R](...)`: holds a **strong** handle (see pitfalls). Prefer snapshots or `WeakEntity`.
 - `Spawn[R](func(this gpui.WeakEntity[T], cx *gpui.AsyncApp) (R, error))`, `SpawnIn[R](window, func(gpui.WeakEntity[T], *gpui.AsyncWindowContext) (R, error))`
 - `Observe`, `Subscribe`, `SubscribeSelf`, `ObserveSelf`, `ObserveRelease`, `ObserveGlobal`, `SubscribeIn`, `ObserveIn`

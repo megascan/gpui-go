@@ -30,11 +30,23 @@ type EventButtonLayout struct{ Layout string }
 // EventTextScaleFactor reports the clamped text scaling factor.
 type EventTextScaleFactor struct{ Factor float32 }
 
+// EventReduceMotion reports whether the desktop asks for reduced motion: the portal's
+// org.freedesktop.appearance reduced-motion, or GNOME's enable-animations when the portal
+// lacks that key.
+type EventReduceMotion struct{ Reduce bool }
+
+type motionPreference struct {
+	reduce     bool
+	appearance bool
+}
+
 func (EventWindowAppearance) isXDPEvent() {}
 func (EventCursorTheme) isXDPEvent()      {}
 func (EventCursorSize) isXDPEvent()       {}
 func (EventButtonLayout) isXDPEvent()     {}
 func (EventTextScaleFactor) isXDPEvent()  {}
+func (EventReduceMotion) isXDPEvent()     {}
+func (motionPreference) isXDPEvent()      {}
 
 const (
 	portalService          = "org.freedesktop.portal.Desktop"
@@ -42,6 +54,9 @@ const (
 	portalSettings         = "org.freedesktop.portal.Settings"
 	appearanceNamespace    = "org.freedesktop.appearance"
 	colorSchemeKey         = "color-scheme"
+	reducedMotionKey       = "reduced-motion"
+	enableAnimationsKey    = "enable-animations"
+	reducedMotionReduce    = uint32(1)
 	gnomeInterface         = "org.gnome.desktop.interface"
 	gnomeWMPreferences     = "org.gnome.desktop.wm.preferences"
 	minTextScaleFactor     = float32(0.5)
@@ -103,6 +118,20 @@ var portalSettingsWatched = []portalSetting{
 		}
 		return EventCursorSize{uint32(n)}, true
 	}},
+	{appearanceNamespace, reducedMotionKey, func(v godbus.Variant) (Event, bool) {
+		n, ok := v.Value().(uint32)
+		if !ok {
+			return nil, false
+		}
+		return motionPreference{reduce: n == reducedMotionReduce, appearance: true}, true
+	}},
+	{gnomeInterface, enableAnimationsKey, func(v godbus.Variant) (Event, bool) {
+		enabled, ok := v.Value().(bool)
+		if !ok {
+			return nil, false
+		}
+		return motionPreference{reduce: !enabled}, true
+	}},
 	{gnomeWMPreferences, "button-layout", stringSetting(func(s string) Event { return EventButtonLayout{s} })},
 	{gnomeInterface, "text-scaling-factor", func(v godbus.Variant) (Event, bool) {
 		f, ok := v.Value().(float64)
@@ -137,7 +166,19 @@ func readSetting(ctx context.Context, conn *godbus.Conn, namespace, key string) 
 	return value, nil
 }
 
-func listen(ctx context.Context, conn *godbus.Conn, send func(Event)) error {
+func listen(ctx context.Context, conn *godbus.Conn, forward func(Event)) error {
+	appearanceMotion := false
+	send := func(ev Event) {
+		if m, ok := ev.(motionPreference); ok {
+			if m.appearance {
+				appearanceMotion = true
+			} else if appearanceMotion {
+				return
+			}
+			ev = EventReduceMotion{m.reduce}
+		}
+		forward(ev)
+	}
 	signals := make(chan *godbus.Signal, 32)
 	conn.Signal(signals)
 	defer conn.RemoveSignal(signals)

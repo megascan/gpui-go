@@ -247,6 +247,15 @@ float4 oklab_to_srgb(float4 color) {
     return float4(linear_to_srgb(linear_rgb), color.a);
 }
 
+// Coverage of a pixel whose center is `distance` outside an edge: a 1-pixel antialiased ramp, or
+// a hard step for primitives painted with antialiasing turned off.
+float edge_coverage(float distance, bool aliased) {
+    if (aliased) {
+        return distance < 0.0 ? 1.0 : 0.0;
+    }
+    return saturate(0.5 - distance);
+}
+
 float4 over(float4 below, float4 above) {
     float alpha = above.a + below.a * (1.0 - above.a);
     float3 premultiplied = above.rgb * above.a + below.rgb * below.a * (1.0 - above.a);
@@ -449,7 +458,7 @@ float corner_dash_velocity(float dv1, float dv2) {
 // `t` is within the dash when `fmod(t, period) < length`.
 float dash_alpha(
     float t, float period, float length, float dash_velocity,
-    float antialias_threshold
+    bool aliased
 ) {
     float half_period = period / 2.0;
     float half_length = length / 2.0;
@@ -459,7 +468,7 @@ float dash_alpha(
     // Signed distance for the dash, negative values are inside the dash
     float signed_distance = abs(centered) - half_length;
     // Antialiased alpha based on the signed distance
-    return saturate(antialias_threshold - signed_distance / dash_velocity);
+    return edge_coverage(signed_distance / dash_velocity, aliased);
 }
 
 // This approximates distance to the nearest point to a quarter ellipse in a way
@@ -565,6 +574,7 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
     float4 background =
         background_color(input.background, quad.background, quad.bounds, input.position.xy);
     bool unrounded = !has_rounded_corners(quad.corner_radii);
+    bool aliased = quad.background.pad != 0u;
 
     float2 size = quad.bounds.size;
     float2 half_size = size / 2.;
@@ -815,7 +825,7 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
                 // Adjust dash gap to evenly divide max_t
                 float dash_count = floor(max_t);
                 float dash_period = max_t / dash_count;
-                border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, antialias_threshold);
+                border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, aliased);
             } else if (unrounded) {
                 // When there isn't enough space for the full gap between the
                 // two start / end dashes of a straight border, reduce gap to
@@ -823,16 +833,16 @@ float4 quad_fragment(QuadFragmentInput input): SV_Target {
                 float dash_gap = max_t - dash_length;
                 if (dash_gap > 0.0) {
                     float dash_period = dash_length + dash_gap;
-                    border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, antialias_threshold);
+                    border_color.a *= dash_alpha(t, dash_period, dash_length, dash_velocity, aliased);
                 }
             }
         }
 
-        border_color.a *= saturate(antialias_threshold - inner_sdf);
+        border_color.a *= edge_coverage(inner_sdf, aliased);
         color = over(background, border_color);
     }
 
-    return color * float4(1.0, 1.0, 1.0, saturate(antialias_threshold - outer_sdf));
+    return color * float4(1.0, 1.0, 1.0, edge_coverage(outer_sdf, aliased));
 }
 
 /*
@@ -886,7 +896,8 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad; // align to 8 bytes
+    // Nonzero when antialiasing is turned off; also aligns to 8 bytes.
+    uint aliased;
 };
 
 struct PreparedBlurredRoundedRect {
@@ -968,7 +979,13 @@ ShadowFragmentInput shadow_vertex(uint vertex_id: SV_VertexID, uint instance_id:
     uint shadow_id = batch_start_index + instance_id;
     Shadow shadow = shadows[shadow_id];
 
-    ClippedVertex vertex = clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask);
+    Bounds paint_bounds = shadow.bounds;
+    if (shadow.inset == 2u) {
+        float2 extent = 3. * shadow.blur_radius;
+        paint_bounds.origin = shadow.shape_bounds.origin - extent;
+        paint_bounds.size = shadow.shape_bounds.size + 2. * extent;
+    }
+    ClippedVertex vertex = clip_to_mask(unit_vertex, paint_bounds, shadow.content_mask);
     float4 device_position = to_device_position_impl(vertex.position);
     float4 color = hsla_to_rgba(shadow.color);
 
@@ -984,21 +1001,25 @@ ShadowFragmentInput shadow_vertex(uint vertex_id: SV_VertexID, uint instance_id:
 float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
     Shadow shadow = shadows[input.shadow_id];
 
+    bool aliased = shadow.aliased != 0u;
     float alpha;
     if (shadow.blur_radius == 0.) {
         float distance = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
-        alpha = saturate(0.5 - distance);
+        alpha = edge_coverage(distance, aliased);
     } else {
         float2 center = shadow.shape_bounds.origin + shadow.shape_bounds.size / 2.;
         alpha = blurred_rounded_rect(input.position.xy - center, input.blur);
     }
 
-    if (shadow.inset != 0u) {
+    if (shadow.inset == 1u) {
         // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
         // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
         alpha = 1.0 - alpha;
         float element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-        alpha *= saturate(0.5 - element_distance);
+        alpha *= edge_coverage(element_distance, aliased);
+    } else if (shadow.inset == 2u) {
+        float element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+        alpha *= edge_coverage(-element_distance, aliased);
     }
 
     return input.color * float4(1., 1., 1., alpha);
@@ -1036,7 +1057,7 @@ struct PathPaint {
     Bounds content_mask;
     Background color;
     uint even_odd;
-    uint pad;
+    uint aliased;
 };
 
 StructuredBuffer<PathTile> path_tiles: register(t1);
@@ -1171,6 +1192,9 @@ float4 path_tile_fragment(PathTileFragmentInput input): SV_Target {
     coverage = paint.even_odd != 0u
         ? 1.0 - abs(1.0 - frac(coverage * 0.5) * 2.0)
         : saturate(coverage);
+    if (paint.aliased != 0u) {
+        coverage = coverage >= 0.5 ? 1.0 : 0.0;
+    }
 
     if (coverage == 0.0) {
         return float4(0.0, 0.0, 0.0, 0.0);
@@ -1189,7 +1213,7 @@ float4 path_tile_fragment(PathTileFragmentInput input): SV_Target {
 
 struct Underline {
     uint order;
-    uint pad;
+    uint aliased;
     Bounds bounds;
     Bounds content_mask;
     Hsla color;
@@ -1242,8 +1266,8 @@ float4 underline_fragment(UnderlineFragmentInput input): SV_Target {
     float distance_in_pixels = distance * underline.bounds.size.y;
     float distance_from_top_border = distance_in_pixels - half_thickness;
     float distance_from_bottom_border = distance_in_pixels + half_thickness;
-    float alpha = saturate(
-        0.5 - max(-distance_from_bottom_border, distance_from_top_border));
+    float alpha = edge_coverage(
+        max(-distance_from_bottom_border, distance_from_top_border), underline.aliased != 0u);
     return input.color * float4(1., 1., 1., alpha);
 }
 
@@ -1321,7 +1345,7 @@ SubpixelSpriteFragmentOutput subpixel_sprite_fragment(MonochromeSpriteFragmentIn
 
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint aliased;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -1367,6 +1391,6 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
         color.rgb = dot(color.rgb, GRAYSCALE_FACTORS);
     }
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
-    color.a *= input.opacity * saturate(0.5 - distance);
+    color.a *= input.opacity * edge_coverage(distance, sprite.aliased != 0u);
     return color;
 }

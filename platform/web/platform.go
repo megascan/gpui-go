@@ -34,6 +34,7 @@ type WebPlatform struct {
 	lastCursorCSS          *string
 	gestures               *webGestures
 	cursorRestoreListeners []*EventListenerHandle
+	reduceMotionListener   *EventListenerHandle
 }
 
 var _ gpui.Platform = (*WebPlatform)(nil)
@@ -406,6 +407,29 @@ func (p *WebPlatform) WindowAppearance() gpui.WindowAppearance {
 		return gpui.WindowAppearanceDark
 	}
 	return gpui.WindowAppearanceLight
+}
+
+// ReduceMotion reports the page's prefers-reduced-motion media query.
+func (p *WebPlatform) ReduceMotion() bool {
+	mediaQuery, err := jsCall(p.browserWindow, "matchMedia", "(prefers-reduced-motion: reduce)")
+	if err != nil || jsIsNullish(mediaQuery) {
+		return false
+	}
+	matches, _ := jsBool(jsGet(mediaQuery, "matches"))
+	return matches
+}
+
+// OnReduceMotionChange runs callback when the prefers-reduced-motion media query changes.
+func (p *WebPlatform) OnReduceMotionChange(callback func()) {
+	if p.reduceMotionListener != nil {
+		p.reduceMotionListener.Close()
+		p.reduceMotionListener = nil
+	}
+	mediaQuery, err := jsCall(p.browserWindow, "matchMedia", "(prefers-reduced-motion: reduce)")
+	if err != nil || jsIsNullish(mediaQuery) {
+		return
+	}
+	p.reduceMotionListener = eventListenerHandleAdd(mediaQuery, "change", func(js.Value) { callback() })
 }
 
 // OpenURL opens url with window.open.

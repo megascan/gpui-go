@@ -235,7 +235,7 @@ func NewImg(source ImageSource) *Img {
 		style:      DefaultImageStyle(),
 		imageCache: None[AnyImageCache](),
 	}
-	i.interactivity.sourceLocation = CallerSourceLocation(1)
+	i.interactivity.sourceLocation = debugCallerSourceLocation(1)
 	BindStyled(&i.Styled, i)
 	BindInteractive(&i.Interactive, i)
 	BindInteractiveID(&i.InteractiveID, i)

@@ -114,7 +114,7 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad;
+    uint aliased;
 };
 struct ShadowVarying {
     vec4 position;
@@ -161,7 +161,7 @@ struct PathPaint {
     Bounds content_mask;
     Background color;
     uint even_odd;
-    uint pad;
+    uint aliased;
 };
 struct PathTileVarying {
     vec4 position;
@@ -173,7 +173,7 @@ struct PathTileVarying {
 };
 struct Underline {
     uint order;
-    uint pad;
+    uint aliased;
     Bounds bounds;
     Bounds content_mask;
     Hsla color;
@@ -202,7 +202,7 @@ struct MonoSpriteVarying {
 };
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint aliased;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -475,6 +475,13 @@ vec4 over(vec4 below, vec4 above) {
     return vec4((premultiplied / vec3(((alpha_3 == 0.0) ? 1.0 : alpha_3))), alpha_3);
 }
 
+float edge_coverage(float distance_, bool aliased) {
+    if (aliased) {
+        return ((distance_ < 0.0) ? 1.0 : 0.0);
+    }
+    return clamp((0.5 - distance_), 0.0, 1.0);
+}
+
 float pick_corner_radius(vec2 center_to_point, Corners radii) {
     if ((center_to_point.x < 0.0)) {
         if ((center_to_point.y < 0.0)) {
@@ -631,9 +638,9 @@ vec4 background_color(PreparedBackground prepared, Background background_1, Boun
             float pattern_period = (pattern_height * sin(0.7853981));
             float threshold_1 = ((pattern_period * (pattern_width / pattern_height)) / 2.0);
             float pattern = (dot((position_3 - bounds_5.origin), stripe_direction) - pattern_period * trunc(dot((position_3 - bounds_5.origin), stripe_direction) / pattern_period));
-            float distance_ = (min(pattern, (pattern_period - pattern)) - threshold_1);
+            float distance_1 = (min(pattern, (pattern_period - pattern)) - threshold_1);
             float _e167 = color_12.w;
-            color_12.w = (_e167 * clamp((0.5 - distance_), 0.0, 1.0));
+            color_12.w = (_e167 * clamp((0.5 - distance_1), 0.0, 1.0));
             break;
         }
         case 3u: {
@@ -802,13 +809,14 @@ float fmod(float a_3, float b_2) {
     return (a_3 - (b_2 * trunc((a_3 / b_2))));
 }
 
-float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, float antialias_threshold) {
+float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, bool aliased_1) {
     float half_period = (period / 2.0);
     float half_length = (length_ / 2.0);
     float _e11 = fmod(((t_1 + half_period) - half_length), period);
     float centered = (_e11 - half_period);
     float signed_distance = (abs(centered) - half_length);
-    return clamp((antialias_threshold - (signed_distance / dash_velocity_1)), 0.0, 1.0);
+    float _e16 = edge_coverage((signed_distance / dash_velocity_1), aliased_1);
+    return _e16;
 }
 
 float erf7_(float input_8) {
@@ -1027,11 +1035,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
         } else {
             float _e43 = monotone_quadratic_root(curve.a.y, curve.b.y, (curve.p0_.y - center.y), 1.0);
             float x_2 = ((((curve.a.x * _e43) + curve.b.x) * _e43) + curve.p0_.x);
-            float distance_1 = (center.x - x_2);
+            float distance_2 = (center.x - x_2);
             float _e57 = winding_1.x;
-            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_1 + 0.5), 0.0, 1.0)));
+            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_2 + 0.5), 0.0, 1.0)));
             float _e66 = weight_1.x;
-            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_1))), 0.0, 1.0));
+            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
         }
     }
     if ((min_x <= center.x)) {
@@ -1050,11 +1058,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
             if ((curve.p0_.y < (center.y + 0.5))) {
                 float _e115 = monotone_quadratic_root(curve.a.x, curve.b.x, (curve.p0_.x - center.x), direction_2);
                 float y_1 = ((((curve.a.y * _e115) + curve.b.y) * _e115) + curve.p0_.y);
-                float distance_2 = (center.y - y_1);
+                float distance_3 = (center.y - y_1);
                 float _e129 = winding_1.y;
-                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_2 + 0.5), 0.0, 1.0)));
+                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_3 + 0.5), 0.0, 1.0)));
                 float _e139 = weight_1.y;
-                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
+                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_3))), 0.0, 1.0));
                 return;
             } else {
                 return;
@@ -1179,34 +1187,45 @@ void main() {
     uint instance_id_2 = (uint(gl_InstanceID) + naga_vs_first_instance);
     Shadow shadow = Shadow(0u, 0.0, Bounds(vec2(0.0), vec2(0.0)), Corners(0.0, 0.0, 0.0, 0.0), Bounds(vec2(0.0), vec2(0.0)), Hsla(0.0, 0.0, 0.0, 0.0), Bounds(vec2(0.0), vec2(0.0)), Corners(0.0, 0.0, 0.0, 0.0), 0u, 0u);
     ShadowVarying out_2 = ShadowVarying(vec4(0.0), vec4(0.0), 0u, vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    Bounds paint_bounds = Bounds(vec2(0.0), vec2(0.0));
     vec2 unit_vertex_5 = vec2(float((vertex_id_2 & 1u)), (0.5 * float((vertex_id_2 & 2u))));
     Shadow _e11 = load_shadow(instance_id_2);
     shadow = _e11;
     Bounds _e16 = shadow.bounds;
-    Bounds _e18 = shadow.content_mask;
-    ClippedVertex _e19 = clip_to_mask(unit_vertex_5, _e16, _e18);
-    vec4 _e22 = to_device_position_impl(_e19.position);
-    out_2.position = _e22;
-    Hsla _e25 = shadow.color;
-    vec4 _e26 = hsla_to_rgba(_e25);
-    out_2.color = _e26;
+    paint_bounds = _e16;
+    uint _e19 = shadow.inset;
+    if ((_e19 == 2u)) {
+        float _e23 = shadow.blur_radius;
+        vec2 extent_1 = vec2((3.0 * _e23));
+        vec2 _e29 = shadow.shape_bounds.origin;
+        vec2 _e33 = shadow.shape_bounds.size;
+        paint_bounds = Bounds((_e29 - extent_1), (_e33 + (2.0 * extent_1)));
+    }
+    Bounds _e38 = paint_bounds;
+    Bounds _e40 = shadow.content_mask;
+    ClippedVertex _e41 = clip_to_mask(unit_vertex_5, _e38, _e40);
+    vec4 _e44 = to_device_position_impl(_e41.position);
+    out_2.position = _e44;
+    Hsla _e47 = shadow.color;
+    vec4 _e48 = hsla_to_rgba(_e47);
+    out_2.color = _e48;
     out_2.shadow_id = instance_id_2;
-    vec2 _e30 = shadow.shape_bounds.size;
-    Corners _e32 = shadow.shape_corner_radii;
-    float _e34 = shadow.blur_radius;
-    PreparedBlurredRoundedRect _e35 = prepare_blurred_rounded_rect(_e30, _e32, _e34);
-    out_2.blur_shape = _e35.shape;
-    out_2.blur_r1_ = _e35.r1_;
-    out_2.blur_exponent = _e35.exponent;
-    out_2.blur_scale = _e35.scale;
-    ShadowVarying _e44 = out_2;
-    gl_Position = _e44.position;
-    _vs2fs_location0 = _e44.color;
-    _vs2fs_location1 = _e44.shadow_id;
-    _vs2fs_location2 = _e44.blur_shape;
-    _vs2fs_location3 = _e44.blur_r1_;
-    _vs2fs_location4 = _e44.blur_exponent;
-    _vs2fs_location5 = _e44.blur_scale;
+    vec2 _e52 = shadow.shape_bounds.size;
+    Corners _e54 = shadow.shape_corner_radii;
+    float _e56 = shadow.blur_radius;
+    PreparedBlurredRoundedRect _e57 = prepare_blurred_rounded_rect(_e52, _e54, _e56);
+    out_2.blur_shape = _e57.shape;
+    out_2.blur_r1_ = _e57.r1_;
+    out_2.blur_exponent = _e57.exponent;
+    out_2.blur_scale = _e57.scale;
+    ShadowVarying _e66 = out_2;
+    gl_Position = _e66.position;
+    _vs2fs_location0 = _e66.color;
+    _vs2fs_location1 = _e66.shadow_id;
+    _vs2fs_location2 = _e66.blur_shape;
+    _vs2fs_location3 = _e66.blur_r1_;
+    _vs2fs_location4 = _e66.blur_exponent;
+    _vs2fs_location5 = _e66.blur_scale;
     gl_Position.yz = vec2(-gl_Position.y, gl_Position.z * 2.0 - gl_Position.w);
     return;
 }

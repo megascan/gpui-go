@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
@@ -390,100 +390,115 @@ func (l TextLayout) mustState() *textLayoutInner {
 	return inner
 }
 
-func (l TextLayout) layout(text SharedString, runs Option[[]TextRun], window *Window, _ *App) LayoutID {
-	textStyle := window.TextStyle()
-	fontSize := textStyle.FontSize.ToPixels(window.RemSize())
-	lineHeight := window.PixelSnap(textStyle.LineHeight.ToPixels(fontSize.ToAbsoluteLength(), window.RemSize()))
+type textMeasure struct {
+	text           SharedString
+	runs           []TextRun
+	textStyle      TextStyle
+	fontSize       Pixels
+	lineHeight     Pixels
+	scaleFactor    float32
+	fontGeneration uint64
+	elementState   TextLayout
+}
 
-	textRuns, ok := runs.Get()
-	if !ok {
-		textRuns = []TextRun{textStyle.ToRun(len(text))}
+func (m *textMeasure) reuseMeasurement(previous *textMeasure) bool {
+	if m.text != previous.text ||
+		m.fontSize != previous.fontSize ||
+		m.lineHeight != previous.lineHeight ||
+		m.scaleFactor != previous.scaleFactor ||
+		m.fontGeneration != previous.fontGeneration ||
+		!slices.Equal(m.runs, previous.runs) ||
+		m.textStyle != previous.textStyle {
+		return false
 	}
-	elementState := l
-	return window.RequestMeasuredLayout(DefaultStyle(), func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels] {
-		wrapWidth := None[Pixels]()
-		if textStyle.WhiteSpace == WhiteSpaceNormal {
-			wrapWidth = knownDimensions.Width
-			if wrapWidth.IsNone() {
-				if x, ok := availableSpace.Width.AsDefinite(); ok {
-					wrapWidth = Some(x)
+	prev := previous.elementState.state()
+	if prev == nil {
+		return false
+	}
+	measured := prev.cloneMeasurement()
+	m.elementState.cell.inner = &measured
+	return true
+}
+
+func (m *textMeasure) measure(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], finalLayout bool, window *Window, cx *App) Size[Pixels] {
+	text, runs, textStyle := m.text, m.runs, &m.textStyle
+	fontSize, lineHeight := m.fontSize, m.lineHeight
+	elementState := m.elementState
+
+	wrapWidth := None[Pixels]()
+	if textStyle.WhiteSpace == WhiteSpaceNormal {
+		wrapWidth = knownDimensions.Width
+		if wrapWidth.IsNone() {
+			if x, ok := availableSpace.Width.AsDefinite(); ok {
+				wrapWidth = Some(x)
+			}
+		}
+	}
+
+	truncateWidth := None[Pixels]()
+	truncationAffix := SharedString("")
+	truncateFrom := TruncateFromEnd
+	if textOverflow, ok := textStyle.TextOverflow.Get(); ok {
+		truncateWidth = knownDimensions.Width
+		if truncateWidth.IsNone() {
+			if x, ok := availableSpace.Width.AsDefinite(); ok {
+				if maxLines, ok := textStyle.LineClamp.Get(); ok {
+					truncateWidth = Some(x * Pixels(maxLines))
+				} else {
+					truncateWidth = Some(x)
 				}
 			}
 		}
 
-		truncateWidth := None[Pixels]()
-		truncationAffix := SharedString("")
-		truncateFrom := TruncateFromEnd
-		if textOverflow, ok := textStyle.TextOverflow.Get(); ok {
-			truncateWidth = knownDimensions.Width
-			if truncateWidth.IsNone() {
-				if x, ok := availableSpace.Width.AsDefinite(); ok {
-					if maxLines, ok := textStyle.LineClamp.Get(); ok {
-						truncateWidth = Some(x * Pixels(maxLines))
-					} else {
-						truncateWidth = Some(x)
-					}
-				}
-			}
-
-			if s, ok := textOverflow.AsTruncate(); ok {
-				truncationAffix, truncateFrom = s, TruncateFromEnd
-			} else if s, ok := textOverflow.AsTruncateStart(); ok {
-				truncationAffix, truncateFrom = s, TruncateFromStart
-			} else if s, ok := textOverflow.AsTruncateMiddle(); ok {
-				truncationAffix, truncateFrom = s, TruncateFromMiddle
-			}
+		if s, ok := textOverflow.AsTruncate(); ok {
+			truncationAffix, truncateFrom = s, TruncateFromEnd
+		} else if s, ok := textOverflow.AsTruncateStart(); ok {
+			truncationAffix, truncateFrom = s, TruncateFromStart
+		} else if s, ok := textOverflow.AsTruncateMiddle(); ok {
+			truncationAffix, truncateFrom = s, TruncateFromMiddle
 		}
+	}
 
-		if cached := elementState.state(); cached != nil {
-			if size, ok := cached.size.Get(); ok &&
-				(wrapWidth.IsNone() || wrapWidth == cached.wrapWidth) &&
-				truncateWidth.IsNone() &&
-				cached.truncateWidth.IsNone() {
-				return size
+	if cached := elementState.state(); cached != nil {
+		if size, ok := cached.size.Get(); ok &&
+			wrapWidth == cached.wrapWidth &&
+			truncateWidth == cached.truncateWidth {
+			return size
+		}
+	}
+
+	shapedText, shapedRuns := text, runs
+	if tw, ok := truncateWidth.Get(); ok {
+		lineWrapper := cx.TextSystem().LineWrapper(textStyle.Font(), fontSize)
+		maxLines, hasClamp := textStyle.LineClamp.Get()
+		ww, hasWrap := wrapWidth.Get()
+		if hasClamp && hasWrap {
+			shapedText, shapedRuns = lineWrapper.TruncateWrappedLine(text, ww, maxLines, string(truncationAffix), runs, truncateFrom)
+		} else if unclipped, err := window.TextSystem().ShapeText(text, fontSize, runs, None[Pixels](), None[int]()); err == nil && allLinesFit(unclipped, lineHeight, tw) {
+			shapedText, shapedRuns = text, runs
+		} else {
+			if err != nil {
+				gpuiutil.LogErr(err)
 			}
+			shapedText, shapedRuns = lineWrapper.TruncateLine(text, tw, string(truncationAffix), runs, truncateFrom)
 		}
+		lineWrapper.Release()
+	}
+	length := len(shapedText)
 
-		shapedText, shapedRuns := text, textRuns
-		if tw, ok := truncateWidth.Get(); ok {
-			lineWrapper := cx.TextSystem().LineWrapper(textStyle.Font(), fontSize)
-			maxLines, hasClamp := textStyle.LineClamp.Get()
-			ww, hasWrap := wrapWidth.Get()
-			if hasClamp && hasWrap {
-				shapedText, shapedRuns = lineWrapper.TruncateWrappedLine(text, ww, maxLines, string(truncationAffix), textRuns, truncateFrom)
-			} else if unclipped, err := window.TextSystem().ShapeText(text, fontSize, textRuns, None[Pixels](), None[int]()); err == nil && allLinesFit(unclipped, lineHeight, tw) {
-				shapedText, shapedRuns = text, textRuns
-			} else {
-				if err != nil {
-					gpuiutil.LogErr(err)
-				}
-				shapedText, shapedRuns = lineWrapper.TruncateLine(text, tw, string(truncationAffix), textRuns, truncateFrom)
-			}
-			lineWrapper.Release()
-		}
-		length := len(shapedText)
+	lines, err := window.TextSystem().ShapeText(shapedText, fontSize, shapedRuns, wrapWidth, textStyle.LineClamp)
+	if err != nil {
+		gpuiutil.LogErr(err)
+		lines, length = nil, 0
+	}
 
-		lines, err := window.TextSystem().ShapeText(shapedText, fontSize, shapedRuns, wrapWidth, textStyle.LineClamp)
-		if err != nil {
-			gpuiutil.LogErr(err)
-			elementState.cell.inner = &textLayoutInner{
-				len:           0,
-				lineHeight:    lineHeight,
-				wrapWidth:     wrapWidth,
-				truncateWidth: truncateWidth,
-				size:          Some(Size[Pixels]{}),
-				bounds:        None[Bounds[Pixels]](),
-			}
-			return Size[Pixels]{}
-		}
-
-		var size Size[Pixels]
-		for _, line := range lines {
-			lineSize := line.Size(lineHeight)
-			size.Height += lineSize.Height
-			size.Width = max(size.Width, lineSize.Width).Ceil()
-		}
-
+	var size Size[Pixels]
+	for _, line := range lines {
+		lineSize := line.Size(lineHeight)
+		size.Height += lineSize.Height
+		size.Width = max(size.Width, lineSize.Width).Ceil()
+	}
+	if finalLayout || elementState.state() == nil {
 		elementState.cell.inner = &textLayoutInner{
 			lines:         lines,
 			len:           length,
@@ -493,9 +508,54 @@ func (l TextLayout) layout(text SharedString, runs Option[[]TextRun], window *Wi
 			size:          Some(size),
 			bounds:        None[Bounds[Pixels]](),
 		}
+	}
+	return size
+}
 
-		return size
-	})
+func (inner *textLayoutInner) cloneMeasurement() textLayoutInner {
+	lines := make([]WrappedLine, len(inner.lines))
+	for i, line := range inner.lines {
+		lines[i] = WrappedLine{
+			WrappedLineLayout: line.WrappedLineLayout,
+			Text:              line.Text,
+			decorationRuns:    slices.Clone(line.decorationRuns),
+		}
+	}
+	return textLayoutInner{
+		len:           inner.len,
+		lines:         lines,
+		lineHeight:    inner.lineHeight,
+		wrapWidth:     inner.wrapWidth,
+		truncateWidth: inner.truncateWidth,
+		size:          inner.size,
+		bounds:        None[Bounds[Pixels]](),
+	}
+}
+
+func (l TextLayout) layout(text SharedString, runs Option[[]TextRun], window *Window, _ *App) LayoutID {
+	style := DefaultStyle()
+	return window.requestKeyedMeasure(&style, l.measurement(text, runs, window), (*textMeasure).reuseMeasurement, (*textMeasure).measure)
+}
+
+func (l TextLayout) measurement(text SharedString, runs Option[[]TextRun], window *Window) textMeasure {
+	textStyle := window.TextStyle()
+	fontSize := textStyle.FontSize.ToPixels(window.RemSize())
+	lineHeight := window.PixelSnap(textStyle.LineHeight.ToPixels(fontSize.ToAbsoluteLength(), window.RemSize()))
+
+	textRuns, ok := runs.Get()
+	if !ok {
+		textRuns = []TextRun{textStyle.ToRun(len(text))}
+	}
+	return textMeasure{
+		text:           text,
+		runs:           textRuns,
+		textStyle:      textStyle,
+		fontSize:       fontSize,
+		lineHeight:     lineHeight,
+		scaleFactor:    window.ScaleFactor(),
+		fontGeneration: window.TextSystem().fontGeneration(),
+		elementState:   l,
+	}
 }
 
 func allLinesFit(lines []WrappedLine, lineHeight, truncateWidth Pixels) bool {
@@ -822,7 +882,7 @@ func (t *InteractiveText) Prepaint(globalID *GlobalElementID, inspectorID *Inspe
 				st = newInteractiveTextState()
 			}
 			if t.tooltipBuilder != nil {
-				t.tooltipID = setTooltipOnWindow(st.activeTooltip, window)
+				t.tooltipID = setTooltipOnWindow(st.activeTooltip, &TooltipOptions{}, Bounds[Pixels]{}, window)
 			} else {
 				*st.longPressTooltipActive = false
 				st.activeTooltip.set(None[activeTooltipState]())
@@ -939,7 +999,7 @@ func (t *InteractiveText) Paint(globalID *GlobalElementID, inspectorID *Inspecto
 				return ok && hitboxCopy.IsHovered(window) && pendingMouseDown.IsNone()
 			}
 
-			registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, None[time.Duration](), window)
+			registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, tooltipBehavior{showDelay: defaultTooltipShowDelay, grace: 0, dismissed: new(bool)}, window)
 		}
 
 		var unit struct{}

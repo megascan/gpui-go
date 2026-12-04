@@ -136,7 +136,7 @@ func (e *Editor) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 
 - Implementing `FocusHandle(cx *gpui.App) gpui.FocusHandle` makes the view `gpui.Focusable`. That enables `entity.FocusHandle(cx)`, `VisualTestContext.Focus(view)` and `cx.FocusView`. Return a `Clone()`, because the caller releases it.
 - Focusing: `h.Focus(window, cx)`, `window.Focus(h, cx)`, `window.FocusNext(cx)`/`FocusPrev(cx)`. Query with `h.IsFocused(window)`, `h.ContainsFocused(window, cx)` and `window.Focused(cx)` (release it).
-- Tab order: `cx.FocusHandle().WithTabIndex(1).WithTabStop(true)` on the handle, or `TabIndex(n)`/`TabStop(true)`/`TabGroup()` on the element.
+- Tab order: `cx.FocusHandle().WithTabStop(true)` on the handle, or `TabStop(true)`/`TabIndex(n)`/`TabGroup()` on the element. Equal indices follow paint (tree) order, so leave the index at 0 unless overriding. Tab/Shift-Tab move focus by default when no binding or key listener handles them (D-TABNAV); opt out per window with `window.SetTabNavigation(false)`.
 - Focus the initial view in `OpenWindow`'s builder:
 
 ```go
@@ -183,7 +183,7 @@ func (e *Editor) Render(_ *gpui.Window, cx *gpui.Context[Editor]) gpui.IntoEleme
 - On any element: `OnMouseDown(button, f)`, `OnMouseUp`, `OnAnyMouseDown`, `OnMouseDownOut`, `OnMouseMove`, `OnMouseExit`, `OnScrollWheel`, `OnKeyDown`, `OnKeyUp`, `OnModifiersChanged`, `Occlude()`.
 - After `ID`: `OnClick(func(*gpui.ClickEvent, *gpui.Window, *gpui.App))`, `OnAuxClick`, `OnHover(func(bool, ...))`.
 - A `KeyDownEvent` carries `Keystroke` with `Key`, `KeyChar gpui.Option[string]` and `Modifiers`, plus `IsHeld`.
-- Real text input with IME, selection and a caret needs `EntityInputHandler`. Port examples/input rather than collecting `OnKeyDown` characters.
+- For a text field use `textinput.TextInput` (package `github.com/megascan/gpui-go/textinput`, guide docs/guide/text-input.md): `cx.New(func(cx *gpui.Context[textinput.TextInput]) *textinput.TextInput { return textinput.New(cx, textinput.Options{...}) })`, render with `Child(input.Clone())`, subscribe to `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; `SetKeyInterceptor` sees keys first. It covers IME, selection, clipboard, caret blink and a11y. Never collect `OnKeyDown` characters by hand. For a custom editor, implement `EntityInputHandler` as examples/input does.
 
 ## Drag and drop
 

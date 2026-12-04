@@ -209,3 +209,54 @@ func TestClient_AttachDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestClient_RefreshRateFollowsTheWindowsCrtc(t *testing.T) {
+	rect := func(x, y, w, h int32) gpui.Bounds[int32] {
+		return gpui.Bounds[int32]{Origin: gpui.Point[int32]{X: x, Y: y}, Size: gpui.Size[int32]{Width: w, Height: h}}
+	}
+	rates := []crtcRefreshRate{
+		{bounds: rect(0, 0, 2560, 1440), refreshRate: 4 * time.Millisecond},
+		{bounds: rect(2560, 0, 1920, 1080), refreshRate: 5 * time.Millisecond},
+	}
+	eq(t, refreshRateForBounds(rates, rect(100, 100, 500, 500)), 4*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(2700, 100, 500, 500)), 5*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(2400, 100, 500, 500)), 5*time.Millisecond)
+	eq(t, refreshRateForBounds(rates, rect(9000, 9000, 500, 500)), 4*time.Millisecond)
+}
+
+func TestClient_ParkedRefreshLoopResumesOnItsCadence(t *testing.T) {
+	rate := 10 * time.Millisecond
+	base := time.Unix(100, 0)
+	for _, c := range []struct {
+		name string
+		next time.Time
+		now  time.Time
+		want time.Time
+	}{
+		{"never ticked", time.Time{}, base, base},
+		{"next tick ahead", base.Add(4 * time.Millisecond), base, base.Add(4 * time.Millisecond)},
+		{"exactly due", base, base, base},
+		{"parked for a while", base, base.Add(35 * time.Millisecond), base.Add(40 * time.Millisecond)},
+		{"stale far ahead", base.Add(time.Second), base, base},
+	} {
+		if got := nextRefreshInstant(c.next, rate, c.now); !got.Equal(c.want) {
+			t.Fatalf("%s: %v, want %v", c.name, got.Sub(base), c.want.Sub(base))
+		}
+	}
+}
+
+func TestClient_HiddenWmStateHidesTheWindow(t *testing.T) {
+	ref := &windowRef{window: X11WindowStatePtr{state: &X11WindowState{}}, isMapped: true, lastVisibility: xproto.VisibilityUnobscured}
+	if ref.visibility() != gpui.WindowVisibilityVisible {
+		t.Fatal("mapped unobscured window hidden")
+	}
+	ref.window.state.hidden = true
+	if ref.visibility() != gpui.WindowVisibilityHidden {
+		t.Fatal("_NET_WM_STATE_HIDDEN window visible")
+	}
+	ref.window.state.hidden = false
+	ref.lastVisibility = xproto.VisibilityFullyObscured
+	if ref.visibility() != gpui.WindowVisibilityHidden {
+		t.Fatal("fully obscured window visible")
+	}
+}

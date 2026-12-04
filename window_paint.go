@@ -46,6 +46,9 @@ func (w *Window) refreshVisibility(cx *App) {
 		w.visibilityObservers.retain(func(callback *func(visibility WindowVisibility, window *Window, cx *App) bool) bool {
 			return (*callback)(visibility, w, cx)
 		})
+		if visibility == WindowVisibilityVisible && (w.invalidator.isDirty() || *w.needsPresent || len(*w.nextFrameCallbacks) != 0 || w.sceneAnimationInterval.IsSome()) {
+			w.platformWindow.ScheduleFrame()
+		}
 	}
 	if profilerFeatureEnabled && (w.invalidator.isDirty() || *w.needsPresent) {
 		recordFramePending(w.handle.WindowID(), scheduler.InstantNow())
@@ -319,8 +322,117 @@ func (w *Window) Focus(handle FocusHandle, cx *App) {
 	w.syncNativeViewFocus()
 	w.focusGeneration++
 	w.clearPendingKeystrokes(cx)
+	if !w.revealFocusDisabled && w.lastInputModality == inputModalityKeyboard {
+		w.scrollIntoView(handle.id)
+	}
 
 	w.Refresh()
+}
+
+// ScrollIntoView scrolls every scroll container around the element that tracks handle, innermost
+// first, by the least amount that makes the element visible inside the container's
+// ScrollPadding, as the browser's scrollIntoView({block: "nearest", inline: "nearest"}) does.
+// An element taller or wider than the container is aligned to its start. It uses the element's
+// bounds from the last frame; an element that was not painted yet is revealed after the next
+// frame. Scrolling divs (OverflowScroll) and UniformList adjust; rows a list has not rendered
+// have no bounds, so scroll to those with the list's own handle (D-FOCUSREVEAL).
+func (w *Window) ScrollIntoView(handle FocusHandle) {
+	w.scrollIntoView(handle.id)
+}
+
+// SetScrollFocusIntoView turns off (or back on) scrolling the focused element into view when
+// focus moves while the last input came from the keyboard. It is on by default (D-FOCUSREVEAL).
+func (w *Window) SetScrollFocusIntoView(enabled bool) {
+	w.revealFocusDisabled = !enabled
+}
+
+// ScrollFocusIntoView reports whether keyboard focus changes scroll the focused element into
+// view.
+func (w *Window) ScrollFocusIntoView() bool {
+	return !w.revealFocusDisabled
+}
+
+func (w *Window) scrollIntoView(id FocusID) {
+	if !w.revealFocusTarget(id) {
+		w.pendingReveal = Some(id)
+	}
+}
+
+func (w *Window) revealFocusTarget(id FocusID) bool {
+	targets := w.renderedFrame.focusTargets
+	for i := len(targets) - 1; i >= 0; i-- {
+		if targets[i].id != id {
+			continue
+		}
+		if targets[i].reveal() {
+			w.Refresh()
+		}
+		return true
+	}
+	return false
+}
+
+func (w *Window) revealPendingFocus() {
+	if id, ok := w.pendingReveal.Take().Get(); ok {
+		w.revealFocusTarget(id)
+	}
+}
+
+type revealScroller struct {
+	offset   *Point[Pixels]
+	captured Point[Pixels]
+	max      Point[Pixels]
+	viewport Bounds[Pixels]
+	scrollX  bool
+	scrollY  bool
+}
+
+type focusTarget struct {
+	id        FocusID
+	bounds    Bounds[Pixels]
+	scrollers []revealScroller
+}
+
+func (t *focusTarget) reveal() bool {
+	rect := t.bounds
+	for _, s := range t.scrollers {
+		rect.Origin = rect.Origin.Add(s.offset.Sub(s.captured))
+	}
+	changed := false
+	for k := len(t.scrollers) - 1; k >= 0; k-- {
+		s := t.scrollers[k]
+		viewport := s.viewport
+		for _, outer := range t.scrollers[:k] {
+			viewport.Origin = viewport.Origin.Add(outer.offset.Sub(outer.captured))
+		}
+		old := *s.offset
+		next := old
+		if s.scrollX {
+			next.X = clampPixels(old.X+revealDelta(rect.Left(), rect.Right(), viewport.Left(), viewport.Right()), -s.max.X, Px(0.))
+		}
+		if s.scrollY {
+			next.Y = clampPixels(old.Y+revealDelta(rect.Top(), rect.Bottom(), viewport.Top(), viewport.Bottom()), -s.max.Y, Px(0.))
+		}
+		if next == old {
+			continue
+		}
+		*s.offset = next
+		rect.Origin = rect.Origin.Add(next.Sub(old))
+		changed = true
+	}
+	return changed
+}
+
+func revealDelta(start, end, viewStart, viewEnd Pixels) Pixels {
+	switch {
+	case start < viewStart && end > viewEnd:
+		return 0
+	case start < viewStart || end-start > viewEnd-viewStart:
+		return viewStart - start
+	case end > viewEnd:
+		return viewEnd - end
+	}
+	return 0
 }
 
 // Blur removes focus from all elements within the window.
@@ -574,6 +686,20 @@ func (w *Window) RequestAnimationFrame() {
 	w.OnNextFrame(func(_ *Window, cx *App) { cx.Notify(entity) })
 }
 
+func (w *Window) acquireStyleScratch() *Style {
+	if n := len(w.styleScratch); n > 0 {
+		style := w.styleScratch[n-1]
+		w.styleScratch = w.styleScratch[:n-1]
+		return style
+	}
+	return new(Style)
+}
+
+func (w *Window) releaseStyleScratch(style *Style) {
+	*style = Style{}
+	w.styleScratch = append(w.styleScratch, style)
+}
+
 func (w *Window) advanceSceneAnimations(cx *App) {
 	elapsed := cx.BackgroundExecutor().Now().Sub(cx.syncedAnimationEpoch)
 	w.renderedFrame.scene.advanceAnimations(elapsed)
@@ -612,7 +738,12 @@ func (w *Window) SpawnWithPriority[R any](priority Priority, cx *App, f func(cx 
 // BoundsChanged updates the viewport size and scale factor from the platform window and
 // notifies bounds observers.
 func (w *Window) BoundsChanged(cx *App) {
-	w.scaleFactor = w.platformWindow.ScaleFactor()
+	if scaleFactor := w.platformWindow.ScaleFactor(); w.scaleFactor != scaleFactor {
+		w.scaleFactor = scaleFactor
+		if w.layoutEngine != nil {
+			w.layoutEngine.clearLayoutCache()
+		}
+	}
 	w.viewportSize = w.platformWindow.ContentSize()
 	w.lastWindowBounds = w.platformWindow.WindowBounds()
 	cx.syncWindowUpdateEntry(w)
@@ -621,6 +752,7 @@ func (w *Window) BoundsChanged(cx *App) {
 	w.Refresh()
 
 	w.boundsObservers.retain(func(callback *anyObserver) bool { return (*callback)(w, cx) })
+	w.resolveResizeWaiters(cx)
 }
 
 func windowDisplayChanged(handle AnyWindowHandle, cx *App) {
@@ -709,6 +841,88 @@ func (w *Window) PaintedUnderlines() []Underline {
 // Resize sets the content size of the window.
 func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
+}
+
+type popupPlatformWindow interface {
+	RepositionPopup()
+	PopupPlacement() (Bounds[Pixels], bool)
+}
+
+// RepositionPopup asks the platform to place an anchored popup window again with its
+// PopupOptions against the parent's current position, re-running the constraint adjustment
+// (flip, slide, resize). Compositors that ignore reactive positioners, such as Hyprland, never
+// re-place a popup when its parent moves, so call this while the popup is open (a 100 ms poll is
+// enough) to keep it on-screen. An unchanged placement does not redraw the popup. A no-op for
+// other windows and on platforms without native popups.
+func (w *Window) RepositionPopup() {
+	if p, ok := w.platformWindow.(popupPlatformWindow); ok {
+		p.RepositionPopup()
+	}
+}
+
+// PopupPlacement returns where the platform last placed an anchored popup window, relative to
+// the parent window's origin, so a caller can tell whether a constraint adjustment flipped it.
+// ok is false before the first placement, for other windows and on platforms without native
+// popups.
+func (w *Window) PopupPlacement() (placement Bounds[Pixels], ok bool) {
+	if p, ok := w.platformWindow.(popupPlatformWindow); ok {
+		return p.PopupPlacement()
+	}
+	return Bounds[Pixels]{}, false
+}
+
+// ResizeTimeout is how long ResizeThen waits for the platform to apply a size before it calls
+// back with the size the window has.
+const ResizeTimeout = time.Second
+
+// ResizeThen asks the platform for a new content size, like Resize, and calls applied once the
+// platform has applied a size: on the first bounds change that leaves the size the window had
+// when ResizeThen was called (Wayland configure, X11 ConfigureNotify, Windows WM_SIZE). The size
+// passed is the window's content size then, which can differ from size when the compositor or
+// window manager constrains it. When the window already has size, applied runs after the current
+// effect cycle. When nothing changes within ResizeTimeout (a tiling compositor refusing the
+// size), applied runs with the unchanged size. applied runs at most once (D-RESIZEDONE).
+func (w *Window) ResizeThen(size Size[Pixels], cx *App, applied func(size Size[Pixels], window *Window, cx *App)) {
+	if w.viewportSize == size {
+		handle := w.handle
+		cx.Defer(func(cx *App) {
+			_ = handle.Update(cx, func(_ AnyView, window *Window, cx *App) { applied(window.viewportSize, window, cx) })
+		})
+		w.platformWindow.Resize(size)
+		return
+	}
+	waiter := &resizeWaiter{from: w.viewportSize, applied: applied}
+	waiter.timeout = w.spawnWindowTask(cx, func(cx *AsyncWindowContext) {
+		_, _ = cx.BackgroundExecutor().Timer(ResizeTimeout).Await(cx)
+		_ = cx.Update(func(window *Window, cx *App) { window.resolveResizeWaiter(waiter, cx) })
+	})
+	w.resizeWaiters = append(w.resizeWaiters, waiter)
+	w.platformWindow.Resize(size)
+}
+
+type resizeWaiter struct {
+	from    Size[Pixels]
+	applied func(size Size[Pixels], window *Window, cx *App)
+	timeout *Task[struct{}]
+	done    bool
+}
+
+func (w *Window) resolveResizeWaiter(waiter *resizeWaiter, cx *App) {
+	if waiter.done {
+		return
+	}
+	waiter.done = true
+	w.resizeWaiters = slices.DeleteFunc(w.resizeWaiters, func(other *resizeWaiter) bool { return other == waiter })
+	waiter.applied(w.viewportSize, w, cx)
+}
+
+func (w *Window) resolveResizeWaiters(cx *App) {
+	for _, waiter := range slices.Clone(w.resizeWaiters) {
+		if w.viewportSize != waiter.from {
+			waiter.timeout.Cancel()
+			w.resolveResizeWaiter(waiter, cx)
+		}
+	}
 }
 
 // IsFullscreen reports whether the window is fullscreen.
@@ -896,7 +1110,12 @@ func (w *Window) ScaleFactor() float32 {
 
 // SetScaleFactor overrides the display scale factor for tests.
 func (w *Window) SetScaleFactor(scaleFactor float32) {
-	w.scaleFactor = scaleFactor
+	if w.scaleFactor != scaleFactor {
+		w.scaleFactor = scaleFactor
+		if w.layoutEngine != nil {
+			w.layoutEngine.clearLayoutCache()
+		}
+	}
 	w.Refresh()
 }
 
@@ -994,7 +1213,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 	w.invalidator.debugAssertPaint()
 	underline := w.underline(origin, width, style)
 	if len(exclusions) == 0 {
-		w.nextFrame.scene.InsertPrimitive(underline)
+		w.nextFrame.scene.insertUnderlinePrimitive(underline)
 		return
 	}
 
@@ -1012,7 +1231,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 		}
 	}
 	if len(spans) == 0 {
-		w.nextFrame.scene.InsertPrimitive(underline)
+		w.nextFrame.scene.insertUnderlinePrimitive(underline)
 		return
 	}
 	slices.SortFunc(spans, func(a, b ScaledPixelsRange) int { return cmp.Compare(a.Start, b.Start) })
@@ -1022,7 +1241,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 		span.ContentMask = ContentMask[ScaledPixels]{
 			Bounds: BoundsFromCorners(NewPoint(start, bounds.Top()), NewPoint(end, bounds.Bottom())),
 		}
-		w.nextFrame.scene.InsertPrimitive(span)
+		w.nextFrame.scene.insertUnderlinePrimitive(span)
 	}
 	start := bounds.Left()
 	for _, exclusion := range spans {
@@ -1039,7 +1258,7 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 func (w *Window) underline(origin Point[Pixels], width Pixels, style UnderlineStyle) Underline {
 	return Underline{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Bounds:      w.UnderlineBounds(origin, width, style),
 		ContentMask: w.snappedContentMask(),
 		Color:       style.Color.UnwrapOrDefault().Opacity(w.elementOpacity()),
@@ -1188,6 +1407,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	}
 	w.invalidator.setDirty(false)
 	w.requestedAutoscroll = None[Bounds[Pixels]]()
+	w.currentElementAliased = cx.aliased
 
 	if inputHandler := w.platformWindow.TakeInputHandler(); inputHandler != nil {
 		restored := false
@@ -1203,6 +1423,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 		}
 	}
 	if !cx.mode.shouldSkipDrawing() {
+		w.layoutEngine.clearIfScaleFactorChanged(w.scaleFactor)
 		w.drawRoots(cx)
 		if profilerFeatureEnabled {
 			viewportSize := w.viewportSize
@@ -1277,6 +1498,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	w.resetCursorStyle(cx)
 	w.refreshing = false
 	w.invalidator.setPhase(drawPhaseNone)
+	w.revealPendingFocus()
 	if w.focus != focusBeforeListeners {
 		w.Refresh()
 	}
@@ -1413,7 +1635,7 @@ func (w *Window) drawRoots(cx *App) {
 		tooltipElement = w.prepaintTooltip(cx)
 	}
 
-	w.mouseHitTest = w.nextFrame.hitTest(w.mousePosition)
+	w.nextFrame.hitTestInto(w.mousePosition, &w.mouseHitTest)
 
 	if profilerFeatureEnabled {
 		paintStart = scheduler.InstantNow()
@@ -1478,7 +1700,9 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		bounds := NewBounds(mousePosition.Add(NewPoint(Px(1.), Px(1.))), tooltipSize)
 		windowBounds := Bounds[Pixels]{Origin: Point[Pixels]{}, Size: w.ViewportSize()}
 
-		if bounds.Right() > windowBounds.Right() {
+		if anchor, ok := tooltipRequest.tooltip.Anchor.Get(); ok {
+			bounds = anchoredTooltipBounds(anchor, tooltipSize, windowBounds.Size)
+		} else if bounds.Right() > windowBounds.Right() {
 			newX := mousePosition.X - bounds.Size.Width - Px(1.)
 			if newX >= 0 {
 				bounds.Origin.X = newX
@@ -1487,7 +1711,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			}
 		}
 
-		if bounds.Bottom() > windowBounds.Bottom() {
+		if tooltipRequest.tooltip.Anchor.IsNone() && bounds.Bottom() > windowBounds.Bottom() {
 			newY := mousePosition.Y - bounds.Size.Height - Px(1.)
 			if newY >= 0 {
 				bounds.Origin.Y = newY
@@ -1507,6 +1731,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 		})
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
+		w.noteTooltipShown(cx)
 		return Some(element)
 	}
 	return None[AnyElement]()
@@ -1559,8 +1784,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 					return w.withRenderedView(currentView, func(window *Window) struct{} {
 						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
-								element.Prepaint(window, cx)
-								return struct{}{}
+								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+									element.Prepaint(window, cx)
+									return struct{}{}
+								})
 							})
 						})
 					})
@@ -1603,8 +1830,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 				return w.withRenderedView(deferredDraw.currentView, func(window *Window) struct{} {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
 						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
-							element.Paint(window, cx)
-							return struct{}{}
+							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+								element.Paint(window, cx)
+								return struct{}{}
+							})
 						})
 					})
 				})
@@ -1642,6 +1871,7 @@ func (w *Window) prepaintIndex() prepaintStateIndex {
 		deferredDrawsIndex:         len(w.nextFrame.deferredDraws),
 		dispatchTreeIndex:          w.nextFrame.dispatchTree.len(),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
+		focusTargetsIndex:          len(w.nextFrame.focusTargets),
 		lineLayoutIndex:            w.textSystem.layoutIndex(),
 	}
 }
@@ -1654,6 +1884,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
+	w.nextFrame.focusTargets = append(w.nextFrame.focusTargets, w.renderedFrame.focusTargets[start.focusTargetsIndex:end.focusTargetsIndex]...)
 	w.textSystem.reuseLayouts(start.lineLayoutIndex, end.lineLayoutIndex)
 
 	reusedSubtree := w.nextFrame.dispatchTree.reuseSubtree(
@@ -1884,6 +2115,84 @@ func (w *Window) ElementOffset() Point[Pixels] {
 	return Point[Pixels]{}
 }
 
+func (w *Window) withElementAntialias[R any](antialias Option[bool], f func(window *Window) R) R {
+	w.invalidator.debugAssertPaintOrPrepaint()
+
+	value, ok := antialias.Get()
+	if !ok {
+		return f(w)
+	}
+
+	previous := w.currentElementAliased
+	w.currentElementAliased = !value
+	result := f(w)
+	w.currentElementAliased = previous
+	return result
+}
+
+// Antialias returns whether the element being painted has anti-aliased edges: its own or the
+// nearest ancestor's Style.Antialias, else App.Antialias (D-DEFAULTAA). Call it only during paint.
+func (w *Window) Antialias() bool {
+	w.invalidator.debugAssertPaintOrPrepaint()
+	return !w.currentElementAliased
+}
+
+func (w *Window) elementAliased() PaddedBool32 {
+	return PaddedBool32FromBool(w.currentElementAliased)
+}
+
+func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
+	probe := Quad{
+		Bounds:       w.snapBounds(bounds),
+		CornerRadii:  cornerRadii.Scale(w.ScaleFactor()),
+		BorderWidths: w.snapBorderWidths(borderWidths),
+	}
+	probe.ContentMask = ContentMask[ScaledPixels]{Bounds: probe.Bounds}
+	if t, ok := w.nextFrame.scene.transform.Get(); ok {
+		if transformed, ok := t.apply(PrimitiveQuad{probe}).(PrimitiveQuad); ok {
+			probe = transformed.Quad
+		}
+	}
+	const aaBand = ScaledPixels(0.5)
+	widths := probe.BorderWidths
+	inner := probe.Bounds.Extend(widths.Map(func(width ScaledPixels) ScaledPixels { return -width - aaBand }))
+	radius := func(radius, a, b ScaledPixels) ScaledPixels { return max(radius-min(a, b)-aaBand, 0) }
+	innerRadii := Corners[ScaledPixels]{
+		TopLeft:     radius(probe.CornerRadii.TopLeft, widths.Top, widths.Left),
+		TopRight:    radius(probe.CornerRadii.TopRight, widths.Top, widths.Right),
+		BottomRight: radius(probe.CornerRadii.BottomRight, widths.Bottom, widths.Right),
+		BottomLeft:  radius(probe.CornerRadii.BottomLeft, widths.Bottom, widths.Left),
+	}
+	return w.nextFrame.scene.anyPrimitiveSince(from, func(primitive Bounds[ScaledPixels]) bool {
+		touched := primitive.Intersect(probe.Bounds)
+		if touched.IsEmpty() {
+			return false
+		}
+		return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
+			!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
+			!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
+			!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
+	})
+}
+
+func insideRoundedRect(p Point[ScaledPixels], rect Bounds[ScaledPixels], radii Corners[ScaledPixels]) bool {
+	if rect.IsEmpty() || p.X < rect.Left() || p.X > rect.Right() || p.Y < rect.Top() || p.Y > rect.Bottom() {
+		return false
+	}
+	corner := func(radius, cx, cy ScaledPixels, inX, inY bool) bool {
+		if radius <= 0 || !inX || !inY {
+			return true
+		}
+		dx, dy := float32(p.X-cx), float32(p.Y-cy)
+		return dx*dx+dy*dy <= float32(radius*radius)
+	}
+	left, top, right, bottom := rect.Left(), rect.Top(), rect.Right(), rect.Bottom()
+	return corner(radii.TopLeft, left+radii.TopLeft, top+radii.TopLeft, p.X < left+radii.TopLeft, p.Y < top+radii.TopLeft) &&
+		corner(radii.TopRight, right-radii.TopRight, top+radii.TopRight, p.X > right-radii.TopRight, p.Y < top+radii.TopRight) &&
+		corner(radii.BottomRight, right-radii.BottomRight, bottom-radii.BottomRight, p.X > right-radii.BottomRight, p.Y > bottom-radii.BottomRight) &&
+		corner(radii.BottomLeft, left+radii.BottomLeft, bottom-radii.BottomLeft, p.X < left+radii.BottomLeft, p.Y > bottom-radii.BottomLeft)
+}
+
 func (w *Window) elementOpacity() float32 {
 	w.invalidator.debugAssertPaintOrPrepaint()
 	return w.currentElementOpacity
@@ -2006,6 +2315,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		prepaintRange:    prepaintStateRange{},
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
+		inert:            w.IsInert(),
 	})
 }
 
@@ -2035,7 +2345,7 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			continue
 		}
 		blurRadius := shadow.Blur.Scale(scaleFactor)
-		w.nextFrame.scene.InsertPrimitive(Shadow{
+		primitive := Shadow{
 			Order:            0,
 			BlurRadius:       blurRadius,
 			Bounds:           shapeBounds.Dilate(blurRadius * 3.),
@@ -2043,11 +2353,31 @@ func (w *Window) PaintDropShadows(bounds Bounds[Pixels], cornerRadii Corners[Pix
 			CornerRadii:      Corners[ScaledPixels]{},
 			Color:            shadow.Color.Opacity(opacity),
 			ShapeBounds:      shapeBounds,
-			ShapeCornerRadii: cornerRadii.Scale(scaleFactor),
+			ShapeCornerRadii: spreadCornerRadii(cornerRadii, shadow.Spread).Scale(scaleFactor).ClampRadiiForQuadSize(shapeBounds.Size),
 			Inset:            PaddedBool32FromBool(false),
-			Pad:              0,
-		})
+			Aliased:          w.elementAliased(),
+		}
+		if shadow.OutsideOnly {
+			element := w.coverBounds(bounds)
+			primitive.Bounds = element
+			primitive.CornerRadii = cornerRadii.Scale(scaleFactor).ClampRadiiForQuadSize(element.Size)
+			primitive.Inset = shadowOutsideOnly
+		}
+		w.nextFrame.scene.insertShadowPrimitive(primitive)
 	}
+}
+
+func spreadCornerRadii(radii Corners[Pixels], spread Pixels) Corners[Pixels] {
+	return radii.Map(func(radius Pixels) Pixels {
+		if radius <= 0 {
+			return radius
+		}
+		if spread > radius {
+			ratio := float32(radius/spread) - 1
+			spread *= Pixels(1 + ratio*ratio*ratio)
+		}
+		return max(radius+spread, 0)
+	})
 }
 
 // PaintInsetShadows paints the inset shadows of shadows, after the element's background; call it
@@ -2065,14 +2395,8 @@ func (w *Window) PaintInsetShadows(bounds Bounds[Pixels], cornerRadii Corners[Pi
 			continue
 		}
 		hole := bounds.Add(shadow.Offset).Dilate(-shadow.Spread)
-		var zero Pixels
-		holeCornerRadii := Corners[Pixels]{
-			TopLeft:     max(cornerRadii.TopLeft-shadow.Spread, zero),
-			TopRight:    max(cornerRadii.TopRight-shadow.Spread, zero),
-			BottomRight: max(cornerRadii.BottomRight-shadow.Spread, zero),
-			BottomLeft:  max(cornerRadii.BottomLeft-shadow.Spread, zero),
-		}
-		w.nextFrame.scene.InsertPrimitive(Shadow{
+		holeCornerRadii := spreadCornerRadii(cornerRadii, -shadow.Spread)
+		w.nextFrame.scene.insertShadowPrimitive(Shadow{
 			Order:            0,
 			BlurRadius:       shadow.Blur.Scale(scaleFactor),
 			Bounds:           elementBounds,
@@ -2082,7 +2406,7 @@ func (w *Window) PaintInsetShadows(bounds Bounds[Pixels], cornerRadii Corners[Pi
 			ShapeBounds:      w.coverBounds(hole),
 			ShapeCornerRadii: holeCornerRadii.Scale(scaleFactor),
 			Inset:            PaddedBool32FromBool(true),
-			Pad:              0,
+			Aliased:          w.elementAliased(),
 		})
 	}
 }
@@ -2130,11 +2454,13 @@ func (w *Window) PaintQuad(quad PaintQuad) {
 	opacity := w.elementOpacity()
 	snappedBounds := w.snapBounds(quad.Bounds)
 	snappedBorderWidths := w.snapBorderWidths(quad.BorderWidths)
+	background := quad.Background.Opacity(opacity)
+	background.pad = uint32(w.elementAliased())
 	w.insertQuad(Quad{
 		Order:        0,
 		Bounds:       snappedBounds,
 		ContentMask:  w.snappedContentMask(),
-		Background:   quad.Background.Opacity(opacity),
+		Background:   background,
 		BorderColor:  quad.BorderColor.Opacity(opacity),
 		CornerRadii:  quad.CornerRadii.Scale(w.ScaleFactor()),
 		BorderWidths: snappedBorderWidths,
@@ -2151,7 +2477,7 @@ func (w *Window) insertQuad(quad Quad) {
 
 	isRectangle := quad.BorderWidths == (Edges[ScaledPixels]{}) && quad.CornerRadii == (Corners[ScaledPixels]{})
 	if hasBackground && isRectangle {
-		w.nextFrame.scene.InsertPrimitive(quad)
+		w.nextFrame.scene.insertQuadPrimitive(quad)
 		return
 	}
 
@@ -2174,7 +2500,7 @@ func (w *Window) insertQuad(quad Quad) {
 	}
 
 	if innerBounds.IsEmpty() {
-		w.nextFrame.scene.InsertPrimitive(stripQuad)
+		w.nextFrame.scene.insertQuadPrimitive(stripQuad)
 		return
 	}
 
@@ -2183,7 +2509,7 @@ func (w *Window) insertQuad(quad Quad) {
 		interior.ContentMask = ContentMask[ScaledPixels]{Bounds: quad.ContentMask.Bounds.Intersect(innerBounds)}
 		interior.BorderWidths = Edges[ScaledPixels]{}
 		interior.CornerRadii = Corners[ScaledPixels]{}
-		w.nextFrame.scene.InsertPrimitive(interior)
+		w.nextFrame.scene.insertQuadPrimitive(interior)
 	}
 
 	strips := [4]Bounds[ScaledPixels]{
@@ -2196,7 +2522,7 @@ func (w *Window) insertQuad(quad Quad) {
 	for _, strip := range strips {
 		stripped := stripQuad
 		stripped.ContentMask = ContentMask[ScaledPixels]{Bounds: quad.ContentMask.Bounds.Intersect(strip)}
-		w.nextFrame.scene.InsertPrimitive(stripped)
+		w.nextFrame.scene.insertQuadPrimitive(stripped)
 	}
 }
 
@@ -2205,9 +2531,10 @@ func (w *Window) PaintPath(path Path, color Background) {
 	w.invalidator.debugAssertPaint()
 
 	scaleFactor := w.ScaleFactor()
-	contentMask := w.ContentMask()
-	opacity := w.elementOpacity()
-	w.nextFrame.scene.InsertPrimitive(NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(opacity)))
+	path, contentMask := w.transformPath(path, w.ContentMask())
+	painted := NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()))
+	painted.paint.Aliased = w.elementAliased()
+	w.nextFrame.scene.insertPath(painted)
 }
 
 // PaintUnderline paints an underline into the scene for the next frame; call it only during
@@ -2215,7 +2542,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 func (w *Window) PaintUnderline(origin Point[Pixels], width Pixels, style UnderlineStyle) {
 	w.invalidator.debugAssertPaint()
 	underline := w.underline(origin, width, style)
-	w.nextFrame.scene.InsertPrimitive(underline)
+	w.nextFrame.scene.insertUnderlinePrimitive(underline)
 }
 
 // PaintStrikethrough paints a strikethrough into the scene for the next frame; call it only
@@ -2231,9 +2558,9 @@ func (w *Window) PaintStrikethrough(origin Point[Pixels], width Pixels, style St
 	}
 	opacity := w.elementOpacity()
 
-	w.nextFrame.scene.InsertPrimitive(Underline{
+	w.nextFrame.scene.insertUnderlinePrimitive(Underline{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Bounds:      bounds,
 		ContentMask: w.snappedContentMask(),
 		Thickness:   w.snapStroke(style.Thickness),
@@ -2254,9 +2581,52 @@ func devicePixelsToScaled(d DevicePixels) ScaledPixels {
 // during paint. Prefer ShapedLine.Paint or WrappedLine.Paint.
 func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID, fontSize Pixels, color Hsla) error {
 	w.invalidator.debugAssertPaint()
+	return w.paintGlyph(origin, fontID, glyphID, fontSize, color, w.glyphPaintContext(), w.shouldUseSubpixelRendering(fontID, fontSize))
+}
 
-	elementOpacity := w.elementOpacity()
-	scaleFactor := w.ScaleFactor()
+type glyphPaintContext struct {
+	scaleFactor    float32
+	elementOpacity float32
+	contentMask    ContentMask[ScaledPixels]
+	tiles          atlasTileGetter
+}
+
+func (w *Window) glyphPaintContext() glyphPaintContext {
+	tiles, _ := w.spriteAtlas.(atlasTileGetter)
+	return glyphPaintContext{
+		scaleFactor:    w.ScaleFactor(),
+		elementOpacity: w.elementOpacity(),
+		contentMask:    w.snappedContentMask(),
+		tiles:          tiles,
+	}
+}
+
+func (w *Window) glyphTile(params RenderGlyphParams, tiles atlasTileGetter) (AtlasTile, error) {
+	key := AtlasKeyFromGlyph(params)
+	if tiles != nil {
+		if tile, ok := tiles.GetTile(key); ok {
+			return tile, nil
+		}
+	}
+	tile, ok, err := w.spriteAtlas.GetOrInsertWith(key, func() (Size[DevicePixels], []byte, bool, error) {
+		size, bytes, err := w.TextSystem().rasterizeGlyph(params)
+		if err != nil {
+			return Size[DevicePixels]{}, nil, false, err
+		}
+		return size, bytes, true, nil
+	})
+	if err != nil {
+		return AtlasTile{}, err
+	}
+	if !ok {
+		panic("Callback above only errors or returns Some")
+	}
+	return tile, nil
+}
+
+func (w *Window) paintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID, fontSize Pixels, color Hsla, ctx glyphPaintContext, subpixelRendering bool) error {
+	elementOpacity := ctx.elementOpacity
+	scaleFactor := ctx.scaleFactor
 	glyphOrigin := origin.Scale(scaleFactor)
 
 	quantizedOrigin := NewPoint(
@@ -2268,7 +2638,6 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		Y: saturatingF32ToU8(fract32(quantizedOrigin.Y) * float32(SubpixelVariantsY)),
 	}
 	integerOrigin := quantizedOrigin.Map(func(c float32) ScaledPixels { return ScaledPixels(float32(math.Trunc(float64(c)))) })
-	subpixelRendering := w.shouldUseSubpixelRendering(fontID, fontSize)
 	dilation := w.TextSystem().glyphDilationForColor(color)
 	params := RenderGlyphParams{
 		FontID:            fontID,
@@ -2286,27 +2655,18 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		return err
 	}
 	if !rasterBounds.IsZero() {
-		tile, ok, err := w.spriteAtlas.GetOrInsertWith(AtlasKeyFromGlyph(params), func() (Size[DevicePixels], []byte, bool, error) {
-			size, bytes, err := w.TextSystem().rasterizeGlyph(params)
-			if err != nil {
-				return Size[DevicePixels]{}, nil, false, err
-			}
-			return size, bytes, true, nil
-		})
+		tile, err := w.glyphTile(params, ctx.tiles)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			panic("Callback above only errors or returns Some")
 		}
 		bounds := Bounds[ScaledPixels]{
 			Origin: integerOrigin.Add(rasterBounds.Origin.Map(devicePixelsToScaled)),
 			Size:   tile.Bounds.Size.Map(devicePixelsToScaled),
 		}
-		contentMask := w.snappedContentMask()
+		contentMask := ctx.contentMask
 
 		if subpixelRendering {
-			w.nextFrame.scene.InsertPrimitive(SubpixelSprite{
+			w.nextFrame.scene.insertSubpixelSpritePrimitive(SubpixelSprite{
 				Order:          0,
 				Pad:            0,
 				Bounds:         bounds,
@@ -2316,7 +2676,7 @@ func (w *Window) PaintGlyph(origin Point[Pixels], fontID FontID, glyphID GlyphID
 				Transformation: TransformationMatrixUnit(),
 			})
 		} else {
-			w.nextFrame.scene.InsertPrimitive(MonochromeSprite{
+			w.nextFrame.scene.insertMonochromeSpritePrimitive(MonochromeSprite{
 				Order:          0,
 				Animation:      SpriteAnimationIDNone,
 				Bounds:         bounds,
@@ -2371,18 +2731,10 @@ func (w *Window) PaintEmoji(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		return err
 	}
 	if !rasterBounds.IsZero() {
-		tile, ok, err := w.spriteAtlas.GetOrInsertWith(AtlasKeyFromGlyph(params), func() (Size[DevicePixels], []byte, bool, error) {
-			size, bytes, err := w.TextSystem().rasterizeGlyph(params)
-			if err != nil {
-				return Size[DevicePixels]{}, nil, false, err
-			}
-			return size, bytes, true, nil
-		})
+		tiles, _ := w.spriteAtlas.(atlasTileGetter)
+		tile, err := w.glyphTile(params, tiles)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			panic("Callback above only errors or returns Some")
 		}
 
 		bounds := Bounds[ScaledPixels]{
@@ -2392,9 +2744,9 @@ func (w *Window) PaintEmoji(origin Point[Pixels], fontID FontID, glyphID GlyphID
 		contentMask := w.snappedContentMask()
 		opacity := w.elementOpacity()
 
-		w.nextFrame.scene.InsertPrimitive(PolychromeSprite{
+		w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 			Order:       0,
-			Pad:         0,
+			Aliased:     0,
 			Grayscale:   PaddedBool32FromBool(false),
 			Bounds:      bounds,
 			CornerRadii: Corners[ScaledPixels]{},
@@ -2460,7 +2812,7 @@ func (w *Window) paintAnimatedSvg(bounds Bounds[Pixels], path SharedString, data
 	if animation, ok := animation.Get(); ok {
 		w.nextFrame.scene.insertAnimatedSprite(sprite, animation)
 	} else {
-		w.nextFrame.scene.InsertPrimitive(sprite)
+		w.nextFrame.scene.insertMonochromeSpritePrimitive(sprite)
 	}
 
 	return nil
@@ -2540,9 +2892,9 @@ func (w *Window) PaintImage(bounds Bounds[Pixels], imageBounds Bounds[Pixels], c
 	scaledCornerRadii := cornerRadii.ClampRadiiForQuadSize(visibleBounds.Size).Scale(w.ScaleFactor())
 	opacity := w.elementOpacity()
 
-	w.nextFrame.scene.InsertPrimitive(PolychromeSprite{
+	w.nextFrame.scene.insertPolychromeSpritePrimitive(PolychromeSprite{
 		Order:       0,
-		Pad:         0,
+		Aliased:     w.elementAliased(),
 		Grayscale:   PaddedBool32FromBool(grayscale),
 		Bounds:      visibleBoundsSnapped,
 		ContentMask: contentMask,

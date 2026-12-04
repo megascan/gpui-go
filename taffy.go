@@ -2,24 +2,115 @@ package gpui
 
 import (
 	"fmt"
+	"reflect"
 	"unsafe"
 
+	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/taffy"
 )
 
-type measureFn func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]
-
-type nodeContext struct {
-	measure measureFn
+type measurer interface {
+	measure(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], finalLayout bool, window *Window, cx *App) Size[Pixels]
 }
 
-// TaffyLayoutEngine lays out the element tree of a frame with taffy.
+type keyedMeasureFn[K any] func(key *K, knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], finalLayout bool, window *Window, cx *App) Size[Pixels]
+
+type keyedMeasure[K any] struct {
+	key K
+	fn  keyedMeasureFn[K]
+}
+
+func (m *keyedMeasure[K]) measure(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], finalLayout bool, window *Window, cx *App) Size[Pixels] {
+	return m.fn(&m.key, knownDimensions, availableSpace, finalLayout, window, cx)
+}
+
+func replaceMeasureInPlace[K any](previous measurer, key K, reuse func(key, previous *K) bool, measure keyedMeasureFn[K]) (bool, bool) {
+	prev, ok := previous.(*keyedMeasure[K])
+	if !ok {
+		return false, false
+	}
+	reused := reuse(&key, &prev.key)
+	prev.key = key
+	prev.fn = measure
+	return reused, true
+}
+
+func boxMeasure[K any](key K, measure keyedMeasureFn[K]) measurer {
+	return &keyedMeasure[K]{key: key, fn: measure}
+}
+
+// TaffyLayoutEngine lays out the element tree of a frame with taffy. Layout nodes are kept from
+// one frame to the next, so taffy's layout cache can skip subtrees whose styles and children
+// didn't change.
 type TaffyLayoutEngine struct {
-	taffy                    *taffy.TaffyTree[nodeContext]
-	absoluteLayoutBounds     map[LayoutID]Bounds[Pixels]
-	absoluteOuterOrigins     map[LayoutID]Point[float32]
-	computedLayouts          map[LayoutID]struct{}
+	taffy                    *taffy.TaffyTree[struct{}]
+	contexts                 map[taffy.NodeID]measurer
+	cache                    layoutCache
+	layouts                  []absoluteLayout
+	layoutGen                uint64
 	layoutBoundsScratchSpace []LayoutID
+}
+
+type absoluteLayout struct {
+	id          LayoutID
+	boundsGen   uint64
+	computedGen uint64
+	bounds      Bounds[Pixels]
+	outerOrigin Point[float32]
+}
+
+func (e *TaffyLayoutEngine) layoutSlot(id LayoutID) *absoluteLayout {
+	idx := int(uint32(taffy.U64FromNodeID(id.id)))
+	if idx >= len(e.layouts) {
+		e.layouts = append(e.layouts, make([]absoluteLayout, idx+1-len(e.layouts))...)
+	}
+	slot := &e.layouts[idx]
+	if slot.id != id {
+		*slot = absoluteLayout{id: id}
+	}
+	return slot
+}
+
+func (e *TaffyLayoutEngine) cachedLayout(id LayoutID) (*absoluteLayout, bool) {
+	idx := int(uint32(taffy.U64FromNodeID(id.id)))
+	if idx >= len(e.layouts) {
+		return nil, false
+	}
+	slot := &e.layouts[idx]
+	if slot.id != id || slot.boundsGen != e.layoutGen {
+		return nil, false
+	}
+	return slot, true
+}
+
+func (e *TaffyLayoutEngine) resetAbsoluteLayouts() {
+	e.layoutGen++
+}
+
+type layoutScope struct {
+	requested int
+	nodes     []taffy.NodeID
+}
+
+type cachedNode struct {
+	style     layoutStyle
+	frame     uint64
+	stretched bool
+}
+
+type layoutCache struct {
+	scopes      map[pathHash]*layoutScope
+	nodes       map[taffy.NodeID]*cachedNode
+	freeNodes   []taffy.NodeID
+	frame       uint64
+	scaleFactor Option[float32]
+}
+
+func newLayoutCache() layoutCache {
+	return layoutCache{
+		scopes: make(map[pathHash]*layoutScope),
+		nodes:  make(map[taffy.NodeID]*cachedNode),
+	}
 }
 
 const expectMessage = "we should avoid taffy layout errors by construction if possible"
@@ -32,46 +123,139 @@ func expectTaffy(err error) {
 
 // NewTaffyLayoutEngine creates a layout engine with taffy's rounding disabled.
 func NewTaffyLayoutEngine() *TaffyLayoutEngine {
-	tree := taffy.NewTaffyTree[nodeContext]()
+	tree := taffy.NewTaffyTree[struct{}]()
 	tree.DisableRounding()
 	return &TaffyLayoutEngine{
 		taffy:                    tree,
-		absoluteLayoutBounds:     make(map[LayoutID]Bounds[Pixels]),
-		absoluteOuterOrigins:     make(map[LayoutID]Point[float32]),
-		computedLayouts:          make(map[LayoutID]struct{}),
+		contexts:                 make(map[taffy.NodeID]measurer),
+		cache:                    newLayoutCache(),
+		layoutGen:                1,
 		layoutBoundsScratchSpace: nil,
 	}
 }
 
-// Clear drops every node and cached layout.
-func (e *TaffyLayoutEngine) Clear() {
+func (e *TaffyLayoutEngine) clearLayoutCache() {
 	e.taffy.Clear()
-	clear(e.absoluteLayoutBounds)
-	clear(e.absoluteOuterOrigins)
-	clear(e.computedLayouts)
+	clear(e.contexts)
+	e.cache = newLayoutCache()
+	e.resetAbsoluteLayouts()
 }
 
-// RequestLayout adds a node with the given style and children to the layout tree.
-func (e *TaffyLayoutEngine) RequestLayout(style Style, remSize Pixels, scaleFactor float32, children []LayoutID) LayoutID {
-	taffyStyle := style.toTaffy(remSize, scaleFactor)
-
-	if len(children) == 0 {
-		id, err := e.taffy.NewLeaf(taffyStyle)
-		expectTaffy(err)
-		return LayoutID{id: id}
+func (e *TaffyLayoutEngine) clearIfScaleFactorChanged(scaleFactor float32) {
+	if previous, ok := e.cache.scaleFactor.Get(); ok && previous != scaleFactor {
+		e.clearLayoutCache()
 	}
-	id, err := e.taffy.NewWithChildren(taffyStyle, layoutIDToTaffySlice(children))
-	expectTaffy(err)
+	e.cache.scaleFactor = Some(scaleFactor)
+}
+
+func (e *TaffyLayoutEngine) nodeCount() int {
+	return e.taffy.TotalNodeCount()
+}
+
+// Clear ends the frame: nodes that weren't requested during it are evicted.
+func (e *TaffyLayoutEngine) Clear() {
+	e.cache.evictUnrequested(e.taffy, e.contexts)
+	e.resetAbsoluteLayouts()
+}
+
+// RequestLayout adds a node with the given style and children to the layout tree, reusing the
+// node requested at the same position under scope in the previous frame.
+func (e *TaffyLayoutEngine) RequestLayout(scope pathHash, style *Style, remSize Pixels, scaleFactor float32, children []LayoutID) LayoutID {
+	id := e.acquireNode(scope, style, remSize, scaleFactor, children)
+	if _, ok := e.contexts[id]; ok {
+		delete(e.contexts, id)
+		expectTaffy(e.taffy.MarkDirty(id))
+	}
 	return LayoutID{id: id}
 }
 
-// RequestMeasuredLayout adds a leaf whose size is computed by measure during layout.
-func (e *TaffyLayoutEngine) RequestMeasuredLayout(style Style, remSize Pixels, scaleFactor float32, measure func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]) LayoutID {
-	taffyStyle := style.toTaffy(remSize, scaleFactor)
-
-	id, err := e.taffy.NewLeafWithContext(taffyStyle, nodeContext{measure: measure})
-	expectTaffy(err)
+func (e *TaffyLayoutEngine) requestKeyedMeasure[K any](scope pathHash, style *Style, remSize Pixels, scaleFactor float32, key K, reuse func(key, previous *K) bool, measure keyedMeasureFn[K]) LayoutID {
+	id := e.acquireNode(scope, style, remSize, scaleFactor, nil)
+	reused := false
+	if previous, ok := e.contexts[id]; ok {
+		var replaced bool
+		reused, replaced = replaceMeasureInPlace(previous, key, reuse, measure)
+		if !replaced {
+			e.contexts[id] = boxMeasure(key, measure)
+		}
+	} else {
+		e.contexts[id] = boxMeasure(key, measure)
+	}
+	if !reused {
+		expectTaffy(e.taffy.MarkDirty(id))
+	}
 	return LayoutID{id: id}
+}
+
+func (e *TaffyLayoutEngine) acquireNode(scope pathHash, style *Style, remSize Pixels, scaleFactor float32, children []LayoutID) taffy.NodeID {
+	childIDs := layoutIDToTaffySlice(children)
+	tree := e.taffy
+	cache := &e.cache
+
+	frame := cache.frame
+	sc, ok := cache.scopes[scope]
+	if !ok {
+		sc = &layoutScope{}
+		cache.scopes[scope] = sc
+	}
+	ordinal := sc.requested
+	sc.requested++
+	var id taffy.NodeID
+	if ordinal < len(sc.nodes) {
+		id = sc.nodes[ordinal]
+		node := cache.nodes[id]
+		if gpuiutil.DebugAssertions && node.frame == frame {
+			panic("layout node requested twice in one frame")
+		}
+		if node.stretched || !node.style.matches(style, remSize, scaleFactor) {
+			node.style = newLayoutStyle(style, remSize, scaleFactor)
+			node.stretched = false
+			taffyStyle := node.style.toTaffy()
+			current, err := tree.Style(id)
+			expectTaffy(err)
+			if !reflect.DeepEqual(*current, taffyStyle) {
+				expectTaffy(tree.SetStyle(id, taffyStyle))
+			}
+		}
+		if !childIDsEqual(tree, id, childIDs) {
+			expectTaffy(tree.SetChildren(id, childIDs))
+		}
+	} else {
+		ls := newLayoutStyle(style, remSize, scaleFactor)
+		taffyStyle := ls.toTaffy()
+		if n := len(cache.freeNodes); n > 0 {
+			id = cache.freeNodes[n-1]
+			cache.freeNodes = cache.freeNodes[:n-1]
+			expectTaffy(tree.SetStyle(id, taffyStyle))
+			node := cache.nodes[id]
+			node.style = ls
+			node.stretched = false
+		} else {
+			var err error
+			id, err = tree.NewLeaf(taffyStyle)
+			expectTaffy(err)
+			cache.nodes[id] = &cachedNode{style: ls, frame: frame}
+		}
+		if len(childIDs) != 0 {
+			expectTaffy(tree.SetChildren(id, childIDs))
+		}
+		sc.nodes = append(sc.nodes, id)
+	}
+
+	cache.nodes[id].frame = frame
+	return id
+}
+
+func childIDsEqual(tree *taffy.TaffyTree[struct{}], id taffy.NodeID, children []taffy.NodeID) bool {
+	if tree.ChildCount(id) != len(children) {
+		return false
+	}
+	for i, child := range children {
+		if tree.GetChildID(id, i) != child {
+			return false
+		}
+	}
+	return true
 }
 
 // StretchAutoSizeToFill treats any auto dimension of the node's style as filling size.
@@ -82,6 +266,9 @@ func (e *TaffyLayoutEngine) StretchAutoSizeToFill(id LayoutID, size Size[Pixels]
 	stretchHeight := style.Size.Height.IsAuto()
 	if !stretchWidth && !stretchHeight {
 		return
+	}
+	if node, ok := e.cache.nodes[id.id]; ok {
+		node.stretched = true
 	}
 	cloned := *style
 	if stretchWidth {
@@ -147,14 +334,22 @@ func (e *TaffyLayoutEngine) getEdges(parent LayoutID) ([][2]LayoutID, error) {
 
 // ComputeLayout computes the layout of id and its descendants within availableSpace.
 func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[AvailableSpace], window *Window, cx *App) {
-	if _, ok := e.computedLayouts[id]; ok {
+	if parent, ok := e.taffy.Parent(id.id).Get(); ok {
+		if node, ok := e.cache.nodes[parent]; !ok || node.frame != e.cache.frame {
+			_, err := e.taffy.RemoveChild(parent, id.id)
+			expectTaffy(err)
+		}
+	}
+
+	if root := e.layoutSlot(id); root.computedGen == e.layoutGen {
 		stack := e.layoutBoundsScratchSpace
 		stack = append(stack, id)
 		for len(stack) > 0 {
 			id := stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
-			delete(e.absoluteLayoutBounds, id)
-			delete(e.absoluteOuterOrigins, id)
+			if slot, ok := e.cachedLayout(id); ok {
+				slot.boundsGen = 0
+			}
 			children, err := e.taffy.Children(id.id)
 			expectTaffy(err)
 			for _, child := range children {
@@ -163,7 +358,7 @@ func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[Ava
 		}
 		e.layoutBoundsScratchSpace = stack[:0]
 	} else {
-		e.computedLayouts[id] = struct{}{}
+		root.computedGen = e.layoutGen
 	}
 
 	scaleFactor := window.ScaleFactor()
@@ -179,7 +374,8 @@ func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[Ava
 	err := e.taffy.ComputeLayoutWithMeasure(
 		id.id,
 		sizeAvailableSpaceToTaffy(availableSpace),
-		func(input taffy.LayoutInput, _ taffy.NodeID, nodeContext *nodeContext, style *taffy.Style[string]) taffy.LayoutOutput {
+		func(input taffy.LayoutInput, nodeID taffy.NodeID, _ *struct{}, style *taffy.Style[string]) taffy.LayoutOutput {
+			nodeContext := e.contexts[nodeID]
 			return taffy.ComputeLeafLayout(
 				input,
 				style.Ref(),
@@ -203,7 +399,8 @@ func (e *TaffyLayoutEngine) ComputeLayout(id LayoutID, availableSpace SizeOf[Ava
 					}
 					space = NewSizeOf(untransform(space.Width), untransform(space.Height))
 
-					measuredSize := nodeContext.measure(known, space, window, cx)
+					finalLayout := input.RunMode == taffy.RunModePerformLayout
+					measuredSize := nodeContext.measure(known, space, finalLayout, window, cx)
 					snapped := snapMeasuredSizeToDevicePixels(measuredSize, scaleFactor)
 					return taffy.Size[float32]{Width: snapped.Width, Height: snapped.Height}
 				},
@@ -222,8 +419,8 @@ func optionPixelsFromF32(v Option[float32], scaleFactor float32) Option[Pixels] 
 
 // LayoutBounds returns the bounds of id relative to the window, snapped to device pixels.
 func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bounds[Pixels] {
-	if layout, ok := e.absoluteLayoutBounds[id]; ok {
-		return layout
+	if slot, ok := e.cachedLayout(id); ok {
+		return slot.bounds
 	}
 
 	layout, err := e.taffy.Layout(id.id)
@@ -236,15 +433,14 @@ func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bound
 	if parentNode, ok := parent.Get(); ok {
 		parentID := LayoutID{id: parentNode}
 		e.LayoutBounds(parentID, scaleFactor)
-		parentOrigin, ok := e.absoluteOuterOrigins[parentID]
+		parentSlot, ok := e.cachedLayout(parentID)
 		if !ok {
 			panic("parent absolute outer origin should be cached")
 		}
-		absoluteOuterOrigin = parentOrigin.Add(pointFromTaffy(layoutLocation))
+		absoluteOuterOrigin = parentSlot.outerOrigin.Add(pointFromTaffy(layoutLocation))
 	} else {
 		absoluteOuterOrigin = pointFromTaffy(layoutLocation)
 	}
-	e.absoluteOuterOrigins[id] = absoluteOuterOrigin
 
 	absoluteFar := absoluteOuterOrigin.Add(Point[float32]{X: layoutSize.Width, Y: layoutSize.Height})
 	snappedBounds := BoundsFromCorners(
@@ -253,8 +449,46 @@ func (e *TaffyLayoutEngine) LayoutBounds(id LayoutID, scaleFactor float32) Bound
 	)
 
 	bounds := snappedBounds.Div(scaleFactor).Map(func(v float32) Pixels { return Pixels(v) })
-	e.absoluteLayoutBounds[id] = bounds
+	slot := e.layoutSlot(id)
+	slot.boundsGen = e.layoutGen
+	slot.bounds = bounds
+	slot.outerOrigin = absoluteOuterOrigin
 	return bounds
+}
+
+func (c *layoutCache) evictUnrequested(tree *taffy.TaffyTree[struct{}], contexts map[taffy.NodeID]measurer) {
+	for _, id := range c.freeNodes {
+		delete(c.nodes, id)
+		_, err := tree.Remove(id)
+		expectTaffy(err)
+	}
+	c.freeNodes = c.freeNodes[:0]
+
+	for hash, sc := range c.scopes {
+		requested := sc.requested
+		sc.requested = 0
+		c.freeNodes = append(c.freeNodes, sc.nodes[requested:]...)
+		clear(sc.nodes[requested:])
+		sc.nodes = sc.nodes[:requested]
+		if requested == 0 {
+			delete(c.scopes, hash)
+		}
+	}
+
+	for _, id := range c.freeNodes {
+		delete(contexts, id)
+		if tree.ChildCount(id) > 0 {
+			expectTaffy(tree.SetChildren(id, nil))
+		}
+	}
+	if gpuiutil.DebugAssertions {
+		for _, id := range c.freeNodes {
+			if tree.Parent(id).IsSome() {
+				panic("assertion failed: self.free_nodes.iter().all(|&id| taffy.parent(id).is_none())")
+			}
+		}
+	}
+	c.frame++
 }
 
 // LayoutID is a unique identifier for a layout node, generated when requesting a layout from taffy.
@@ -298,7 +532,75 @@ func borderWidthsToTaffy(widths *EdgesOf[AbsoluteLength], remSize Pixels, scaleF
 	}
 }
 
-func (s *Style) toTaffy(remSize Pixels, scaleFactor float32) taffy.Style[string] {
+type layoutStyle struct {
+	remSize        Pixels
+	scaleFactor    float32
+	display        Display
+	overflow       PointOf[Overflow]
+	scrollbarWidth AbsoluteLength
+	position       Position
+	inset          EdgesOf[Length]
+	size           SizeOf[Length]
+	minSize        SizeOf[Length]
+	maxSize        SizeOf[Length]
+	aspectRatio    Option[float32]
+	margin         EdgesOf[Length]
+	padding        EdgesOf[DefiniteLength]
+	borderWidths   EdgesOf[AbsoluteLength]
+	alignItems     Option[AlignItems]
+	alignSelf      Option[AlignSelf]
+	alignContent   Option[AlignContent]
+	justifyContent Option[JustifyContent]
+	gap            SizeOf[DefiniteLength]
+	flexDirection  FlexDirection
+	flexWrap       FlexWrap
+	flexBasis      Length
+	flexGrow       float32
+	flexShrink     float32
+	gridRows       Option[GridTemplate]
+	gridCols       Option[GridTemplate]
+	gridLocation   Option[GridLocation]
+}
+
+func newLayoutStyle(style *Style, remSize Pixels, scaleFactor float32) layoutStyle {
+	return layoutStyle{
+		remSize:        remSize,
+		scaleFactor:    scaleFactor,
+		display:        style.Display,
+		overflow:       style.Overflow,
+		scrollbarWidth: style.ScrollbarWidth,
+		position:       style.Position,
+		inset:          style.Inset,
+		size:           style.Size,
+		minSize:        style.MinSize,
+		maxSize:        style.MaxSize,
+		aspectRatio:    style.AspectRatio,
+		margin:         style.Margin,
+		padding:        style.Padding,
+		borderWidths:   style.BorderWidths,
+		alignItems:     style.AlignItems,
+		alignSelf:      style.AlignSelf,
+		alignContent:   style.AlignContent,
+		justifyContent: style.JustifyContent,
+		gap:            style.Gap,
+		flexDirection:  style.FlexDirection,
+		flexWrap:       style.FlexWrap,
+		flexBasis:      style.FlexBasis,
+		flexGrow:       style.FlexGrow,
+		flexShrink:     style.FlexShrink,
+		gridRows:       style.GridRows,
+		gridCols:       style.GridCols,
+		gridLocation:   style.GridLocation,
+	}
+}
+
+func (l *layoutStyle) matches(style *Style, remSize Pixels, scaleFactor float32) bool {
+	return *l == newLayoutStyle(style, remSize, scaleFactor)
+}
+
+func (l *layoutStyle) toTaffy() taffy.Style[string] {
+	s := l
+	remSize, scaleFactor := l.remSize, l.scaleFactor
 	toGridLine := func(placement GridPlacementRange) taffy.Line[taffy.GridPlacement[string]] {
 		return taffy.Line[taffy.GridPlacement[string]]{
 			Start: gridPlacementToTaffy(placement.Start),
@@ -331,56 +633,56 @@ func (s *Style) toTaffy(remSize Pixels, scaleFactor float32) taffy.Style[string]
 	}
 
 	t := taffy.StyleDefault[string]()
-	t.Display = displayToTaffy(s.Display)
-	t.Overflow = taffy.Point[taffy.Overflow]{X: overflowToTaffy(s.Overflow.X), Y: overflowToTaffy(s.Overflow.Y)}
-	t.ScrollbarWidth = absoluteLengthToTaffy(s.ScrollbarWidth, remSize, scaleFactor)
-	t.Position = positionToTaffy(s.Position)
-	t.Inset = edgesLengthToTaffy(s.Inset, remSize, scaleFactor)
+	t.Display = displayToTaffy(s.display)
+	t.Overflow = taffy.Point[taffy.Overflow]{X: overflowToTaffy(s.overflow.X), Y: overflowToTaffy(s.overflow.Y)}
+	t.ScrollbarWidth = absoluteLengthToTaffy(s.scrollbarWidth, remSize, scaleFactor)
+	t.Position = positionToTaffy(s.position)
+	t.Inset = edgesLengthToTaffy(s.inset, remSize, scaleFactor)
 	t.Size = taffy.Size[taffy.Dimension]{
-		Width:  lengthToTaffyDimension(s.Size.Width, remSize, scaleFactor),
-		Height: lengthToTaffyDimension(s.Size.Height, remSize, scaleFactor),
+		Width:  lengthToTaffyDimension(s.size.Width, remSize, scaleFactor),
+		Height: lengthToTaffyDimension(s.size.Height, remSize, scaleFactor),
 	}
-	t.MinSize = sizeLengthToTaffy(s.MinSize, remSize, scaleFactor)
-	t.MaxSize = sizeLengthToTaffy(s.MaxSize, remSize, scaleFactor)
-	t.AspectRatio = s.AspectRatio
-	t.Margin = edgesLengthToTaffy(s.Margin, remSize, scaleFactor)
+	t.MinSize = sizeLengthToTaffy(s.minSize, remSize, scaleFactor)
+	t.MaxSize = sizeLengthToTaffy(s.maxSize, remSize, scaleFactor)
+	t.AspectRatio = s.aspectRatio
+	t.Margin = edgesLengthToTaffy(s.margin, remSize, scaleFactor)
 	t.Padding = taffy.Rect[taffy.LengthPercentage]{
-		Top:    definiteLengthToTaffyLengthPercentage(s.Padding.Top, remSize, scaleFactor),
-		Right:  definiteLengthToTaffyLengthPercentage(s.Padding.Right, remSize, scaleFactor),
-		Bottom: definiteLengthToTaffyLengthPercentage(s.Padding.Bottom, remSize, scaleFactor),
-		Left:   definiteLengthToTaffyLengthPercentage(s.Padding.Left, remSize, scaleFactor),
+		Top:    definiteLengthToTaffyLengthPercentage(s.padding.Top, remSize, scaleFactor),
+		Right:  definiteLengthToTaffyLengthPercentage(s.padding.Right, remSize, scaleFactor),
+		Bottom: definiteLengthToTaffyLengthPercentage(s.padding.Bottom, remSize, scaleFactor),
+		Left:   definiteLengthToTaffyLengthPercentage(s.padding.Left, remSize, scaleFactor),
 	}
-	t.Border = borderWidthsToTaffy(&s.BorderWidths, remSize, scaleFactor)
+	t.Border = borderWidthsToTaffy(&s.borderWidths, remSize, scaleFactor)
 	t.AlignItems = taffy.AlignItemsDefault
-	if v, ok := s.AlignItems.Get(); ok {
+	if v, ok := s.alignItems.Get(); ok {
 		t.AlignItems = alignItemsToTaffy(v)
 	}
 	t.AlignSelf = None[taffy.AlignSelf]()
-	if v, ok := s.AlignSelf.Get(); ok {
+	if v, ok := s.alignSelf.Get(); ok {
 		t.AlignSelf = Some(alignItemsToTaffy(v))
 	}
 	t.AlignContent = taffy.AlignContentDefault
-	if v, ok := s.AlignContent.Get(); ok {
+	if v, ok := s.alignContent.Get(); ok {
 		t.AlignContent = alignContentToTaffy(v)
 	}
 	t.JustifyContent = taffy.AlignContentDefault
-	if v, ok := s.JustifyContent.Get(); ok {
+	if v, ok := s.justifyContent.Get(); ok {
 		t.JustifyContent = alignContentToTaffy(v)
 	}
 	t.Gap = taffy.Size[taffy.LengthPercentage]{
-		Width:  definiteLengthToTaffyLengthPercentage(s.Gap.Width, remSize, scaleFactor),
-		Height: definiteLengthToTaffyLengthPercentage(s.Gap.Height, remSize, scaleFactor),
+		Width:  definiteLengthToTaffyLengthPercentage(s.gap.Width, remSize, scaleFactor),
+		Height: definiteLengthToTaffyLengthPercentage(s.gap.Height, remSize, scaleFactor),
 	}
-	t.FlexDirection = flexDirectionToTaffy(s.FlexDirection)
-	t.FlexWrap = flexWrapToTaffy(s.FlexWrap)
-	t.FlexBasis = lengthToTaffyDimension(s.FlexBasis, remSize, scaleFactor)
-	t.FlexGrow = s.FlexGrow
-	t.FlexShrink = s.FlexShrink
-	t.GridTemplateRows = toGridRepeat(s.GridRows)
-	t.GridTemplateColumns = toGridRepeat(s.GridCols)
+	t.FlexDirection = flexDirectionToTaffy(s.flexDirection)
+	t.FlexWrap = flexWrapToTaffy(s.flexWrap)
+	t.FlexBasis = lengthToTaffyDimension(s.flexBasis, remSize, scaleFactor)
+	t.FlexGrow = s.flexGrow
+	t.FlexShrink = s.flexShrink
+	t.GridTemplateRows = toGridRepeat(s.gridRows)
+	t.GridTemplateColumns = toGridRepeat(s.gridCols)
 	t.GridRow = taffy.Line[taffy.GridPlacement[string]]{}
 	t.GridColumn = taffy.Line[taffy.GridPlacement[string]]{}
-	if location, ok := s.GridLocation.Get(); ok {
+	if location, ok := s.gridLocation.Get(); ok {
 		t.GridRow = toGridLine(location.Row)
 		t.GridColumn = toGridLine(location.Column)
 	}

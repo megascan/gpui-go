@@ -19,7 +19,7 @@ Go target: `platform/linux/wayland/client.go` (lines 1-1967) and `client_input.g
 | `WaylandClientStatePtr::try_get_client` | method | 603 |  | `(WaylandClientStatePtr).TryGetClient` | done |
 | `WaylandClientStatePtr::sole_output` | method | 608 |  | `(WaylandClientStatePtr).SoleOutput` | done |
 | `WaylandClientStatePtr::dispatch_scheduled_frames` | method | 619 |  | `(WaylandClientStatePtr).DispatchScheduledFrames` | done |
-| `WaylandClientStatePtr::schedule_frame_retry` | method | 639 |  | `(WaylandClientStatePtr).ScheduleFrameRetry` | done |
+| `WaylandClientStatePtr::schedule_frame_retry` | method | 639 |  | `(WaylandClientStatePtr).ScheduleFrameRetry` | dev:D-WLFRAMERETRY |
 | `WaylandClientStatePtr::get_serial` | method | 661 |  | `(WaylandClientStatePtr).GetSerial` | done |
 | `WaylandClientStatePtr::activation_context` | method | 665 |  | `(WaylandClientStatePtr).ActivationContext` | done |
 | `WaylandClientStatePtr::start_external_drag` | method | 673 |  | `(WaylandClientStatePtr).StartExternalDrag` | done |
@@ -126,8 +126,8 @@ Go target: `platform/linux/wayland/window.go` (package `wayland`), tests in `win
 
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
-| `WaylandWindowState` | struct | 103 |  | `WaylandWindowState` | done |
-| `WaylandSurfaceState` | enum | 148 |  | `WaylandSurfaceState` | done |
+| `WaylandWindowState` | struct | 103 |  | `WaylandWindowState` | dev:D-LINUX-NORESIZE |
+| `WaylandSurfaceState` | enum | 148 |  | `WaylandSurfaceState` | dev:D-POPUPREACTIVE |
 | `WaylandXdgSurfaceState` | struct | 307 |  | `WaylandXdgSurfaceState` | done |
 | `WaylandLayerSurfaceState` | struct | 314 |  | `WaylandLayerSurfaceState` | done |
 | `WaylandPopupSurfaceState` | struct | 319 |  | `WaylandPopupSurfaceState` | done |
@@ -151,12 +151,12 @@ Go target: `platform/linux/wayland/window.go` (package `wayland`), tests in `win
 | `WaylandWindowStatePtr::retry_timer_fired` | method | 1037 |  | `(WaylandWindowStatePtr).RetryTimerFired` | done |
 | `WaylandWindowStatePtr::is_configured` | method | 1046 |  | `(WaylandWindowStatePtr).IsConfigured` | done |
 | `WaylandWindowStatePtr::schedule_frame` | method | 1050 |  | `(WaylandWindowStatePtr).ScheduleFrame` | done |
-| `WaylandWindowStatePtr::handle_xdg_surface_event` | method | 1098 |  | `(WaylandWindowStatePtr).HandleXdgSurfaceEvent` | done |
+| `WaylandWindowStatePtr::handle_xdg_surface_event` | method | 1098 |  | `(WaylandWindowStatePtr).HandleXdgSurfaceEvent` | dev:D-POPUPREACTIVE |
 | `WaylandWindowStatePtr::handle_toplevel_decoration_event` | method | 1198 |  | `(WaylandWindowStatePtr).HandleToplevelDecorationEvent` | done |
 | `WaylandWindowStatePtr::handle_fractional_scale_event` | method | 1232 |  | `(WaylandWindowStatePtr).HandleFractionalScaleEvent` | done |
 | `WaylandWindowStatePtr::handle_toplevel_event` | method | 1239 |  | `(WaylandWindowStatePtr).HandleToplevelEvent` | done |
 | `WaylandWindowStatePtr::handle_layersurface_event` | method | 1354 |  | `(WaylandWindowStatePtr).HandleLayersurfaceEvent` | done |
-| `WaylandWindowStatePtr::handle_popup_event` | method | 1392 |  | `(WaylandWindowStatePtr).HandlePopupEvent` | done |
+| `WaylandWindowStatePtr::handle_popup_event` | method | 1392 |  | `(WaylandWindowStatePtr).HandlePopupEvent` | dev:D-POPUPREACTIVE |
 | `WaylandWindowStatePtr::handle_surface_event` | method | 1422 |  | `(WaylandWindowStatePtr).HandleSurfaceEvent` | done |
 | `WaylandWindowStatePtr::handle_ime` | method | 1493 |  | `(WaylandWindowStatePtr).HandleIME` | done |
 | `WaylandWindowStatePtr::get_ime_area` | method | 1520 |  | `(WaylandWindowStatePtr).GetIMEArea` | done |
@@ -186,4 +186,8 @@ Go target: `platform/linux/wayland/window.go` (package `wayland`), tests in `win
 | Id | Deviation | Upstream | Reason |
 |---|---|---|---|
 | D-WLFOREIGN | `WaylandConnection.WindowIdentifier` exports the focused surface through xdg-foreign (zxdg_exporter_v2, else v1) synchronously on the main goroutine with a private event queue, as ashpd does on a helper thread, and keeps one export per surface until the window drops or the connection closes; later calls for the same surface return the same `wayland:<handle>`. Upstream creates a new export per call and destroys it when the returned identifier drops | `gpui_linux/src/linux/wayland/client.rs:1532-1549`, ashpd-0.13.13 `window_identifier/wayland.rs` | `common.LinuxClient.WindowIdentifier` returns a plain string the caller cannot release; xdg-foreign is hand-defined in `xdg_foreign.go` because wlproto has no bindings for it |
+| D-WLFRAMERETRY | `ScheduleFrameRetry` takes the interval: the shortest refresh interval of the outputs the surface has entered (wl_output mode), falling back to `frameRetryInterval` (16.667 ms) before any enter. Animation frames themselves stay paced one draw per `wl_surface.frame` callback with the Mailbox present mode, as upstream: Mailbox never blocks the event loop when a hidden or occluded surface gets no frame callbacks and its buffers are not released (Fifo can block in acquire/present then), and the frame callback already limits drawing to one frame per compositor refresh, so Mailbox does not render ahead or tear | `gpui_linux/src/linux/wayland/client.rs:200` (`FRAME_RETRY_INTERVAL`), `:639` | Throttled and failed-presentation retries ran at a fixed 60 Hz, below the refresh of 120-240 Hz outputs; measured 27 fps on a 144 Hz output for an unfocused animating window before D-FRAMEPACING and this fix, 144 fps after |
+| D-WLHIDDENPARK | `completeFrame` parks the frame loop instead of arming a retry timer while the toplevel is suspended (visibility Hidden), except for the retry-after-present path, which commits and waits for a frame callback; the next configure or `ScheduleFrame` resumes it | `gpui_linux/src/linux/wayland/window.rs:975` (`complete_frame` retries regardless of visibility) | A suspended surface gets no frame callbacks, so a pending redraw or failed presentation retried at refresh rate while invisible |
 | D-SEC-KEYMAPFD | The `wl_keyboard.keymap` handler fstat()s the fd and refuses a keymap whose file is smaller than the declared size or larger than 16 MiB (`MaxKeymapFdBytes`), then copies it with `pread` into a private buffer instead of mapping it, so a compositor shrinking the memfd after the check yields an error instead of SIGBUS; a keymap libxkbcommon rejects is logged and ignored instead of panicking, and `wl_keyboard.modifiers` and `key` events that arrive while no keymap is loaded are ignored instead of panicking (SEC-024, R2-4, FV-3) | `gpui_linux/src/linux/wayland/client.rs` (keymap event), `xkbcommon-rs` `Keymap::new_from_fd` | `internal/linux/xkb/xkb.go` `NewKeymapFromFd`, `client_input.go` |
+| D-LINUX-NORESIZE | A toplevel opened with `IsResizable` false gets xdg_toplevel min and max size both set to its window geometry size (the window bounds inset by the client-side decoration inset, re-sent when the inset changes or the app calls `Resize`), `WindowMinSize` and the texture-size max are not sent, and `StartWindowResize` does nothing. Resizable windows are unchanged | `gpui_linux/src/linux/wayland/window.rs:287`, `:606` | upstream ignores `is_resizable` on Linux (still so on zed main 9fa23a0, 2026-11-29), so fixed-size windows can be resized and tiling compositors (Hyprland) tile them instead of floating them at their size |
+| D-POPUPREACTIVE | The popup positioner is reactive (`xdg_positioner.set_reactive` when the bound version is 3 or later). `xdg_popup.configure` placements are stored on the popup; one equal to the last is acked without a resize or redraw. `WaylandWindow.RepositionPopup` re-sends the stored positioner at the current size and `WaylandWindow.PopupPlacement` returns the last placement relative to the parent, exported as `Window.RepositionPopup` / `Window.PopupPlacement` through an optional platform-window interface (no-op / not ok elsewhere) | `gpui_linux/src/linux/wayland/window.rs:148`, `:319`, `:1098`, `:1392` | upstream positioners are not reactive, so KWin and others leave an open popup where it was when the parent moves. Hyprland 0.56.2 ignores reactive positioners and only places a popup on create and `xdg_popup.reposition`, so apps poll `RepositionPopup` while a popup is open; unchanged placements must not cost a frame |

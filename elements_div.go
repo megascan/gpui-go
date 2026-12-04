@@ -49,7 +49,7 @@ func (e *DragMoveEvent[T]) DraggedItem() any {
 
 // NewInteractivity creates an Interactivity, capturing the caller location.
 func NewInteractivity() *Interactivity {
-	return &Interactivity{sourceLocation: CallerSourceLocation(1)}
+	return &Interactivity{sourceLocation: debugCallerSourceLocation(1)}
 }
 
 // SourceLocation returns the source location of construction, or nil.
@@ -364,6 +364,12 @@ func (i *Interactivity) OnDrag[T, W any](value T, constructor func(value T, offs
 	}
 }
 
+// DragThreshold sets how far the pointer must move from the press before OnDrag starts a
+// drag; zero or less keeps the default of 2 px. A press released within it still clicks.
+func (i *Interactivity) DragThreshold(threshold Pixels) {
+	i.dragThreshold = threshold
+}
+
 // ExternalDragPayload sets how the drag started by OnDrag resolves the payload handed to the
 // platform when it leaves the window; T must be OnDrag's value type.
 func (i *Interactivity) ExternalDragPayload[T any](resolver func(value T, window *Window, cx *App) (ExternalDragPayload, bool)) {
@@ -484,6 +490,15 @@ func (m *Interactive[S]) TabIndex(index int) S {
 	i.focusable = true
 	i.tabIndex = Some(index)
 	i.tabStop = true
+	return m.self
+}
+
+// ScrollPadding insets the area a scroll container keeps a revealed element inside, as CSS
+// scroll-padding does: Window.ScrollIntoView and keyboard focus changes scroll so the focused
+// descendant clears these edges (for example a fade over the bottom edge). It has no effect on
+// an element that does not scroll (D-FOCUSREVEAL).
+func (m *Interactive[S]) ScrollPadding(padding Edges[Pixels]) S {
+	m.self.Interactivity().scrollPadding = padding
 	return m.self
 }
 
@@ -821,6 +836,24 @@ func (m *StatefulInteractive[S]) AriaExpanded(expanded bool) S {
 	return m.self
 }
 
+// AriaDisabled sets the accessible disabled state.
+func (m *StatefulInteractive[S]) AriaDisabled(disabled bool) S {
+	m.self.Interactivity().aria.disabled = Some(disabled)
+	return m.self
+}
+
+// AriaLive sets the live-region politeness announced when the element's content changes.
+func (m *StatefulInteractive[S]) AriaLive(live a11y.Live) S {
+	m.self.Interactivity().aria.live = Some(live)
+	return m.self
+}
+
+// AriaHasPopup sets the kind of popup the element opens.
+func (m *StatefulInteractive[S]) AriaHasPopup(popup a11y.HasPopup) S {
+	m.self.Interactivity().aria.hasPopup = Some(popup)
+	return m.self
+}
+
 // AriaToggled sets the accessible toggled state.
 func (m *StatefulInteractive[S]) AriaToggled(toggled a11y.Toggled) S {
 	m.self.Interactivity().aria.toggled = Some(toggled)
@@ -993,6 +1026,12 @@ func (m *StatefulInteractive[S]) OnDrag[T, W any](value T, constructor func(valu
 	return m.self
 }
 
+// DragThreshold sets how far the pointer must move before OnDrag starts a drag (default 2 px).
+func (m *StatefulInteractive[S]) DragThreshold(threshold Pixels) S {
+	m.self.Interactivity().DragThreshold(threshold)
+	return m.self
+}
+
 // ExternalDragPayload sets how the drag started by OnDrag resolves its platform payload.
 func (m *StatefulInteractive[S]) ExternalDragPayload[T any](resolver func(value T, window *Window, cx *App) (ExternalDragPayload, bool)) S {
 	m.self.Interactivity().ExternalDragPayload(resolver)
@@ -1123,7 +1162,7 @@ type groupDragOverStyle struct {
 // NewDiv constructs a Div, the basic container element.
 func NewDiv() *Div {
 	d := &Div{}
-	d.interactivity.sourceLocation = CallerSourceLocation(1)
+	d.interactivity.sourceLocation = debugCallerSourceLocation(1)
 	BindStyled(&d.Styled, d)
 	BindInteractive(&d.Interactive, d)
 	BindInteractiveID(&d.InteractiveID, d)
@@ -1201,6 +1240,9 @@ type ariaProperties struct {
 	keyshortcuts     Option[SharedString]
 	selected         Option[bool]
 	expanded         Option[bool]
+	disabled         Option[bool]
+	live             Option[a11y.Live]
+	hasPopup         Option[a11y.HasPopup]
 	toggled          Option[a11y.Toggled]
 	numericValue     Option[float64]
 	minNumericValue  Option[float64]
@@ -1265,15 +1307,18 @@ type Interactivity struct {
 	clickListeners              []clickListener
 	auxClickListeners           []clickListener
 	dragListener                *dragListener
+	dragThreshold               Pixels
 	hoverListener               func(hovered bool, window *Window, cx *App)
 	hoverListenerMode           HoverListenerMode
 	tooltipBuilder              *tooltipBuilder
 	tooltipShowDelay            Option[time.Duration]
+	tooltipOptions              TooltipOptions
 	windowControl               Option[WindowControlArea]
 	hitboxBehavior              HitboxBehavior
 	tabIndex                    Option[int]
 	tabGroup                    bool
 	tabStop                     bool
+	scrollPadding               Edges[Pixels]
 	a11yActionListeners         []a11yActionEntry
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)
 	reportActiveDescendantFocus bool

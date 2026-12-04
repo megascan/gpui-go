@@ -21,17 +21,45 @@ func (w *Window) RequestLayout(style Style, children []LayoutID, cx *App) Layout
 	remSize := w.RemSize()
 	scaleFactor := w.ScaleFactor()
 
-	return w.layoutEngine.RequestLayout(style, remSize, scaleFactor, cx.layoutIDBuffer)
+	scope := w.elementIDStack.hash()
+	return w.layoutEngine.RequestLayout(scope, &style, remSize, scaleFactor, cx.layoutIDBuffer)
 }
 
 // RequestMeasuredLayout adds a leaf to the layout tree whose size measure computes at layout
-// time. Call it only from request_layout or prepaint.
+// time. measure is invoked every frame; see RequestKeyedMeasuredLayout to keep the measured
+// sizes while what they depend on is unchanged. Call it only from request_layout or prepaint.
 func (w *Window) RequestMeasuredLayout(style Style, measure func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]) LayoutID {
+	return w.requestKeyedMeasure(&style, struct{}{}, func(_, _ *struct{}) bool { return false }, func(_ *struct{}, knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ bool, window *Window, cx *App) Size[Pixels] {
+		return measure(knownDimensions, availableSpace, window, cx)
+	})
+}
+
+// RequestKeyedMeasuredLayout is RequestMeasuredLayout where key describes everything the size
+// depends on besides the known dimensions and available space: while it equals the key the
+// element's node was last measured with, the sizes measured then are used without calling measure
+// again, and the node isn't laid out again. Don't pass a constant key unless the size truly never
+// changes for a given available space. Call it only from request_layout or prepaint.
+func (w *Window) RequestKeyedMeasuredLayout[K comparable](style Style, key K, measure func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels]) LayoutID {
+	return w.requestKeyedMeasure(&style, key, func(key, previous *K) bool { return *key == *previous }, func(_ *K, knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ bool, window *Window, cx *App) Size[Pixels] {
+		return measure(knownDimensions, availableSpace, window, cx)
+	})
+}
+
+func (w *Window) requestKeyedMeasure[K any](style *Style, key K, reuse func(key, previous *K) bool, measure keyedMeasureFn[K]) LayoutID {
 	w.invalidator.debugAssertPrepaint()
 
 	remSize := w.RemSize()
 	scaleFactor := w.ScaleFactor()
-	return w.layoutEngine.RequestMeasuredLayout(style, remSize, scaleFactor, measure)
+	scope := w.elementIDStack.hash()
+	return w.layoutEngine.requestKeyedMeasure(scope, style, remSize, scaleFactor, key, reuse, measure)
+}
+
+func (w *Window) clearLayoutCache() {
+	w.layoutEngine.clearLayoutCache()
+}
+
+func (w *Window) layoutNodeCount() int {
+	return w.layoutEngine.nodeCount()
 }
 
 // ComputeLayout computes the layout of layoutID within availableSpace. Call it only from prepaint.
@@ -63,7 +91,7 @@ func (w *Window) LayoutBounds(layoutID LayoutID) Bounds[Pixels] {
 func (w *Window) InsertHitbox(bounds Bounds[Pixels], behavior HitboxBehavior) Hitbox {
 	w.invalidator.debugAssertPrepaint()
 
-	contentMask := w.ContentMask()
+	bounds, contentMask := w.transformHitbox(bounds, w.ContentMask())
 	id := w.nextHitboxID
 	w.nextHitboxID = w.nextHitboxID.next()
 	hitbox := Hitbox{
@@ -181,6 +209,28 @@ func (w *Window) OnMouseEvent[E MouseEvent](listener func(event *E, phase Dispat
 
 	w.nextFrame.mouseListeners = append(w.nextFrame.mouseListeners, func(event any, phase DispatchPhase, window *Window, cx *App) {
 		if event, ok := event.(*E); ok {
+			listener(event, phase, window, cx)
+		}
+	})
+}
+
+// OnHitboxMouseEvent registers a mouse event listener for the next frame that runs only while
+// hitbox is hovered (scroll and pinch: while it should handle scroll, so they pass through
+// BlockMouseExceptScroll and after keyboard input), as element listeners do: the hit test clips the hitbox to the content mask it
+// was inserted under (scroll containers, overflow clipping) and stops at elements that block the
+// mouse above it. Use it in a canvas instead of OnMouseEvent plus a bounds check, with the hitbox
+// from InsertHitbox in prepaint. Keep OnMouseEvent for the move and up events of a drag that must
+// arrive outside the hitbox (D-HITBOXLISTENER). Call it only from paint.
+func (w *Window) OnHitboxMouseEvent[E MouseEvent](hitbox Hitbox, listener func(event *E, phase DispatchPhase, window *Window, cx *App)) {
+	w.OnMouseEvent(func(event *E, phase DispatchPhase, window *Window, cx *App) {
+		var hit bool
+		switch any(event).(type) {
+		case *ScrollEvent, *PinchEvent:
+			hit = hitbox.ShouldHandleScroll(window)
+		default:
+			hit = hitbox.IsHovered(window)
+		}
+		if hit {
 			listener(event, phase, window, cx)
 		}
 	})
@@ -604,7 +654,7 @@ func (w *Window) scheduleTouchMomentumTick() {
 }
 
 func (w *Window) dispatchMouseEvent(event any, cx *App) {
-	w.mouseHitTest = w.renderedFrame.hitTest(w.MousePosition())
+	w.renderedFrame.hitTestInto(w.MousePosition(), &w.mouseHitTest)
 
 	if w.IsInspectorPicking(cx) {
 		w.resetCursorStyle(cx)
@@ -808,7 +858,41 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 	}
 
 	w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, matchResult.contextStack, cx)
+	w.defaultTabNavigation(event, cx)
 	w.pendingInputChanged(cx)
+}
+
+func (w *Window) defaultTabNavigation(event any, cx *App) {
+	keyDown, ok := event.(*KeyDownEvent)
+	if !ok || w.tabNavigationDisabled || !cx.propagateEvent || w.defaultPrevented {
+		return
+	}
+	ks := keyDown.Keystroke
+	if ks.Key != "tab" || ks.Modifiers.Control || ks.Modifiers.Alt || ks.Modifiers.Platform || ks.Modifiers.Function {
+		return
+	}
+	if w.renderedFrame.tabStops.tabStopCount() == 0 {
+		return
+	}
+	if ks.Modifiers.Shift {
+		w.FocusPrev(cx)
+	} else {
+		w.FocusNext(cx)
+	}
+	cx.propagateEvent = false
+}
+
+// SetTabNavigation turns the default Tab and Shift-Tab focus traversal on or off. It is on
+// by default: a Tab key down that no binding or key listener handled moves
+// focus to the next tab stop (Shift-Tab to the previous) when the window has tab stops.
+// Bind "tab" or stop propagation in OnKeyDown to handle Tab yourself (D-TABNAV).
+func (w *Window) SetTabNavigation(enabled bool) {
+	w.tabNavigationDisabled = !enabled
+}
+
+// TabNavigation reports whether default Tab and Shift-Tab focus traversal is on.
+func (w *Window) TabNavigation() bool {
+	return !w.tabNavigationDisabled
 }
 
 func (w *Window) newPendingInputTimeout(duration time.Duration, cx *App) pendingInputTimeout {
@@ -1719,14 +1803,17 @@ func (w *Window) SimulateMouseMove(position Point[Pixels], cx *App) {
 }
 
 func (w *Window) takeElementState(globalID *GlobalElementID, stateType reflect.Type) (elementStateKey, elementStateBox, bool) {
+	lookupKey := elementStateKey{id: *globalID, typ: stateType}
+	if key, state, ok := w.nextFrame.elementStates.removeEntry(lookupKey); ok {
+		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
+		return key, state, true
+	}
+	if key, state, ok := w.renderedFrame.elementStates.removeEntry(lookupKey); ok {
+		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
+		return key, state, true
+	}
 	key := elementStateKey{id: GlobalElementID{ids: slices.Clone(globalID.ids), hash: globalID.hash}, typ: stateType}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
-	if _, state, ok := w.nextFrame.elementStates.removeEntry(key); ok {
-		return key, state, true
-	}
-	if _, state, ok := w.renderedFrame.elementStates.removeEntry(key); ok {
-		return key, state, true
-	}
 	return key, elementStateBox{}, false
 }
 

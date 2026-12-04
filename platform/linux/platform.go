@@ -943,6 +943,16 @@ func (p *linuxPlatform) OnTextScaleFactorChange(callback func()) {
 	p.common.Callbacks.TextScaleFactorChange = callback
 }
 
+// ReduceMotion returns the desktop's reduced-motion preference (gpui.PlatformReduceMotion).
+func (p *linuxPlatform) ReduceMotion() bool {
+	return p.common.ReduceMotion
+}
+
+// OnReduceMotionChange registers the reduced-motion preference callback.
+func (p *linuxPlatform) OnReduceMotionChange(callback func()) {
+	p.common.Callbacks.ReduceMotionChange = callback
+}
+
 // RegisterURLScheme is not implemented on Linux.
 func (p *linuxPlatform) RegisterURLScheme(scheme string) *gpui.Task[struct{}] {
 	return scheduler.ReadyTaskErr[struct{}](errors.New("register_url_scheme unimplemented"))

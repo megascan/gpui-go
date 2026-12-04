@@ -112,7 +112,7 @@ struct Shadow {
     Bounds shape_bounds;
     Corners shape_corner_radii;
     uint inset;
-    uint pad;
+    uint aliased;
 };
 struct ShadowVarying {
     vec4 position;
@@ -159,7 +159,7 @@ struct PathPaint {
     Bounds content_mask;
     Background color;
     uint even_odd;
-    uint pad;
+    uint aliased;
 };
 struct PathTileVarying {
     vec4 position;
@@ -171,7 +171,7 @@ struct PathTileVarying {
 };
 struct Underline {
     uint order;
-    uint pad;
+    uint aliased;
     Bounds bounds;
     Bounds content_mask;
     Hsla color;
@@ -200,7 +200,7 @@ struct MonoSpriteVarying {
 };
 struct PolychromeSprite {
     uint order;
-    uint pad;
+    uint aliased;
     AtlasTile tile;
     uint grayscale;
     float opacity;
@@ -470,6 +470,13 @@ vec4 over(vec4 below, vec4 above) {
     return vec4((premultiplied / vec3(((alpha_3 == 0.0) ? 1.0 : alpha_3))), alpha_3);
 }
 
+float edge_coverage(float distance_, bool aliased) {
+    if (aliased) {
+        return ((distance_ < 0.0) ? 1.0 : 0.0);
+    }
+    return clamp((0.5 - distance_), 0.0, 1.0);
+}
+
 float pick_corner_radius(vec2 center_to_point, Corners radii) {
     if ((center_to_point.x < 0.0)) {
         if ((center_to_point.y < 0.0)) {
@@ -626,9 +633,9 @@ vec4 background_color(PreparedBackground prepared, Background background_1, Boun
             float pattern_period = (pattern_height * sin(0.7853981));
             float threshold_1 = ((pattern_period * (pattern_width / pattern_height)) / 2.0);
             float pattern = (dot((position_3 - bounds_5.origin), stripe_direction) - pattern_period * trunc(dot((position_3 - bounds_5.origin), stripe_direction) / pattern_period));
-            float distance_ = (min(pattern, (pattern_period - pattern)) - threshold_1);
+            float distance_1 = (min(pattern, (pattern_period - pattern)) - threshold_1);
             float _e167 = color_12.w;
-            color_12.w = (_e167 * clamp((0.5 - distance_), 0.0, 1.0));
+            color_12.w = (_e167 * clamp((0.5 - distance_1), 0.0, 1.0));
             break;
         }
         case 3u: {
@@ -797,13 +804,14 @@ float fmod(float a_3, float b_2) {
     return (a_3 - (b_2 * trunc((a_3 / b_2))));
 }
 
-float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, float antialias_threshold) {
+float dash_alpha(float t_1, float period, float length_, float dash_velocity_1, bool aliased_1) {
     float half_period = (period / 2.0);
     float half_length = (length_ / 2.0);
     float _e11 = fmod(((t_1 + half_period) - half_length), period);
     float centered = (_e11 - half_period);
     float signed_distance = (abs(centered) - half_length);
-    return clamp((antialias_threshold - (signed_distance / dash_velocity_1)), 0.0, 1.0);
+    float _e16 = edge_coverage((signed_distance / dash_velocity_1), aliased_1);
+    return _e16;
 }
 
 float erf7_(float input_8) {
@@ -1022,11 +1030,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
         } else {
             float _e43 = monotone_quadratic_root(curve.a.y, curve.b.y, (curve.p0_.y - center.y), 1.0);
             float x_2 = ((((curve.a.x * _e43) + curve.b.x) * _e43) + curve.p0_.x);
-            float distance_1 = (center.x - x_2);
+            float distance_2 = (center.x - x_2);
             float _e57 = winding_1.x;
-            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_1 + 0.5), 0.0, 1.0)));
+            winding_1.x = (_e57 + (curve.sign_ * clamp((distance_2 + 0.5), 0.0, 1.0)));
             float _e66 = weight_1.x;
-            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_1))), 0.0, 1.0));
+            weight_1.x = max(_e66, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
         }
     }
     if ((min_x <= center.x)) {
@@ -1045,11 +1053,11 @@ void add_curve_winding(PathCurve curve, vec2 center, inout vec2 winding_1, inout
             if ((curve.p0_.y < (center.y + 0.5))) {
                 float _e115 = monotone_quadratic_root(curve.a.x, curve.b.x, (curve.p0_.x - center.x), direction_2);
                 float y_1 = ((((curve.a.y * _e115) + curve.b.y) * _e115) + curve.p0_.y);
-                float distance_2 = (center.y - y_1);
+                float distance_3 = (center.y - y_1);
                 float _e129 = winding_1.y;
-                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_2 + 0.5), 0.0, 1.0)));
+                winding_1.y = (_e129 - ((curve.sign_ * direction_2) * clamp((distance_3 + 0.5), 0.0, 1.0)));
                 float _e139 = weight_1.y;
-                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_2))), 0.0, 1.0));
+                weight_1.y = max(_e139, clamp((1.0 - (2.0 * abs(distance_3))), 0.0, 1.0));
                 return;
             } else {
                 return;
@@ -1183,13 +1191,13 @@ void main() {
     float amplitude = ((_e12.thickness * 0.8) / _e12.bounds.size.y);
     float sine = (sin((st.x * frequency)) * amplitude);
     float dSine = ((cos((st.x * frequency)) * amplitude) * frequency);
-    float distance_3 = ((st.y - sine) / sqrt((1.0 + (dSine * dSine))));
-    float distance_in_pixels = (distance_3 * _e12.bounds.size.y);
+    float distance_4 = ((st.y - sine) / sqrt((1.0 + (dSine * dSine))));
+    float distance_in_pixels = (distance_4 * _e12.bounds.size.y);
     float distance_from_top_border = (distance_in_pixels - half_thickness);
     float distance_from_bottom_border = (distance_in_pixels + half_thickness);
-    float alpha_5 = clamp((0.5 - max(-(distance_from_bottom_border), distance_from_top_border)), 0.0, 1.0);
-    vec4 _e74 = blend_color(input_4.color, (alpha_5 * input_4.color.w));
-    _fs2p_location0 = _e74;
+    float _e70 = edge_coverage(max(-(distance_from_bottom_border), distance_from_top_border), (_e12.aliased != 0u));
+    vec4 _e75 = blend_color(input_4.color, (_e70 * input_4.color.w));
+    _fs2p_location0 = _e75;
     return;
 }
 

@@ -216,6 +216,11 @@ type Style struct {
 	MouseCursor Option[CursorStyle]
 	// Opacity is the opacity of this element.
 	Opacity Option[float32]
+	// Transform scales and translates the element at paint time (D-ELEMENTTRANSFORM).
+	Transform Option[ElementTransform]
+	// Antialias turns edge anti-aliasing of this element and its children on or off; None
+	// inherits from the parent, and the root from App.Antialias (D-DEFAULTAA).
+	Antialias Option[bool]
 	// GridCols is the grid columns of this element.
 	GridCols Option[GridTemplate]
 	// GridRows is the grid rows of this element.
@@ -278,6 +283,11 @@ type BoxShadow struct {
 	Spread Pixels `json:"spread_radius"`
 	// IsInset is whether this is an inset shadow, drawn inside the element's bounds.
 	IsInset bool `json:"inset"`
+	// OutsideOnly cuts a drop shadow out of the element's border box, as CSS box-shadow does, so
+	// it does not show through a transparent or translucent background. Upstream paints drop
+	// shadows under the whole element, which is the default (D-SHADOWCLIP). Ignored for inset
+	// shadows.
+	OutsideOnly bool `json:"outside_only,omitzero"`
 }
 
 // NewBoxShadow creates a box shadow with the given offset and color, in the order of the CSS box-shadow property.
@@ -306,6 +316,12 @@ func (b BoxShadow) SpreadRadius(spreadRadius Pixels) BoxShadow {
 // Inset returns b marked as an inset shadow.
 func (b BoxShadow) Inset() BoxShadow {
 	b.IsInset = true
+	return b
+}
+
+// ClipOutside returns b with OutsideOnly set: the drop shadow is not painted under the element.
+func (b BoxShadow) ClipOutside() BoxShadow {
+	b.OutsideOnly = true
 	return b
 }
 
@@ -661,6 +677,12 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 		cx.SetGlobal(DebugBelow{})
 	}
 
+	if enabled, ok := s.Antialias.Get(); ok {
+		previous := window.currentElementAliased
+		window.currentElementAliased = !enabled
+		defer func() { window.currentElementAliased = previous }()
+	}
+
 	if s.Debug || cx.HasGlobal[DebugBelow]() {
 		window.PaintQuad(Outline(bounds, Red(), BorderStyleSolid))
 	}
@@ -676,6 +698,10 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 			backgroundColor = Some(color)
 		}
 	}
+	borderVisible := s.isBorderVisible()
+	borderWidths := EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+	composite := false
+	var compositeStart, compositeEnd sceneMark
 	if color, ok := backgroundColor.Get(); ok && !color.IsTransparent() {
 		var borderColor Hsla
 		switch color.tag {
@@ -685,22 +711,33 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 			borderColor = color.colors[0].Color
 		}
 		borderColor.A = 0.
+		var compositeWidths Edges[Pixels]
+		if borderVisible {
+			composite = true
+			compositeWidths = borderWidths
+			borderColor = s.BorderColor.UnwrapOrDefault()
+		}
+		compositeStart = window.nextFrame.scene.mark()
 		window.PaintQuad(NewQuad(
 			bounds,
 			cornerRadii,
 			backgroundColor.UnwrapOrDefault(),
-			Edges[Pixels]{},
+			compositeWidths,
 			borderColor,
 			s.BorderStyle,
 		))
+		compositeEnd = window.nextFrame.scene.mark()
 	}
 
+	contentStart := window.nextFrame.scene.mark()
 	window.PaintInsetShadows(bounds, cornerRadii, s.BoxShadow)
 
 	continuation(window, cx)
 
-	if s.isBorderVisible() {
-		borderWidths := EdgesAbsoluteLengthToPixels(s.BorderWidths, remSize)
+	if borderVisible && (!composite || window.reachesBorder(contentStart, bounds, cornerRadii, borderWidths)) {
+		if composite && !(s.BorderColor.UnwrapOrDefault().IsOpaque() && window.elementOpacity() >= 1) {
+			window.nextFrame.scene.updateQuads(compositeStart, compositeEnd, func(quad *Quad) { quad.BorderColor.A = 0 })
+		}
 		background := s.BorderColor.UnwrapOrDefault()
 		background.A = 0.
 		window.PaintQuad(NewQuad(
@@ -760,6 +797,8 @@ func DefaultStyle() Style {
 		Text:                  TextStyleRefinement{},
 		MouseCursor:           None[CursorStyle](),
 		Opacity:               None[float32](),
+		Transform:             None[ElementTransform](),
+		Antialias:             None[bool](),
 		GridRows:              None[GridTemplate](),
 		GridCols:              None[GridTemplate](),
 		GridLocation:          None[GridLocation](),

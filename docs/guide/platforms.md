@@ -59,6 +59,10 @@ Other environment variables:
 
 Wayland layer-shell surfaces (panels, overlays) are supported; see [examples/layer_shell](../../examples/layer_shell/main.go).
 
+A window opened with `IsResizable` set to false gets equal minimum and maximum size hints, on Wayland and X11, so the user cannot resize it and tiling compositors such as Hyprland float it at its size. Zed's GPUI ignores `IsResizable` on Linux.
+
+`window.Resize` returns before the size is applied: Wayland waits for the compositor's configure, X11 for ConfigureNotify, Windows for WM_SIZE. A layout that needs the new size should wait for it with `window.ResizeThen(size, cx, func(applied gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App) {...})`, which runs once the size changes (with the size the window manager allowed, which may differ) or after `gpui.ResizeTimeout` if nothing changes (D-RESIZEDONE).
+
 ### Renderer
 
 Linux uses wgpu-native v29 through [oliverbestmann/webgpu](https://github.com/oliverbestmann/webgpu). Zed's GPUI targets wgpu 30. Where v29 lacks a feature (adapter enumeration, dual-source blending, transient attachments), gpui-go uses the fallback paths (limit L-WGPUVER). The renderer logs the adapter it picked at startup.
@@ -78,8 +82,10 @@ Status: not yet run on a Mac. The code is checked by cross-compiling, `go vet` a
 - HLSL shaders are compiled when the app starts, with `D3DCompile` from `d3dcompiler_47.dll`.
 - Set `GPUI_DISABLE_DIRECT_COMPOSITION=1` (or `true`) to render without DirectComposition.
 - There is no headless renderer on Windows yet: `platform.CurrentHeadlessRenderer` returns nil.
+- Importing `platform/windows` links upstream gpui's application manifest into your binary: per-monitor-v2 DPI awareness, common controls v6 and the segment heap. A binary holds only one manifest, so if you need your own, build with `-tags gpui_no_manifest` and copy those settings into it. Without per-monitor-v2 awareness Windows bitmap-scales the window on displays above 100%. To regenerate the `.syso` files, run `platform/windows/winmanifest/gen.sh` (needs `llvm-windres`).
+- System notifications need `cx.SetAppIdentity(id, name)` at startup. Unpackaged apps get an AppUserModelID registered under `HKCU\Software\Classes\AppUserModelId\<id>` with a `DisplayName`, the same as upstream gpui. Nothing else is registered: no Start-menu shortcut and no COM activator. Whether Windows shows a banner for an app registered this way is unconfirmed (see TECH_DEBT WIN-REAL).
 
-Status: not yet run on Windows. Unit tests run under Wine, where a few tests fail because Wine lacks some DirectWrite, UI Automation and WinRT functions (see [TECH_DEBT.md](../../TECH_DEBT.md#wine-test)).
+Status: tested on Windows 11 (x64). The full test suite passes and the examples run, including dialogs, clipboard and Narrator. Per-monitor DPI scaling, IME composition and toast banners are unconfirmed. Unit tests also run under Wine, where a few tests fail because Wine lacks some DirectWrite, UI Automation and WinRT functions (see [TECH_DEBT.md](../../TECH_DEBT.md#wine-test)).
 
 ## Web (GOOS=js)
 

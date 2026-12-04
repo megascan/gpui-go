@@ -10,12 +10,75 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
 | GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
 | CI-BILLING | .github | Actions jobs are not started (billing / spending limit, macos-14 runner config) |
+| WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
 | STAGE-DEBT | all | per-stage debt folded below |
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
+| TEXTINPUT | textinput | gaps in the single-line text input |
+| MOTION-OVERLAYS | root, platform, shaders | gaps in the Elf #2/#14/#18/#19/#20 fixes (transforms, presence, tooltips, reduce motion, clipped shadows) |
+| FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
+| ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
+| PERF-REVIEW | root, render/wgpu, platform | rejected or deferred parts of the 2026-12-01 perf/optimizations review |
+| WL-DEBUG | internal/linux/wl | `WAYLAND_DEBUG=client` crashes at registry Bind |
+| FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
+
+## PERF-REVIEW
+
+Review of `origin/perf/optimizations` (3 commits, based on old main), ported onto dev as perf/review-port. Rejected, do not re-apply without the fix named:
+- Linux `Ping` coalescing with an atomic flag: `drain` cleared the flag before reading the eventfd, so a `Ping` landing between the two left the flag set with the fd empty and every later `Ping` was skipped (lost wake-up, frozen loop). Needs the flag cleared only after a read that saw zero pending pings.
+- Atlas `GetOrInsertWith` building outside the lock (wgpu/Metal/DirectX): no concurrent callers to win from, and it lost `AtlasState`'s "empty build is not cached" rule.
+- `gammaUploaded`: skipped the 32-byte gamma write per frame but did not reset on device loss or renderer recreation.
+- `borrowedGlobalID` in `WithGlobalID`: aliased the element-ID stack, so any callee storing the `GlobalElementID` was corrupted on the next push.
+- UniformList measuring once per frame: deviates from upstream (`measure_item` in both request_layout and prepaint); no benchmark covers it.
+Known limits of what was kept:
+- Asset-cache trim now drops evicted `RenderImage` atlas tiles (deferred to the next effect flush, because the drawing window is leased during trim). A cached view that replays an old paint without calling `UseAsset` can then reference a freed tile; the same holds for upstream `drop_image` and `ImageCache` eviction.
+- `debugCallerSourceLocation` only saves the stack walk with `-tags gpui_release`; Elf builds without it.
+
+## WL-DEBUG
+
+- Running a gpui-go app with `WAYLAND_DEBUG=client` (libwayland's protocol log) crashes inside the purego call to `wl_proxy_marshal_array_flags` at the first registry Bind (internal/linux/wl/proxy.go, `marshal`). Likely the debug logger walks the `wl_argument` array against the interface signature and reads the new_id/interface args differently than the purego layout supplies them. Seen 2026-12-01 from Elf while debugging popup input regions on Hyprland 0.56. Workaround: debug with `WAYLAND_DEBUG=server` on a nested compositor, or without the env var.
+
+## FRAME-PACING
+
+- Windows (D-WINIDLE, D-WINCLOAK) is compile-checked only: on-demand vsync thread, cloak hook, Direct Manipulation keep-alive. Unverified on hardware (OWNER-CHECKS FRAME PACING). While parked, device loss is noticed on the next requested frame instead of the next vblank.
+- Windows: a window fully covered by other windows (not minimized, not cloaked) keeps animating; Win32/DWM give no occlusion signal for it (upstream same). The vsync thread paces every window on `DwmFlush`, and its early-return fallback sleeps the primary monitor's interval (`DwmGetCompositionTimingInfo(0)`), so a window on a secondary monitor with a different refresh rate may follow the primary's composition rate (upstream same, unverified).
+- X11: under a compositing WM the server never reports VisibilityFullyObscured, so a window covered by others keeps animating; minimized / other-desktop windows pause only if the WM unmaps them or sets `_NET_WM_STATE_HIDDEN`. RandR CRTC rates are re-read only on RRScreenChange/RRCrtcChange; a window spanning two monitors follows the one it overlaps most. Under Xwayland a fully hidden window that still reports Visible can block in Fifo present (upstream same): measured on Hyprland 0.56, a window on a hidden special workspace gets no VisibilityNotify or `_NET_WM_STATE_HIDDEN` and animates at 1 fps (present throttled by the compositor) instead of pausing; a pure Xorg WM that unmaps or sets HIDDEN pauses it fully (unmeasured here).
+- Wayland: invisibility is whatever the compositor signals (no frame callbacks, `suspended`); throttled or failed-presentation retries use a timer at the fastest entered output's refresh, not a frame callback, so they are refresh-rate but not vblank-aligned.
+- macOS: the CVDisplayLink fallback (no CAMetalDisplayLink, before macOS 14) still ticks every vblank while the window is visible, as upstream; only the Metal display link pauses when idle.
+- Hidden windows: an app that calls `Notify` on a timer still wakes the platform once per notify (Wayland runs one skipped frame, X11/Windows only set a flag); the frame handler skips it, but it is not zero work.
+- While a window is hidden, `OnNextFrame` callbacks are held until it is visible again; code that waits on a next frame stalls while minimized (consequence of no frames when invisible).
+- Sustained high-rate input no longer keeps X11/Windows presenting every vblank when nothing is dirty (upstream presented through the per-vblank loop); it now matches Wayland and macOS.
+
+## TEXTINPUT
+
+Package textinput (Go-only, no upstream file) still lacks:
+- Undo/redo, multi-line editing, password masking, read-only/disabled state, right-to-left caret movement (movement is logical; bidi visual order untested).
+- Accessibility: value, placeholder, label and SetValue only. Caret and selection are not exposed (no text-run child nodes), so ActionSetTextSelection and ActionReplaceSelectedText are not handled.
+- Drag selection extends by grapheme, not by word after a double click.
+- IME tested only through EntityInputHandler calls in unit tests and SimulateInput. YOU: check preedit, commit and candidate window placement with fcitx5/ibus on Wayland and X11, and with Windows IME and macOS input sources.
+- Keys are matched in an OnKeyDown listener, not as rebindable actions; hosts change behaviour through SetKeyInterceptor.
+
+## ANTIALIAS
+
+- Shader edits (`edge_coverage`, aliased flags): verified on Vulkan (render/wgpu headless pixel tests, examples/antialias screenshot); WebGL GLSL regenerated by glslgen/naga and compiles with glslangValidator; HLSL compiles with `glslangValidator -V -D`, not yet run on D3D11; Metal is uncompiled until a macOS host or CI builds it.
+- The `upstreamShaderHashes` / `shadersMetalSHA256` pins in platform/windows and platform/apple tests now pin the edited sources. With `_ref` checked out, the byte-compare half of those tests fails (already so since D-SHADOWCLIP); they need an "upstream plus registered patches" check instead.
+- D-BORDERAA residual: when content or an inset shadow reaches the border ring of a translucent-bordered or faded element, it paints as upstream, halo included. Opaque borders are exact in every case.
+- `Window.reachesBorder` scans every primitive painted inside a bordered element with a background (early exit on the first hit), so nested bordered panels pay O(content) each per frame. Watch frame cost on deep trees of bordered cards.
+- Overflow-hidden clips are rectangular (as upstream): children of a rounded `OverflowHidden` parent keep square corners poking past it. Rounded content masks are a missing feature, not an anti-aliasing bug.
+- A blur-0 drop shadow the same shape as its element shows its colour in the element's anti-aliased edge pixels (as in CSS), and element opacity is applied per primitive, not as a group (as upstream).
+- platform/apple/shaders_scene_gen.go (scene.h) was edited by hand to name the four `aliased` fields; regenerating it with metalhdr from an upstream `_ref` brings back `pad` and fails `TestMetalhdr_SceneHeaderMatchesGoLayout` (as `SpriteAnimationId animation` would). metalhdr needs a rename table for Go-only fields.
+- `Antialias(false)` does not reach glyphs, SVG icons (atlas-rasterised), blurred shadow falloff or background patterns.
+
+## MOTION-OVERLAYS
+
+- ReduceMotion OS feed is verified on Linux (portal + GNOME fallback) only; Windows `SPI_GETCLIENTAREAANIMATION` + `WM_SETTINGCHANGE`, macOS `accessibilityDisplayShouldReduceMotion` observer and web `matchMedia` need a real host.
+- D-SHADOWCLIP shader edits: WGSL translated by glslgen/naga and verified on Vulkan (examples/motion screenshot), WebGL GLSL and HLSL (`glslangValidator -V -D`) compile; Metal is uncompiled until a macOS host or CI builds it.
+- D-ELEMENTTRANSFORM: `Deferred` children, native views and listeners that test layout bounds instead of a hitbox are not transformed; non-uniform scale scales radii and blur by the smaller factor; no rotation. Anchored tooltip placement uses the untransformed element bounds.
+- D-PRESENCE: `InteractiveText` and other custom elements that do not check `Window.IsInert` still take input while exiting.
+- D-TOOLTIPOPTS: Escape dismissal registers one keystroke interceptor per element with `DismissOnEscape`; fine for toolbars, wasteful for long lists.
 
 ## L-WGPUVER
 
@@ -32,6 +95,19 @@ github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line c
 ## CI-BILLING
 
 GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubuntu and windows report "recent account payments have failed or your spending limit needs to be increased", macos-14 reports "The configuration 'macos-14-arm64-us-xl' is not supported". Every run on feat/port is cancelled after a few seconds, so the macOS and Windows compile checks have never run. Owner action: fix billing / the spending limit, then re-run the workflow on the draft PR.
+
+## WIN-REAL
+
+From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache/gpui-win/`). Re-test on real Windows:
+- Confirmed on 30f9e72 (2026-11-25): counter hover, image examples, a11y SetValue, close-time stderr, drag/resize during image_loading, toast RefCell, toggle_headless, file dialog / prompt opened while a task is pending.
+- Narrator caret and selection reporting in text inputs: confirmed via UIA on 30f9e72; Narrator's spoken output unverified.
+- Toast banners: on 30f9e72 the system_notifications demo posted, replaced and dismissed without errors but Windows showed no banner (notifications on, DND off). The port matches upstream exactly (WinRT IIDs and vtable slots checked against windows-rs 0.62; AUMID = SetCurrentProcessExplicitAppUserModelID + HKCU\Software\Classes\AppUserModelId\<id> DisplayName only, no shortcut or COM activator), so upstream gpui likely has the same limitation. Re-test on fix/windows-dpi-toast: banner shown? entry in Action Center? "GPUI Notifications" under Settings > System > Notifications with banners on? Action-button / body callbacks still unverified. If no banner, compare with upstream's own system_notifications example before deviating.
+- IME composition and candidate window: unverified (the 30f9e72 trace showed only Latin commits).
+- DPI: 30f9e72 ran DPI-unaware (no manifest; bitmap-scaled at 125%). fix/windows-dpi-toast links upstream's manifest (D-WINMANIFEST). Re-test: Task Manager's DPI awareness column reads "Per-monitor (v2)"; moving hello_world to the 125% display gives crisp text and a corrected size (WM_DPICHANGED); file dialogs and prompts still work with common controls v6.
+- Clipboard: never verified on real Windows.
+- platform/apple dispatcher (fix/macos-dispatcher, D-APPLE-NESTEDLOOP): only cross-compiled. On a Mac run TestDispatcher_* in platform/apple, then live-resize and title-drag an image/async example while tasks are pending; no coro fatal, tasks resume after the drag.
+- `logLastError` reads `GetLastError` after the call returns; the Go runtime may clear it in between, so failures can log "X failed" with no cause. Convert the bool-returning win32 wrappers (ScreenToClient, ShowWindowAsync, ValidateRect, Imm*, FlashWindowEx, EnumThreadWindows) to return the error captured by `proc.Call`.
+- Foreground tasks pause during nested modal loops (D-WINMODALLOOP, D-APPLE-NESTEDLOOP) where upstream keeps running them. Lifting this needs foreground futures that are not iter.Pull coroutines. A per-task goroutine handoff is ruled out: bodies would leave the main OS thread (Win32 window calls hang, AppKit is main-thread only; Wine probe 2026-11-25). Remaining routes: explicit state-machine futures (rewrites every Scope body) or main-thread forwarding of all thread-affine calls; both need real Windows/Mac to verify.
 
 ## WINE-TEST
 
@@ -231,7 +307,8 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 - path_winding.go: upstream's `thread_local!` BINNER scratch is a `sync.Pool` of `*pathBinner`; same reuse, but a binner can move between goroutines and the pool may drop it under GC pressure.
 - path_winding.go: `listed` is an `iter.Seq` closure per cell; upstream's iterator is allocation-free. Profile once the wgpu renderer draws real paths.
-- scene.go: `Primitive` values are interfaces, so every `InsertPrimitive` boxes the primitive (one allocation); upstream stores the enum inline. Revisit with the window paint benches.
+- scene.go: primitives are stored unboxed in typed slices; only `InsertPrimitive` callers (public API, surfaces, native views, debug overlay) and primitives painted under an element transform still box once.
+- Frame cost after D-LAYOUTCACHE (Elf, 200 Hz, one pulsing element): about 44% of a core, of which wgpu/driver submit+present about 0.6 ms/frame, GC about 10% (each `NewDiv` allocates a 2.4 KB `Div`, 40% of allocated bytes; small live heaps make GC run ~25x/s). Next levers: shrink or pool `Div`/`Interactivity`, skip redraw work for unchanged frames.
 - path_builder.go: strokes use xo/okage/path, a port of tiny-skia-path 0.12.0, while upstream locks 0.11.4. Diffed stroker.rs, dash.rs, path.rs, path_builder.rs, path_geometry.rs and scalar.rs between the two: only lifetimes, derives and one unused helper differ, no behaviour.
 - path_builder.go: `Transform`'s constructors (`TransformTranslation`, `TransformRotation`, ...) and `Angle` live in internal/lyon/geom, so code outside the module can build a `Transform` only as a composite literal (`gpui.Transform{M11: ...}`) or through `PathBuilder.Translate` / `Scale` / `Rotate`. Upstream users call euclid directly.
 - scene.go: `TransformationMatrix.Rotate` uses `math.Cos` / `math.Sin` in float64, rounded to float32; Rust's f32 `cos` / `sin` may differ by one ulp.
@@ -771,3 +848,13 @@ Details and repros are in docs/security/LEDGER.md. None crosses a trust boundary
 - **SEC-038:** `jsonschema.Reflect` overflows the stack (fatal, not recoverable) on recursive non-struct types (`type T []T`, `map[string]T`, pointer cycles through non-struct types) (jsonschema/reflect.go:89/122/299). The types are the app's own. s13 `TestS13_SchemaRecursiveNonStruct` logs it as INFO. Add a visited set if schemas are ever built from types an untrusted party picks.
 - **SEC-039:** bidi override characters (U+202A-U+202E, U+2066-U+2069) are rendered and reorder glyphs, so a label can display text in a different order from its bytes (Trojan Source style) (text_system_line*.go). Every text renderer does this. s19 `TestS19_BidiOverrideReordersGlyphs` is log-only. Offer an opt-in to show or strip override controls in untrusted labels.
 - **SEC-088:** the Windows clipboard image decode (`platform/windows/clipboard.go:414`) has no `imageDecodeBudget`. User-initiated paste from a same-session owner. Route it through the raster decode budget when Windows can be tested (CI-BILLING).
+
+## FOCUS-LAYOUT
+
+From feat/focus-layout (Elf feedback #7, #10, #11, #15, #16, #22, #23, #24, #25):
+- D-TABNAV runs only on the direct dispatch path. A Tab that was held as a pending multi-keystroke prefix and later replayed (`replayPendingInput`) does not fall back to focus traversal.
+- D-FOCUSREVEAL adjusts containers that scroll through `Interactivity.scrollOffset` (divs, `UniformList`). `List` keeps its own offset model and is not adjusted; unrendered rows of either list cannot be revealed. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
+- D-FOCUSREVEAL: an element focused before it was ever painted is revealed one frame late (one frame drawn at the old offset).
+- D-RESIZEDONE resolves on the next content-size change from any cause; a user drag racing a programmatic resize can resolve it with the dragged size. Only the test platform was exercised here; confirm on real Wayland (floating and tiled Hyprland), X11 and Windows.
+- `PositionModeLocal` keeps upstream's static-position origin (examples/anchor depends on it); Elf #15 is covered by `AttachToParent`, not by changing Local.
+

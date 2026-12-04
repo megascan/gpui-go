@@ -95,6 +95,7 @@ type WaylandWindowState struct {
 	clientInset              gpui.Option[gpui.Pixels]
 	clientCornerRadii        gpui.Corners[gpui.Pixels]
 	accesskitAdapter         a11yAdapter
+	fixedSize                gpui.Option[gpui.Size[gpui.Pixels]]
 }
 
 // WaylandSurfaceState is the role of a window's surface: exactly one of its variants is set.
@@ -200,7 +201,7 @@ func newWaylandSurfaceState(surface *wlproto.WlSurface, globals *Globals, client
 		}
 	}
 
-	if size, ok := params.WindowMinSize.Get(); ok {
+	if size, ok := params.WindowMinSize.Get(); ok && params.IsResizable {
 		toplevel.SetMinSize(size.Width.ToI32(), size.Height.ToI32())
 	}
 
@@ -238,6 +239,18 @@ type WaylandPopupSurfaceState struct {
 	xdgPopup            *wlproto.XdgPopup
 	options             gpui.PopupOptions
 	nextRepositionToken uint32
+	placement           gpui.Bounds[gpui.Pixels]
+	placed              bool
+	unchanged           bool
+}
+
+func (s *WaylandPopupSurfaceState) place(placement gpui.Bounds[gpui.Pixels]) bool {
+	if s.placed && s.placement == placement {
+		return false
+	}
+	s.placement = placement
+	s.placed = true
+	return true
 }
 
 func buildPopupPositioner(globals *Globals, options *gpui.PopupOptions, size gpui.Size[gpui.Pixels], parentGeometry gpui.Bounds[gpui.Pixels]) *wlproto.XdgPositioner {
@@ -264,6 +277,9 @@ func buildPopupPositioner(globals *Globals, options *gpui.PopupOptions, size gpu
 	positioner.SetGravity(waylandGravity(options.Gravity))
 	positioner.SetConstraintAdjustment(waylandConstraintAdjustment(options.ConstraintAdjustment))
 	positioner.SetOffset(options.Offset.X.ToI32(), options.Offset.Y.ToI32())
+	if positioner.Version() >= wlproto.XdgPositionerSetReactiveSinceVersion {
+		positioner.SetReactive()
+	}
 	return positioner
 }
 
@@ -449,11 +465,18 @@ func newWaylandWindowState(handle gpui.AnyWindowHandle, surface *wlproto.WlSurfa
 			xdgState.toplevel.SetAppId(appID)
 		}
 
-		maxTextureSize := int32(renderer.MaxTextureSize())
-		xdgState.toplevel.SetMaxSize(maxTextureSize, maxTextureSize)
+		if options.IsResizable {
+			maxTextureSize := int32(renderer.MaxTextureSize())
+			xdgState.toplevel.SetMaxSize(maxTextureSize, maxTextureSize)
+		}
 	}
 
-	return &WaylandWindowState{
+	fixedSize := gpui.None[gpui.Size[gpui.Pixels]]()
+	if !options.IsResizable {
+		fixedSize = gpui.Some(options.Bounds.Size)
+	}
+
+	state := &WaylandWindowState{
 		surfaceState:         surfaceState,
 		parent:               parent,
 		children:             map[ObjectID]bool{},
@@ -474,7 +497,25 @@ func newWaylandWindowState(handle gpui.AnyWindowHandle, surface *wlproto.WlSurfa
 		handle:               handle,
 		presentation:         presentationStateUnpresented,
 		windowControls:       gpui.DefaultWindowControls(),
-	}, nil
+		fixedSize:            fixedSize,
+	}
+	state.applyFixedSize()
+	return state, nil
+}
+
+func fixedToplevelSize(size gpui.Size[gpui.Pixels], inset gpui.Pixels, tiling gpui.Tiling) gpui.Size[int32] {
+	return insetByTiling(gpui.NewBounds(gpui.Point[gpui.Pixels]{}, size), inset, tiling).Map(pixelsToI32).MapSize(atLeastOne).Size
+}
+
+func (s *WaylandWindowState) applyFixedSize() {
+	size, ok := s.fixedSize.Get()
+	toplevel := s.surfaceState.toplevel()
+	if !ok || toplevel == nil {
+		return
+	}
+	geometry := fixedToplevelSize(size, s.Inset(), s.tiling)
+	toplevel.SetMinSize(geometry.Width, geometry.Height)
+	toplevel.SetMaxSize(geometry.Width, geometry.Height)
 }
 
 // IsTransparent reports whether the window's surface has transparent pixels.
@@ -518,6 +559,19 @@ func (s *WaylandWindowState) PrimaryOutputScale() int32 {
 	}
 	s.display = currentOutput
 	return scale
+}
+
+func outputsFrameRetryInterval(outputs map[ObjectID]Output) time.Duration {
+	interval := time.Duration(0)
+	for _, output := range outputs {
+		if refresh, ok := output.RefreshInterval.Get(); ok && refresh > 0 && (interval == 0 || refresh < interval) {
+			interval = refresh
+		}
+	}
+	if interval == 0 {
+		return frameRetryInterval
+	}
+	return interval
 }
 
 // Inset returns the client-side decoration inset.
@@ -783,6 +837,11 @@ func (p WaylandWindowStatePtr) completeFrame() {
 		return
 	}
 
+	if state.visibility == gpui.WindowVisibilityHidden && (loop != frameLoopPresentationFailed || state.presentation != presentationStateRetryAfterPresent) {
+		*p.frameLoop = frameLoopParked
+		return
+	}
+
 	if state.presentation.requiresPresentation() {
 		if loop == frameLoopPresentationFailed && state.presentation == presentationStateRetryAfterPresent {
 			if state.pendingFrameCallback == nil {
@@ -794,13 +853,13 @@ func (p WaylandWindowStatePtr) completeFrame() {
 		}
 
 		*p.frameLoop = frameLoopRetryScheduled
-		state.client.ScheduleFrameRetry(&state.surface.Proxy)
+		state.client.ScheduleFrameRetry(&state.surface.Proxy, outputsFrameRetryInterval(state.outputs))
 		return
 	}
 
 	if loop == frameLoopRescheduleRequested || state.redrawRequested {
 		*p.frameLoop = frameLoopRetryScheduled
-		state.client.ScheduleFrameRetry(&state.surface.Proxy)
+		state.client.ScheduleFrameRetry(&state.surface.Proxy, outputsFrameRetryInterval(state.outputs))
 		return
 	}
 
@@ -887,6 +946,13 @@ func (p WaylandWindowStatePtr) HandleXdgSurfaceEvent(event XdgSurfaceEvent) {
 	}
 	serial := configureEvent.Serial
 	state := p.state
+	if popup := state.surfaceState.popup; popup != nil && popup.unchanged {
+		popup.unchanged = false
+		if state.inProgressConfigure.IsNone() {
+			state.surfaceState.ackConfigure(serial)
+			return
+		}
+	}
 	if windowControls, ok := state.inProgressWindowControls.Get(); ok {
 		state.inProgressWindowControls = gpui.None[gpui.WindowControls]()
 		state.windowControls = windowControls
@@ -1137,6 +1203,16 @@ func (p WaylandWindowStatePtr) HandleLayersurfaceEvent(event ZwlrLayerSurfaceV1E
 func (p WaylandWindowStatePtr) HandlePopupEvent(event XdgPopupEvent) bool {
 	switch event := event.(type) {
 	case XdgPopupEventConfigure:
+		if popup := p.state.surfaceState.popup; popup != nil {
+			placement := gpui.NewBounds(
+				gpui.NewPoint(gpui.Px(float32(event.X)), gpui.Px(float32(event.Y))),
+				gpui.NewSize(gpui.Px(float32(event.Width)), gpui.Px(float32(event.Height))),
+			)
+			popup.unchanged = !popup.place(placement)
+			if popup.unchanged {
+				return false
+			}
+		}
 		size := gpui.None[gpui.Size[gpui.Pixels]]()
 		if event.Width > 0 && event.Height > 0 {
 			size = gpui.Some(gpui.NewSize(gpui.Px(float32(event.Width)), gpui.Px(float32(event.Height))))
@@ -1462,19 +1538,41 @@ func (w *WaylandWindow) ContentSize() gpui.Size[gpui.Pixels] {
 	return w.ptr.state.bounds.Size
 }
 
+func (w *WaylandWindow) repositionPopup(size gpui.Size[gpui.Pixels]) {
+	state := w.ptr.state
+	if state.surfaceState.popup == nil || !w.ptr.IsConfigured() {
+		return
+	}
+	parentGeometry := gpui.Bounds[gpui.Pixels]{}
+	if parent, ok := state.parent.Get(); ok {
+		parentGeometry = parent.WindowGeometry()
+	}
+	state.surfaceState.repositionPopup(state.globals, size, parentGeometry)
+}
+
+// RepositionPopup asks the compositor to place an anchored popup again against its parent's
+// current position; a no-op for other windows.
+func (w *WaylandWindow) RepositionPopup() {
+	w.repositionPopup(w.ptr.state.bounds.Size)
+}
+
+// PopupPlacement returns where the compositor placed an anchored popup, relative to its
+// parent's window geometry, and whether it has been placed yet.
+func (w *WaylandWindow) PopupPlacement() (gpui.Bounds[gpui.Pixels], bool) {
+	popup := w.ptr.state.surfaceState.popup
+	if popup == nil || !popup.placed {
+		return gpui.Bounds[gpui.Pixels]{}, false
+	}
+	return popup.placement, true
+}
+
 // Resize asks for a new window size.
 func (w *WaylandWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	state := w.ptr.state
 	statePtr := w.ptr
 
 	if state.surfaceState.popup != nil {
-		if statePtr.IsConfigured() {
-			parentGeometry := gpui.Bounds[gpui.Pixels]{}
-			if parent, ok := state.parent.Get(); ok {
-				parentGeometry = parent.WindowGeometry()
-			}
-			state.surfaceState.repositionPopup(state.globals, size, parentGeometry)
-		}
+		w.repositionPopup(size)
 		return
 	}
 
@@ -1482,6 +1580,10 @@ func (w *WaylandWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	geometry := windowGeometry.Map(pixelsToI32).MapSize(atLeastOne)
 
 	state.surfaceState.setGeometry(geometry.Origin.X, geometry.Origin.Y, geometry.Size.Width, geometry.Size.Height)
+	if state.fixedSize.IsSome() {
+		state.fixedSize = gpui.Some(size)
+		state.applyFixedSize()
+	}
 
 	state.globals.Executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
 		statePtr.Resize(size)
@@ -1807,6 +1909,9 @@ func (w *WaylandWindow) StartExternalDrag(payload gpui.ExternalDragPayload) bool
 // StartWindowResize starts an interactive resize from edge.
 func (w *WaylandWindow) StartWindowResize(edge gpui.ResizeEdge) {
 	state := w.ptr.state
+	if state.fixedSize.IsSome() {
+		return
+	}
 	if toplevel := state.surfaceState.toplevel(); toplevel != nil {
 		toplevel.Resize(state.globals.Seat, state.client.GetSerial(SerialKindMousePress).AsRaw(), resizeEdgeToXdg(edge))
 	}
@@ -1884,6 +1989,7 @@ func (w *WaylandWindow) SetClientInset(inset gpui.Pixels) {
 	state := w.ptr.state
 	if current, ok := state.clientInset.Get(); !ok || current != inset {
 		state.clientInset = gpui.Some(inset)
+		state.applyFixedSize()
 		updateWindow(state)
 		w.ptr.requestRedraw()
 	}

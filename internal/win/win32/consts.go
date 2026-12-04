@@ -30,6 +30,13 @@ const (
 	DWMSBT_MAINWINDOW                   = 2
 	DWMSBT_TABBEDWINDOW                 = 4
 	DWMWA_SYSTEMBACKDROP_TYPE           = 38
+	DWMWA_CLOAKED                       = 14
+	DWM_CLOAKED_SHELL                   = 0x2
+	DWM_CLOAKED_INHERITED               = 0x4
+	EVENT_OBJECT_CLOAKED                = 0x8017
+	EVENT_OBJECT_UNCLOAKED              = 0x8018
+	WINEVENT_OUTOFCONTEXT               = 0
+	OBJID_WINDOW                        = 0
 	DWMWA_USE_IMMERSIVE_DARK_MODE       = 20
 	ENUM_CURRENT_SETTINGS               = 4294967295
 	ERROR_CANCELLED                     = 1223
@@ -111,7 +118,9 @@ const (
 	SM_CXSIZEFRAME                      = 32
 	SM_CYDOUBLECLK                      = 37
 	SM_CYSIZEFRAME                      = 33
+	SPI_GETCLIENTAREAANIMATION          = 0x1042
 	SPI_GETFONTSMOOTHINGTYPE            = 8202
+	SPI_SETCLIENTAREAANIMATION          = 0x1043
 	SPI_GETICONTITLELOGFONT             = 31
 	SPI_GETWHEELSCROLLCHARS             = 108
 	SPI_GETWHEELSCROLLLINES             = 104

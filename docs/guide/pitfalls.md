@@ -74,7 +74,7 @@ Fix: bind it to a `gpui.Styled` with the small `styled` helper from [Elements an
 
 Element `OnAction` wants `func(action A, window, cx)` with the action by value. `cx.Listener` produces `func(action *A, window, cx)`.
 
-Fix: the `actionListener` adapter from [Actions, keymaps and focus](actions-keymaps-focus.md#handle-actions).
+Fix: `cx.ListenerValue`, which takes the argument by value (it also fits `OnHover`'s `func(hovered bool, window, cx)`), or the `actionListener` adapter from [Actions, keymaps and focus](actions-keymaps-focus.md#handle-actions).
 
 ### Context-generic code
 
@@ -165,6 +165,18 @@ Work through the chain:
 5. Is the binding registered (`cx.BindKeys`) and the action registered (`init`)?
 
 `window.BindingsForAction(action)` shows which bindings would trigger an action.
+
+### Tab order from a counter
+
+Tab stops with the same tab index follow paint order, which is the element tree. Handing out `WithTabIndex(n)` from a counter that runs while `Render` builds elements ties the order to your build order instead: build the body before the header and Tab starts in the body.
+
+Fix: leave the index at 0 and set only `WithTabStop(true)`. Use explicit indices to override the tree order, and `TabGroup()` to keep a section's stops together.
+
+### Tab inserts nothing in a text input
+
+Tab moves focus by default (D-TABNAV), so a focused input handler never receives `"\t"` while the window has tab stops.
+
+Fix: an element that wants Tab binds `"tab"` in its key context or stops propagation in `OnKeyDown`. `window.SetTabNavigation(false)` turns the default off for a whole window.
 
 ### Reading a global that was never set
 

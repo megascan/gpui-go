@@ -194,6 +194,8 @@ type Platform interface {
 	ButtonLayout() (WindowButtonLayout, bool)
 	TextScaleFactor() float32
 	OnTextScaleFactorChange(callback func())
+	ReduceMotion() bool
+	OnReduceMotionChange(callback func())
 	OpenURL(url string)
 	OnOpenURLs(callback func(urls []string))
 	RegisterURLScheme(url string) *Task[struct{}]
@@ -316,6 +318,14 @@ func (d *PlatformDefaults) TextScaleFactor() float32 {
 
 // OnTextScaleFactorChange registers a callback for text scale factor changes; the default ignores it.
 func (d *PlatformDefaults) OnTextScaleFactorChange(callback func()) {}
+
+// ReduceMotion returns the system's reduced-motion preference; the default reports false (D-OSREDUCEMOTION).
+func (d *PlatformDefaults) ReduceMotion() bool {
+	return false
+}
+
+// OnReduceMotionChange registers a callback for reduced-motion preference changes; the default ignores it.
+func (d *PlatformDefaults) OnReduceMotionChange(callback func()) {}
 
 // OnAppLifecycle registers a callback for application lifecycle changes; desktop platforms never invoke it.
 func (d *PlatformDefaults) OnAppLifecycle(callback func(phase AppLifecyclePhase)) {}
@@ -1807,6 +1817,16 @@ func NewAtlasState[B AtlasBackend](backend B) *AtlasState[B] {
 	}
 }
 
+type atlasTileGetter interface {
+	GetTile(key AtlasKey) (AtlasTile, bool)
+}
+
+// Get returns the key's tile if present.
+func (s *AtlasState[B]) Get(key AtlasKey) (AtlasTile, bool) {
+	tile, ok := s.tilesByKey[key]
+	return tile, ok
+}
+
 // Contains reports whether the state holds a tile for the key.
 func (s *AtlasState[B]) Contains(key AtlasKey) bool {
 	_, ok := s.tilesByKey[key]
@@ -1890,6 +1910,13 @@ func (b *HeadlessAtlasBackend) Insert(kind AtlasTextureKind, size Size[DevicePix
 
 // Remove frees nothing.
 func (b *HeadlessAtlasBackend) Remove(tile AtlasTile) {}
+
+// GetTile returns the cached tile for key without invoking a build closure.
+func (a *HeadlessAtlas) GetTile(key AtlasKey) (AtlasTile, bool) {
+	state := a.lock()
+	defer a.mu.Unlock()
+	return state.Get(key)
+}
 
 // GetOrInsertWith returns the key's tile, building it on a miss.
 func (a *HeadlessAtlas) GetOrInsertWith(key AtlasKey, build AtlasBuildFunc) (AtlasTile, bool, error) {
@@ -2667,12 +2694,13 @@ type WindowOptions struct {
 	// custom titlebar (macOS only).
 	AppOwnsTitlebarDrag bool
 	// InactiveFrameInterval is the minimum frame interval while inactive without sustained
-	// high-rate input; None disables the limit.
+	// high-rate input; None, the default (D-FRAMEPACING), disables the limit.
 	InactiveFrameInterval Option[time.Duration]
-	// LowPowerFrameInterval is the minimum frame interval in Low Power Mode; None disables the limit.
+	// LowPowerFrameInterval is the minimum frame interval in Low Power Mode; None, the default
+	// (D-FRAMEPACING), disables the limit.
 	LowPowerFrameInterval Option[time.Duration]
 	// ThermalFrameInterval is the minimum frame interval under serious or critical thermal
-	// pressure; None disables the limit.
+	// pressure; None, the default (D-FRAMEPACING), disables the limit.
 	ThermalFrameInterval Option[time.Duration]
 	// IsResizable reports whether the user can resize the window.
 	IsResizable bool
@@ -2780,7 +2808,7 @@ func WindowBoundsCentered(displayID Option[DisplayID], size Size[Pixels], cx *Ap
 	return WindowBoundsWindowed(BoundsCentered(displayID, size, cx))
 }
 
-// DefaultWindowOptions returns upstream's default window options.
+// DefaultWindowOptions returns upstream's default window options, except that inactive windows are not frame-limited (D-FRAMEPACING).
 func DefaultWindowOptions() WindowOptions {
 	return WindowOptions{
 		WindowBounds:          None[WindowBounds](),
@@ -2790,9 +2818,9 @@ func DefaultWindowOptions() WindowOptions {
 		Kind:                  WindowKindNormal{},
 		IsMovable:             true,
 		AppOwnsTitlebarDrag:   false,
-		InactiveFrameInterval: Some(33_333 * time.Microsecond),
-		LowPowerFrameInterval: Some(33_333 * time.Microsecond),
-		ThermalFrameInterval:  Some(16_667 * time.Microsecond),
+		InactiveFrameInterval: None[time.Duration](),
+		LowPowerFrameInterval: None[time.Duration](),
+		ThermalFrameInterval:  None[time.Duration](),
 		IsResizable:           true,
 		IsMinimizable:         true,
 		DisplayID:             None[DisplayID](),

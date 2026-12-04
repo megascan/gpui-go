@@ -29,6 +29,7 @@ const (
 	WM_GPUI_KEYBOARD_LAYOUT_CHANGED        uint32 = win32.WM_USER + 6
 	WM_GPUI_GPU_DEVICE_LOST                uint32 = win32.WM_USER + 7
 	WM_GPUI_DISPLAYS_CHANGED               uint32 = win32.WM_USER + 10
+	WM_GPUI_REDUCE_MOTION_CHANGED          uint32 = win32.WM_USER + 11
 )
 
 const sizeMoveLoopTimerID uintptr = 1
@@ -82,8 +83,15 @@ func lparamPtr[T any](l win32.LPARAM) *T {
 
 func logLastError(ok bool, what string) {
 	if !ok {
-		gpuiutil.LogErr(fmt.Errorf("%s: %w", what, xwin.GetLastError()))
+		gpuiutil.LogErr(lastErrorFor(what, xwin.GetLastError()))
 	}
+}
+
+func lastErrorFor(what string, err error) error {
+	if err == nil {
+		return fmt.Errorf("%s failed", what)
+	}
+	return fmt.Errorf("%s: %w", what, err)
 }
 
 func logIfErr(err error) {
@@ -97,6 +105,9 @@ func screenToClient(handle HWND, point *win32.POINT) {
 }
 
 func (w *WindowsWindowInner) handleMsg(handle HWND, msg uint32, wparam win32.WPARAM, lparam win32.LPARAM) win32.LRESULT {
+	if w.state.released {
+		return w.handleReleasedMsg(handle, msg, wparam, lparam)
+	}
 	var result msgResult
 	switch msg {
 	case win32.WM_MOUSEACTIVATE:
@@ -200,6 +211,20 @@ func (w *WindowsWindowInner) handleMsg(handle HWND, msg uint32, wparam win32.WPA
 	return win32.DefWindowProcW(handle, msg, wparam, lparam)
 }
 
+func (w *WindowsWindowInner) handleReleasedMsg(handle HWND, msg uint32, wparam win32.WPARAM, lparam win32.LPARAM) win32.LRESULT {
+	switch msg {
+	case win32.WM_DESTROY:
+		return win32.LRESULT(w.handleDestroyMsg(handle).value)
+	case win32.WM_EXITSIZEMOVE, win32.WM_EXITMENULOOP:
+		w.handleSizeMoveLoopExit(handle)
+	case win32.WM_ACTIVATE:
+		if loword(wparam) == 0 {
+			w.state.cursorVisible.Store(true)
+		}
+	}
+	return win32.DefWindowProcW(handle, msg, wparam, lparam)
+}
+
 func (w *WindowsWindowInner) handleMoveMsg(handle HWND, lparam win32.LPARAM) msgResult {
 	origin := logicalPoint(float32(signedLoword(lparam)), float32(signedHiword(lparam)), w.state.scaleFactor)
 	w.state.origin = origin
@@ -276,6 +301,7 @@ func (w *WindowsWindowInner) handleSizeChange(deviceSize gpui.Size[gpui.DevicePi
 		if err := w.state.renderer.Resize(deviceSize); err != nil {
 			slog.Error(fmt.Sprintf("Failed to resize renderer, invalidating devices: %v", err))
 			w.state.invalidateDevices.Store(true)
+			w.state.requestVsyncFrame()
 		}
 	}
 	if callback := w.state.callbacks.resize; callback != nil {
@@ -299,11 +325,13 @@ func (w *WindowsWindowInner) handleSizeMoveLoopExit(handle HWND) msgResult {
 
 func (w *WindowsWindowInner) handleTimerMsg(handle HWND, wparam win32.WPARAM) msgResult {
 	if uintptr(wparam) == sizeMoveLoopTimerID {
-		for runnable, err := range w.mainReceiver.Clone().TryIter() {
-			if err != nil {
-				break
+		if scheduler.CallbackDepth() == foregroundCallbackDepth {
+			for runnable, err := range w.mainReceiver.Clone().TryIter() {
+				if err != nil {
+					break
+				}
+				WindowsDispatcherExecuteRunnable(runnable)
 			}
-			WindowsDispatcherExecuteRunnable(runnable)
 		}
 		return w.handlePaintMsg(handle)
 	}
@@ -329,6 +357,7 @@ func (w *WindowsWindowInner) handleCloseMsg() msgResult {
 }
 
 func (w *WindowsWindowInner) handleDestroyMsg(handle HWND) msgResult {
+	w.state.windowPlacement()
 	callback := w.state.callbacks.close
 	w.state.callbacks.close = nil
 	if w.parentHwnd != 0 {
@@ -796,7 +825,7 @@ func (w *WindowsWindowInner) handleActivateMsg(wparam win32.WPARAM) msgResult {
 	}
 
 	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
-		if fn := w.state.callbacks.activeStatusChange; fn != nil {
+		if fn := w.state.callbacks.activeStatusChange; fn != nil && !w.state.released {
 			w.state.callbacks.activeStatusChange = nil
 			fn(activated)
 			w.state.callbacks.activeStatusChange = fn
@@ -887,7 +916,7 @@ func (w *WindowsWindowInner) handleDisplayChangeMsg(handle HWND) msgResult {
 func (w *WindowsWindowInner) setDisplay(display *WindowsDisplay) {
 	w.state.display = display
 	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
-		if callback := w.state.callbacks.displayChanged; callback != nil {
+		if callback := w.state.callbacks.displayChanged; callback != nil && !w.state.released {
 			w.state.callbacks.displayChanged = nil
 			callback()
 			w.state.callbacks.displayChanged = callback
@@ -1106,6 +1135,9 @@ func (w *WindowsWindowInner) handleSetCursor(handle HWND, lparam win32.LPARAM) m
 
 func (w *WindowsWindowInner) handleSystemSettingsChanged(handle HWND, wparam win32.WPARAM, lparam win32.LPARAM) msgResult {
 	if wparam != 0 {
+		if uint32(wparam) == win32.SPI_SETCLIENTAREAANIMATION {
+			logIfErr(win32.PostMessageW(w.platformWindowHandle, WM_GPUI_REDUCE_MOTION_CHANGED, win32.WPARAM(w.validationNumber), 0))
+		}
 		w.state.clickState.systemUpdate(uintptr(wparam))
 		logIfErr(w.state.borderOffset.update(handle))
 
@@ -1154,7 +1186,7 @@ func (w *WindowsWindowInner) handleInputLanguageChanged() msgResult {
 func (w *WindowsWindowInner) handleWindowVisibilityChanged(handle HWND, wparam win32.WPARAM) msgResult {
 	w.reportVisibility()
 	if wparam == 1 {
-		w.drawWindow(handle, false)
+		w.drawWindow(handle, true)
 	}
 	return unhandled
 }
@@ -1169,7 +1201,7 @@ func (w *WindowsWindowInner) reportVisibility() {
 			return struct{}{}, nil
 		}
 		w.state.lastVisibility = gpui.Some(visibility)
-		if callback := w.state.callbacks.visibilityChange; callback != nil {
+		if callback := w.state.callbacks.visibilityChange; callback != nil && !w.state.released {
 			w.state.callbacks.visibilityChange = nil
 			callback(visibility)
 			w.state.callbacks.visibilityChange = callback
@@ -1207,6 +1239,7 @@ func (w *WindowsWindowInner) handleDeviceLost(lparam win32.LPARAM) msgResult {
 
 func (w *WindowsWindowInner) handleDmPointerHitTest(wparam win32.WPARAM) msgResult {
 	w.state.directManipulation.onPointerHitTest(wparam)
+	w.state.requestVsyncFrame()
 	return unhandled
 }
 
@@ -1260,6 +1293,9 @@ func (w *WindowsWindowInner) drawWindow(handle HWND, forceRender bool) msgResult
 	})
 
 	w.state.callbacks.requestFrame = requestFrame
+	if w.state.directManipulation.active() {
+		w.state.requestVsyncFrame()
+	}
 	w.updateImeEnabled(handle)
 	logLastError(win32.ValidateRect(handle, nil), "ValidateRect")
 

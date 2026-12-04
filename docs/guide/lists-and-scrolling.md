@@ -42,6 +42,15 @@ func (n *Notes) ScrollToTop(cx *gpui.Context[Notes]) {
 
 `OverflowScroll` scrolls both ways, `OverflowXScroll` horizontally. These methods need `ID`, like every other stateful behavior. The scrolled element needs a bounded size: a fixed height, or a flex child with `Flex1` inside a parent with a fixed height. Without one, the div grows to fit its content and never scrolls.
 
+## Keep the focused element in view
+
+When focus moves while the last input was the keyboard (Tab, or `window.Focus` from a key handler), every scrolling div around the newly focused element scrolls by the least amount that shows it, innermost first, like the browser's `scrollIntoView({block: "nearest"})` (D-FOCUSREVEAL). Mouse focus does not scroll.
+
+- `ScrollPadding(gpui.Edges[gpui.Pixels]{Bottom: gpui.Px(24)})` on the scroll container keeps revealed elements clear of a fade or sticky footer over that edge.
+- `window.ScrollIntoView(handle)` does the same on demand for the element that tracks `handle` (`TrackFocus`), focused or not. An element not painted yet is revealed after the next frame.
+- `window.SetScrollFocusIntoView(false)` turns the automatic reveal off for a window.
+- `OverflowScroll` divs and `UniformList` are adjusted. A list row that is not rendered has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`). `List` (variable-height) is not adjusted.
+
 ## Uniform lists
 
 `NewUniformList` measures the first row and assumes every row has that height. It then asks you only for the rows in view:
@@ -155,9 +164,36 @@ func (l *Log) Render(_ *gpui.Window, cx *gpui.Context[Log]) gpui.IntoElement {
 
 `ListState` is a value that shares its state across copies, like `ScrollHandle`. Store it in the view and pass it to `NewList` on every render.
 
+## Pinned section headers
+
+Package `sticky` builds a scrolling div of sections, each a header and its rows. The header of the section at the top stays pinned to the top of the viewport while the section scrolls, and the next header pushes it up and off, like CSS `position: sticky; top: 0`. Rows and headers may have any height. This is a gpui-go addition; upstream GPUI has no sticky positioning. Run `go run ./examples/sticky` (set `STICKY_SCROLL=290` to open it mid-push).
+
+```go
+type Menu struct {
+	sticky sticky.Handle
+}
+
+func (m *Menu) Render(_ *gpui.Window, _ *gpui.Context[Menu]) gpui.IntoElement {
+	sections := []sticky.Section{{
+		Header: func(pinned bool) gpui.IntoElement { return header("Tempo") },
+		Rows:   []gpui.IntoElement{row("Drift"), row("Wave")},
+	}}
+	return sticky.New(m.sticky, sticky.Options{ID: gpui.ElementIDName("menu"), Sections: sections}).
+		H(gpui.Px(300))
+}
+```
+
+- Create the handle once with `sticky.NewHandle()` and keep it in the view. `Handle.Scroll()` is the list's `ScrollHandle`; `ScrollToSection(i)` brings a header to the top; `Pinned()` reports what the last frame pinned.
+- `Header` is called twice for the pinned section: `pinned == false` for the copy in the list, `true` for the copy drawn over it. Build the same element both times; click handlers work on the pinned copy. Give the header an opaque background, or the rows show through it.
+- Size the returned element like any scroll container: a fixed height, or `Flex1` in a bounded parent. The list fills it. `Options.List` styles the inner scrolling div (padding, gap).
+- Keyboard focus reveal keeps rows below the pinned header: the list's top scroll padding is the tallest header measured in the last frame, plus `Options.ScrollPadding`.
+- The pinned header is clipped to a plain rectangle (the list's bounds). Put a rounded border on an element around it, not on the sticky element itself, if the header must stay inside the corners.
+- `sticky.Compute` is the pure placement rule, for hosts that draw their own overlay.
+
 ## Examples
 
 - [examples/uniform_list](../../examples/uniform_list/main.go): a minimal uniform list.
 - [examples/data_table](../../examples/data_table/main.go): a large table with a custom scrollbar drawn on a canvas.
 - [examples/list_example](../../examples/list_example/main.go): a bottom-aligned list with variable row heights.
 - [examples/scrollable](../../examples/scrollable/main.go): a scrollable div.
+- [examples/sticky](../../examples/sticky/main.go): sections with pinned headers.

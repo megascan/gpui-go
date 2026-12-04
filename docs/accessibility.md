@@ -80,6 +80,8 @@ Nothing changed for the user, but a screen reader cannot tell that the two child
 
 So the ID of an element decides whether a change to it counts as meaningful, and the role decides whether the element is reported at all: nodes without a role are left out.
 
+That is why `Role`, `AriaLabel` and the other a11y setters exist only after `ID`, as upstream (`StatefulInteractiveElement`): a plain `Div` has no global ID, so it has no node to carry a role, and an ID made up per frame would make every frame look like a new node. Give a container such as a tab list a stable ID that names it (`ID("tabs").Role(a11y.RoleTabList)`); the ID costs nothing beyond an element-state slot.
+
 #### IDs and text
 
 Text needs care.

@@ -155,6 +155,15 @@ func maxPixels(a, b Pixels) Pixels {
 	return b
 }
 
+func isSimpleASCII(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 || c == '\r' {
+			return false
+		}
+	}
+	return true
+}
+
 // WrapLine wraps a line of text to the given width with this wrapper's font and font size.
 // The returned sequence is single-use, like upstream's iterator.
 func (w *LineWrapper) WrapLine(fragments []LineFragment, wrapWidth Pixels, indentAdjustment IndentAdjustment) iter.Seq[Boundary] {
@@ -176,12 +185,16 @@ func (w *LineWrapper) WrapLine(fragments []LineFragment, wrapWidth Pixels, inden
 		}
 	}
 	w.textBuffer = text
+	simpleASCII := isSimpleASCII(text)
 	textStr := string(text)
 	breakIndices := &peekableInts{}
 	for ix := range lineWrapperBreakIndices(textStr) {
 		breakIndices.items = append(breakIndices.items, ix)
 	}
-	graphemes := &peekableInts{items: graphemeIndices(textStr)}
+	var graphemes *peekableInts
+	if !simpleASCII {
+		graphemes = &peekableInts{items: graphemeIndices(textStr)}
+	}
 	widthForChar := func(c rune) Pixels {
 		return widthForChar(&w.charWidths, c, w.textSystem, w.fontID, w.fontSize)
 	}
@@ -198,9 +211,12 @@ func (w *LineWrapper) WrapLine(fragments []LineFragment, wrapWidth Pixels, inden
 			candidatePos++
 			ix := index
 			index += candidate.lenUTF8()
-			for graphemes.nextIfLess(ix) {
+			isGraphemeBoundary := true
+			if !simpleASCII {
+				for graphemes.nextIfLess(ix) {
+				}
+				isGraphemeBoundary = graphemes.nextIfEq(ix)
 			}
-			isGraphemeBoundary := graphemes.nextIfEq(ix)
 			if isGraphemeBoundary {
 				graphemeIndex = ix
 				widthBeforeGrapheme = width

@@ -160,6 +160,19 @@ func (cx *Context[T]) Listener[E any](listener func(this *T, event *E, window *W
 	}
 }
 
+// ListenerValue is Listener for callbacks that take their argument by value, such as OnHover's
+// func(hovered bool, window, cx) and element OnAction's func(action A, window, cx).
+func (cx *Context[T]) ListenerValue[E any](listener func(this *T, event E, window *Window, cx *Context[T])) func(event E, window *Window, cx *App) {
+	entity := cx.Entity()
+	view := entity.Downgrade()
+	entity.Release()
+	return func(event E, window *Window, cx *App) {
+		invokeListener(view, window, cx, func(view *T, window *Window, cx *Context[T]) {
+			listener(view, event, window, cx)
+		})
+	}
+}
+
 // Processor converts a function on this entity into a window callback that produces a value.
 // The callback holds a strong handle to the entity, as upstream's closure does.
 func (cx *Context[T]) Processor[E, R any](f func(this *T, event E, window *Window, cx *Context[T]) R) func(event E, window *Window, cx *App) R {

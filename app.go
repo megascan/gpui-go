@@ -1016,6 +1016,7 @@ type App struct {
 	keyboardMapper             PlatformKeyboardMapper
 	globalActionListeners      map[reflect.Type][]func(action any, phase DispatchPhase, cx *App)
 	pendingEffects             []effect
+	pendingEffectsHead         int
 	observers                  subscriberSet[EntityID, handler]
 	eventListeners             subscriberSet[EntityID, eventListener]
 	keystrokeObservers         singleSubscriberSet[keystrokeObserver]
@@ -1058,6 +1059,8 @@ type App struct {
 	mode                       gpuiMode
 	cursorHideMode             CursorHideMode
 	reduceMotion               bool
+	aliased                    bool
+	reduceMotionOverride       Option[bool]
 	syncedAnimationEpoch       scheduler.Instant
 	powerMode                  PowerMode
 	accessibilityForceDisabled bool
@@ -1159,7 +1162,8 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		quitMode:                   QuitModeDefault,
 		quitting:                   false,
 		cursorHideMode:             CursorHideModeOnTypingAndAction,
-		reduceMotion:               false,
+		reduceMotion:               platform.ReduceMotion(),
+		reduceMotionOverride:       None[bool](),
 		syncedAnimationEpoch:       syncedAnimationEpoch,
 		powerMode:                  powerMode,
 		accessibilityForceDisabled: false,
@@ -1202,6 +1206,14 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 			cx := app.BorrowMut()
 			defer cx.Release()
 			cx.textScaleFactorObservers.retain(func(callback *handler) bool { return (*callback)(cx.App) })
+		}
+	})
+
+	platform.OnReduceMotionChange(func() {
+		if app := weakApp.Value(); app != nil {
+			cx := app.BorrowMut()
+			defer cx.Release()
+			cx.systemReduceMotionChanged()
 		}
 	})
 
@@ -1446,16 +1458,62 @@ func (cx *App) IsCursorVisible() bool {
 }
 
 // ReduceMotion returns whether non-essential animations should be rendered in a static state.
+// It follows the system preference (SystemReduceMotion) until SetReduceMotion overrides it
+// (D-OSREDUCEMOTION).
 func (cx *App) ReduceMotion() bool {
 	return cx.reduceMotion
 }
 
 // SetReduceMotion sets whether non-essential animations should be rendered in a static state.
+// The value overrides the system preference, including later changes to it, until
+// FollowSystemReduceMotion is called.
 func (cx *App) SetReduceMotion(reduceMotion bool) {
+	cx.reduceMotionOverride = Some(reduceMotion)
+	cx.applyReduceMotion(reduceMotion)
+}
+
+// SystemReduceMotion returns the platform's reduced-motion preference: the desktop portal or
+// GNOME's enable-animations on Linux, SPI_GETCLIENTAREAANIMATION on Windows, Reduce Motion on
+// macOS and iOS, prefers-reduced-motion on the web. Platforms without one report false.
+func (cx *App) SystemReduceMotion() bool {
+	return cx.platform.ReduceMotion()
+}
+
+// FollowSystemReduceMotion drops a SetReduceMotion override, so ReduceMotion follows the
+// system preference again, including its later changes.
+func (cx *App) FollowSystemReduceMotion() {
+	cx.reduceMotionOverride = None[bool]()
+	cx.applyReduceMotion(cx.platform.ReduceMotion())
+}
+
+func (cx *App) systemReduceMotionChanged() {
+	if cx.reduceMotionOverride.IsSome() {
+		return
+	}
+	cx.applyReduceMotion(cx.platform.ReduceMotion())
+}
+
+func (cx *App) applyReduceMotion(reduceMotion bool) {
 	if cx.reduceMotion != reduceMotion {
 		cx.reduceMotion = reduceMotion
 		cx.RefreshWindows()
 	}
+}
+
+// Antialias returns whether edges are anti-aliased where no element's Style.Antialias says
+// otherwise; true unless SetAntialias(false) was called (D-DEFAULTAA).
+func (cx *App) Antialias() bool {
+	return !cx.aliased
+}
+
+// SetAntialias sets whether edges are anti-aliased where no element's Style.Antialias says
+// otherwise, and redraws every window. Off paints hard, pixel-aligned edges.
+func (cx *App) SetAntialias(enabled bool) {
+	if cx.aliased == !enabled {
+		return
+	}
+	cx.aliased = !enabled
+	cx.RefreshWindows()
 }
 
 // RefreshWindows schedules all windows in the application to be redrawn.
@@ -2252,12 +2310,16 @@ func (cx *App) pushEffect(e effect) {
 }
 
 func (cx *App) popEffect() (effect, bool) {
-	if len(cx.pendingEffects) == 0 {
+	if cx.pendingEffectsHead >= len(cx.pendingEffects) {
 		return nil, false
 	}
-	e := cx.pendingEffects[0]
-	cx.pendingEffects[0] = nil
-	cx.pendingEffects = cx.pendingEffects[1:]
+	e := cx.pendingEffects[cx.pendingEffectsHead]
+	cx.pendingEffects[cx.pendingEffectsHead] = nil
+	cx.pendingEffectsHead++
+	if cx.pendingEffectsHead == len(cx.pendingEffects) {
+		cx.pendingEffects = cx.pendingEffects[:0]
+		cx.pendingEffectsHead = 0
+	}
 	return e, true
 }
 
@@ -2299,12 +2361,12 @@ func (cx *App) flushEffects() {
 				}
 			}
 
-			if len(cx.pendingEffects) == 0 {
+			if cx.pendingEffectsHead >= len(cx.pendingEffects) {
 				for _, window := range cx.windows.all() {
 					if window == nil {
 						continue
 					}
-					if window.invalidator.isDirty() || *window.needsPresent || len(*window.nextFrameCallbacks) != 0 {
+					if window.visibility != WindowVisibilityHidden && (window.invalidator.isDirty() || *window.needsPresent || len(*window.nextFrameCallbacks) != 0) {
 						window.platformWindow.ScheduleFrame()
 					}
 				}
@@ -3070,35 +3132,53 @@ func (cx *App) FocusHandle() FocusHandle {
 // Notify tells GPUI that an entity has changed and observers of it should be notified.
 func (cx *App) Notify(entityID EntityID) {
 	windowInvalidators := cx.windowInvalidatorsByEntity[entityID]
-	if windowInvalidators == nil {
-		windowInvalidators = map[WindowID]windowInvalidator{}
+	if len(windowInvalidators) == 0 {
+		cx.queueNotifyEffect(entityID)
+		return
 	}
-	cx.windowInvalidatorsByEntity[entityID] = map[WindowID]windowInvalidator{}
+	delete(cx.windowInvalidatorsByEntity, entityID)
 
-	windowIDs := slices.Sorted(maps.Keys(windowInvalidators))
-	var liveInvalidators []windowInvalidator
-	for _, windowID := range windowIDs {
-		set, ok := cx.trackedEntities[windowID]
-		if !ok {
-			continue
-		}
-		if _, ok := set[entityID]; ok {
-			liveInvalidators = append(liveInvalidators, windowInvalidators[windowID])
-		}
-	}
-
-	if len(liveInvalidators) == 0 {
-		if _, ok := cx.pendingNotifications[entityID]; !ok {
-			cx.pendingNotifications[entityID] = struct{}{}
-			cx.pendingEffects = append(cx.pendingEffects, effectNotify{emitter: entityID})
+	var single [1]windowInvalidator
+	live := single[:0]
+	if len(windowInvalidators) == 1 {
+		for windowID, invalidator := range windowInvalidators {
+			if cx.windowTracksEntity(windowID, entityID) {
+				live = append(live, invalidator)
+			}
 		}
 	} else {
-		for _, invalidator := range liveInvalidators {
+		for _, windowID := range slices.Sorted(maps.Keys(windowInvalidators)) {
+			if cx.windowTracksEntity(windowID, entityID) {
+				live = append(live, windowInvalidators[windowID])
+			}
+		}
+	}
+
+	if len(live) == 0 {
+		cx.queueNotifyEffect(entityID)
+	} else {
+		for _, invalidator := range live {
 			invalidator.invalidateView(entityID, cx)
 		}
 	}
 
 	cx.windowInvalidatorsByEntity[entityID] = windowInvalidators
+}
+
+func (cx *App) windowTracksEntity(windowID WindowID, entityID EntityID) bool {
+	set, ok := cx.trackedEntities[windowID]
+	if !ok {
+		return false
+	}
+	_, ok = set[entityID]
+	return ok
+}
+
+func (cx *App) queueNotifyEffect(entityID EntityID) {
+	if _, ok := cx.pendingNotifications[entityID]; !ok {
+		cx.pendingNotifications[entityID] = struct{}{}
+		cx.pendingEffects = append(cx.pendingEffects, effectNotify{emitter: entityID})
+	}
 }
 
 // GetName returns the name for this App.
@@ -3447,6 +3527,9 @@ type AnyTooltip struct {
 	// CheckVisibleAndUpdate checks, given the bounds of the tooltip, whether it should still be
 	// visible and updates its state accordingly.
 	CheckVisibleAndUpdate func(bounds Bounds[Pixels], window *Window, cx *App) bool
+	// Anchor, when set, places the tooltip against an element instead of at MousePosition
+	// (D-TOOLTIPOPTS).
+	Anchor Option[TooltipAnchor]
 }
 
 // InputPreference is whether a keystroke should prefer character input or key bindings.

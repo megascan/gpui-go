@@ -151,3 +151,15 @@ Folded: M1-linux-platform, M1-linux-screencap, M1-wayland-window, M3-a11y-atspi-
 - YOU: on Windows with Narrator on, `go run ./examples/a11y`: Narrator reads the window, buttons and labels and announces focus changes.
 - YOU: on Windows, `GPUI_TEST_DISPLAY=1 go test ./platform/windows/ ./internal/win/...`: window, DirectX/HLSL and screen-capture tests pass on real hardware.
 - YOU: GitHub Actions is blocked on the account (billing / spending limit). Fix billing, then re-run CI on feat/port so the windows-latest job runs; the Windows packages still need to be committed and pushed by the next exit/CI stage.
+
+## ANTIALIAS (feat/default-antialias)
+
+- YOU: on Windows (D3D11) and macOS (Metal), `go run ./examples/antialias`: the top row has smooth edges with no light ring around the borders, the bottom row (`Antialias(false)`) has hard stair-stepped edges on every sample (borders, dashes, spread shadow, rounded image, path, wavy line). Compare with docs/port/screenshots/go-only/antialias.png.
+- YOU: on the web build (WebGPU and the WebGL2 fallback), the same check with an `Antialias(false)` element.
+
+## FRAME PACING (fix/vsync-pacing)
+
+- YOU: on Windows, `FRAME_PACING_SECONDS=5 go run ./examples/frame_pacing` with the window on a high-refresh monitor (120/144/240 Hz), then drag it to a monitor with a different rate and run again: the logged fps matches that monitor's refresh, never above it, no tearing. If a secondary monitor's rate differs from the primary's and fps follows the primary, DwmFlush pacing is the cause (upstream parity, see TECH_DEBT FRAME-PACING).
+- YOU: on macOS (CVDisplayLink / CAMetalDisplayLink) and in a browser (web build, requestAnimationFrame), the same example logs fps equal to the display refresh (ProMotion: 120).
+- YOU (invisible pause, fix/invisible-pause): on Windows, run `FRAME_PACING_SECONDS=20 go run ./examples/frame_pacing`, then minimize it for 5 s, restore, move it to another virtual desktop (Win+Ctrl+arrows) for 5 s, come back: the per-second log stops while minimized or on the other desktop and resumes at the monitor's refresh, with the square still moving. Same on macOS (minimize, other Space) and in a browser tab (switch tabs).
+- YOU (idle wakeups, Windows): with `FRAME_PACING_IDLE=1 FRAME_PACING_SECONDS=30 go run ./examples/frame_pacing`, Task Manager / Process Explorer shows near-zero CPU and context switches for the idle window (before D-WINIDLE: one wakeup per vblank). Typing, resizing, hovering and touchpad scroll and pinch (with inertia) in any gpui app still repaint immediately and smoothly.

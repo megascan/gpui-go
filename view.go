@@ -105,7 +105,7 @@ func (v AnyView) IntoAnyElement() AnyElement {
 }
 
 func (v AnyView) intoElement() *ViewElement {
-	return newViewElementWithTypeName(anyViewView{view: v}, v.viewTypeName, v.viewTypeName, CallerSourceLocation(2))
+	return newViewElementWithTypeName(anyViewView{view: v}, v.viewTypeName, v.viewTypeName, debugCallerSourceLocation(2))
 }
 
 type anyViewView struct {
@@ -130,7 +130,7 @@ func (v anyViewView) releaseView() {
 func (e Entity[T]) IntoAnyElement() AnyElement {
 	mustRender[T]()
 	name := typeNameOf(reflect.TypeFor[T]())
-	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, CallerSourceLocation(1)).IntoAnyElement()
+	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, debugCallerSourceLocation(1)).IntoAnyElement()
 }
 
 // Cached embeds this entity as a cached ViewElement laid out at style; *T must implement
@@ -139,7 +139,7 @@ func (e Entity[T]) IntoAnyElement() AnyElement {
 func (e Entity[T]) Cached(style StyleRefinement) *ViewElement {
 	mustRender[T]()
 	name := typeNameOf(reflect.TypeFor[T]())
-	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, CallerSourceLocation(1)).cached(style)
+	return newViewElementWithTypeName(entityView[T]{entity: e}, name, name, debugCallerSourceLocation(1)).cached(style)
 }
 
 type entityView[T any] struct {
@@ -244,7 +244,7 @@ func (v componentView[C]) Render(window *Window, cx *App) IntoElement {
 // #[derive(IntoElement)].
 func NewComponent[C RenderOnce](component C) AnyElement {
 	name := typeNameOf(reflect.TypeFor[C]())
-	return newViewElementWithTypeName(componentView[C]{component: component}, name, name, CallerSourceLocation(1)).IntoAnyElement()
+	return newViewElementWithTypeName(componentView[C]{component: component}, name, name, debugCallerSourceLocation(1)).IntoAnyElement()
 }
 
 // ViewElement is the element type for View implementations: it wraps a View and hooks it into
@@ -262,7 +262,7 @@ type ViewElement struct {
 // NewViewElement wraps a View as an element.
 func NewViewElement(view View) *ViewElement {
 	name := typeNameOf(reflect.TypeOf(view))
-	return newViewElementWithTypeName(view, name, name, CallerSourceLocation(1))
+	return newViewElementWithTypeName(view, name, name, debugCallerSourceLocation(1))
 }
 
 func newViewElementWithTypeName(view View, viewTypeName, componentName string, source *SourceLocation) *ViewElement {
@@ -335,6 +335,8 @@ type viewElementCacheKey struct {
 	contentMask ContentMask[Pixels]
 	textStyle   TextStyle
 	opacity     float32
+	transform   affine2
+	aliased     bool
 }
 
 func renderView(view View, window *Window, cx *App) AnyElement {
@@ -468,6 +470,8 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 			contentMask := window.ContentMask()
 			textStyle := window.TextStyle()
 			opacity := window.elementOpacity()
+			transform := window.transformCacheKey()
+			aliased := window.currentElementAliased
 
 			if state, ok := elementState.Get(); ok {
 				_, dirty := window.dirtyViews[entityID]
@@ -475,6 +479,8 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 					state.cacheKey.contentMask == contentMask &&
 					state.cacheKey.textStyle == textStyle &&
 					math.Float32bits(state.cacheKey.opacity) == math.Float32bits(opacity) &&
+					state.cacheKey.transform == transform &&
+					state.cacheKey.aliased == aliased &&
 					!dirty &&
 					!window.refreshing {
 					prepaintStart := window.prepaintIndex()
@@ -509,6 +515,8 @@ func prepaintView(entityID EntityID, globalID *GlobalElementID, bounds Bounds[Pi
 					contentMask: contentMask,
 					textStyle:   textStyle,
 					opacity:     opacity,
+					transform:   transform,
+					aliased:     aliased,
 				},
 			}
 		})
@@ -589,4 +597,28 @@ func optionUnwrapMut[T any](o *Option[T]) *T {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
 	return v
+}
+
+// TextTooltip returns a builder for Tooltip and HoverableTooltip that shows text, so a plain
+// string tooltip needs no view type of its own. style restyles the box; nil keeps the default
+// (translucent black, white small text, padding, rounded corners) (D-TEXTTOOLTIP).
+func TextTooltip(text SharedString, style func(box *Div) *Div) func(window *Window, cx *App) AnyView {
+	return func(_ *Window, cx *App) AnyView {
+		return AnyViewFromEntity(cx.New(func(*Context[textTooltipView]) *textTooltipView {
+			return &textTooltipView{text: text, style: style}
+		}))
+	}
+}
+
+type textTooltipView struct {
+	text  SharedString
+	style func(box *Div) *Div
+}
+
+func (v *textTooltipView) Render(*Window, *Context[textTooltipView]) IntoElement {
+	box := NewDiv().Px2().Py1().RoundedMd().Bg(Black().Opacity(0.85)).TextColor(White()).TextSm().Child(v.text)
+	if v.style != nil {
+		box = v.style(box)
+	}
+	return box
 }

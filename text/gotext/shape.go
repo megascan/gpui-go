@@ -719,29 +719,43 @@ func bidiLevels(text string) ([]bidi.Level, bidi.Level) {
 	return levels, all[n]
 }
 
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 func newShapeLine(fs *fontSystem, line string, list *attrsList, tabWidth uint16) shapeLine {
-	runeLevels, paragraphLevel := bidiLevels(line)
-	rtl := paragraphLevel%2 == 1
+	var rtl bool
 	var spans []shapeSpan
 	if line != "" {
-		byteLevels := make([]bidi.Level, 0, len(runeLevels))
-		starts := make([]int, 0, len(runeLevels))
-		ri := 0
-		for i := range line {
-			starts = append(starts, i)
-			byteLevels = append(byteLevels, runeLevels[ri])
-			ri++
-		}
-		start := 0
-		runLevel := byteLevels[0]
-		for k := 1; k < len(starts); k++ {
-			if byteLevels[k] != runLevel {
-				spans = append(spans, newShapeSpan(fs, line, list, start, starts[k], rtl, runLevel))
-				start = starts[k]
-				runLevel = byteLevels[k]
+		if isASCIIString(line) {
+			spans = []shapeSpan{newShapeSpan(fs, line, list, 0, len(line), false, 0)}
+		} else {
+			runeLevels, paragraphLevel := bidiLevels(line)
+			rtl = paragraphLevel%2 == 1
+			byteLevels := make([]bidi.Level, 0, len(runeLevels))
+			starts := make([]int, 0, len(runeLevels))
+			ri := 0
+			for i := range line {
+				starts = append(starts, i)
+				byteLevels = append(byteLevels, runeLevels[ri])
+				ri++
 			}
+			start := 0
+			runLevel := byteLevels[0]
+			for k := 1; k < len(starts); k++ {
+				if byteLevels[k] != runLevel {
+					spans = append(spans, newShapeSpan(fs, line, list, start, starts[k], rtl, runLevel))
+					start = starts[k]
+					runLevel = byteLevels[k]
+				}
+			}
+			spans = append(spans, newShapeSpan(fs, line, list, start, len(line), rtl, runLevel))
 		}
-		spans = append(spans, newShapeSpan(fs, line, list, start, len(line), rtl, runLevel))
 	}
 	var x float32
 	for s := range spans {

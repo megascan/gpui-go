@@ -1,8 +1,11 @@
 package gpui
 
+import "github.com/megascan/gpui-go/internal/taffy"
+
 // AnchoredState is the state that the anchored element uses to track its children.
 type AnchoredState struct {
 	childLayoutIDs []LayoutID
+	fitLayoutID    Option[LayoutID]
 }
 
 // Anchored is an anchored element that can be used to display UI that will avoid overflowing
@@ -16,6 +19,8 @@ type Anchored struct {
 	placement    anchoredPlacement
 	positionMode AnchoredPositionMode
 	offset       Option[Point[Pixels]]
+	matchWidth   bool
+	fitHeight    bool
 }
 
 type anchoredPlacementKind uint8
@@ -24,6 +29,7 @@ const (
 	anchoredPlacementInPlace anchoredPlacementKind = iota
 	anchoredPlacementAt
 	anchoredPlacementAttached
+	anchoredPlacementParent
 )
 
 type anchoredPlacement struct {
@@ -73,6 +79,36 @@ func (a *Anchored) Attach(target Bounds[Pixels], corner Anchor) *Anchored {
 	return a
 }
 
+// AttachToParent places the element next to its parent, with the element's Anchor corner on
+// corner of the parent's padding box, wherever the parent's alignment would put the element and
+// without a wrapper: a dropdown under its trigger is AttachToParent(AnchorBottomLeft), a
+// right-aligned one adds Anchor(AnchorTopRight). Offset and the flip to the side with room work as
+// with Attach. Children are laid out with the parent's size as available space, as an anchored
+// element placed in flow is (D-ANCHOREDPARENT).
+func (a *Anchored) AttachToParent(corner Anchor) *Anchored {
+	a.placement = anchoredPlacement{kind: anchoredPlacementParent, corner: corner}
+	return a
+}
+
+// MatchTargetWidth makes the element at least as wide as its Attach or AttachToParent target,
+// and no wider than the window less the ClampToWindowWithMargin margins. Children are stacked in
+// a column and stretched to that width. Without Attach or AttachToParent it has no effect.
+func (a *Anchored) MatchTargetWidth() *Anchored {
+	a.matchWidth = true
+	return a
+}
+
+// FitHeight keeps an attached element on the side of its target with room for it: the preferred
+// side when it fits, else the other side when that fits, else the side with more room, with the
+// element's height capped to that room. Room is measured inside the ClampToWindowWithMargin
+// margins and after the Offset gap. Children are stacked in a column; give the one that should
+// shrink OverflowYScroll so its content scrolls. Without Attach or AttachToParent it has no
+// effect.
+func (a *Anchored) FitHeight() *Anchored {
+	a.fitHeight = true
+	return a
+}
+
 // Offset offsets the final position by this amount. Useful when you want to anchor to an element
 // but offset from it, such as in PopoverMenu.
 func (a *Anchored) Offset(offset Point[Pixels]) *Anchored {
@@ -101,6 +137,15 @@ func (a *Anchored) SnapToWindowWithMargin(edges Edges[Pixels]) *Anchored {
 	return a
 }
 
+// ClampToWindowWithMargin keeps the element inside the window inset by edges: unlike
+// SnapToWindowWithMargin, whose margin applies only once the element crosses the window edge, an
+// element that ends closer to an edge than its margin moves in to the margin too
+// (D-ANCHOREDCLAMP).
+func (a *Anchored) ClampToWindowWithMargin(edges Edges[Pixels]) *Anchored {
+	a.fitMode = AnchoredFitModeClampToWindowWithMargin(edges)
+	return a
+}
+
 // Extend adds child elements.
 func (a *Anchored) Extend(elements []AnyElement) {
 	a.children = append(a.children, elements...)
@@ -126,10 +171,60 @@ func (a *Anchored) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, wind
 	anchoredStyle := DefaultStyle()
 	anchoredStyle.Position = PositionAbsolute
 	anchoredStyle.Display = DisplayFlex
+	if a.placement.kind == anchoredPlacementParent {
+		anchoredStyle.Inset.Top = Px(0.).ToLength()
+		anchoredStyle.Inset.Left = Px(0.).ToLength()
+	}
 
-	layoutID := window.RequestLayout(anchoredStyle, childLayoutIDs, cx)
+	fitLayoutID := None[LayoutID]()
+	anchoredChildren := childLayoutIDs
+	if a.fits() {
+		fitStyle := DefaultStyle()
+		fitStyle.Display = DisplayFlex
+		fitStyle.FlexDirection = FlexDirectionColumn
+		fitID := window.RequestLayout(fitStyle, childLayoutIDs, cx)
+		fitLayoutID = Some(fitID)
+		anchoredChildren = []LayoutID{fitID}
+	}
 
-	return layoutID, AnchoredState{childLayoutIDs: childLayoutIDs}
+	layoutID := window.RequestLayout(anchoredStyle, anchoredChildren, cx)
+	if a.placement.kind == anchoredPlacementParent {
+		parentStyle := DefaultStyle()
+		parentStyle.Position = PositionAbsolute
+		parentStyle.Inset = EdgesOf[Length]{Top: Px(0.).ToLength(), Right: Px(0.).ToLength(), Bottom: Px(0.).ToLength(), Left: Px(0.).ToLength()}
+		layoutID = window.RequestLayout(parentStyle, []LayoutID{layoutID}, cx)
+	}
+
+	return layoutID, AnchoredState{childLayoutIDs: childLayoutIDs, fitLayoutID: fitLayoutID}
+}
+
+func (a *Anchored) fits() bool {
+	attached := a.placement.kind == anchoredPlacementAttached || a.placement.kind == anchoredPlacementParent
+	return attached && (a.matchWidth || a.fitHeight)
+}
+
+func (w *Window) resizeAnchoredFit(id LayoutID, width, height Option[Pixels], cx *App) Bounds[Pixels] {
+	engine := w.layoutEngine
+	scaleFactor := w.ScaleFactor()
+	style, err := engine.taffy.Style(id.id)
+	expectTaffy(err)
+	if node, ok := engine.cache.nodes[id.id]; ok {
+		node.stretched = true
+	}
+	cloned := *style
+	space := NewSizeOf(AvailableSpaceMaxContent(), AvailableSpaceMaxContent())
+	if v, ok := width.Get(); ok {
+		cloned.Size.Width = taffy.DimensionLength(roundToDevicePixel(float32(v), scaleFactor))
+		space.Width = AvailableSpaceDefinite(v)
+	}
+	if v, ok := height.Get(); ok {
+		cloned.Size.Height = taffy.DimensionLength(roundToDevicePixel(float32(v), scaleFactor))
+		space.Height = AvailableSpaceDefinite(v)
+	}
+	expectTaffy(engine.taffy.SetStyle(id.id, cloned))
+	engine.layoutSlot(id).computedGen = engine.layoutGen
+	w.ComputeLayout(id, space, cx)
+	return w.LayoutBounds(id)
 }
 
 // Prepaint positions the children so they avoid overflowing the window, then prepaints them.
@@ -138,27 +233,50 @@ func (a *Anchored) Prepaint(_ *GlobalElementID, _ *InspectorElementID, bounds Bo
 		return struct{}{}
 	}
 
-	childrenBounds := window.LayoutBounds(requestLayout.childLayoutIDs[0])
-	for _, id := range requestLayout.childLayoutIDs[1:] {
-		childrenBounds = childrenBounds.Union(window.LayoutBounds(id))
+	var childrenBounds Bounds[Pixels]
+	fitID, fitting := requestLayout.fitLayoutID.Get()
+	if fitting {
+		childrenBounds = window.LayoutBounds(fitID)
+	} else {
+		childrenBounds = window.LayoutBounds(requestLayout.childLayoutIDs[0])
+		for _, id := range requestLayout.childLayoutIDs[1:] {
+			childrenBounds = childrenBounds.Union(window.LayoutBounds(id))
+		}
 	}
 
+	mode := a.positionMode
+	attached := a.placement.kind == anchoredPlacementAttached || a.placement.kind == anchoredPlacementParent
+	target := a.placement.target
+	if a.placement.kind == anchoredPlacementParent {
+		mode = AnchoredPositionModeWindow
+		target = bounds
+	}
 	var anchorPosition Option[Point[Pixels]]
 	switch a.placement.kind {
 	case anchoredPlacementInPlace:
 		anchorPosition = None[Point[Pixels]]()
 	case anchoredPlacementAt:
 		anchorPosition = Some(a.placement.position)
-	case anchoredPlacementAttached:
-		anchorPosition = Some(a.placement.target.Corner(a.placement.corner))
+	case anchoredPlacementAttached, anchoredPlacementParent:
+		anchorPosition = Some(target.Corner(a.placement.corner))
 	}
-	origin, desired := a.positionMode.getPositionAndBounds(anchorPosition, a.anchor, childrenBounds.Size, bounds, a.offset)
+	origin, desired := mode.getPositionAndBounds(anchorPosition, a.anchor, childrenBounds.Size, bounds, a.offset)
 
 	limits := Bounds[Pixels]{Origin: Point[Pixels]{}, Size: window.ViewportSize()}
 
-	if a.placement.kind == anchoredPlacementAttached {
-		target, corner := a.placement.target, a.placement.corner
+	if attached {
+		corner := a.placement.corner
 		visible := limits.Inset(window.clientInset.UnwrapOr(Px(0.)))
+		if clampEdges, ok := a.fitMode.AsClampToWindowWithMargin(); ok {
+			visible = visible.Extend(clampEdges.Map(func(edge Pixels) Pixels { return -edge }))
+		}
+		if fitting && a.matchWidth {
+			width := min(max(childrenBounds.Size.Width, target.Size.Width), max(visible.Size.Width, Px(0.)))
+			if width != childrenBounds.Size.Width {
+				childrenBounds = window.resizeAnchoredFit(fitID, Some(width), None[Pixels](), cx)
+				origin, desired = mode.getPositionAndBounds(anchorPosition, a.anchor, childrenBounds.Size, bounds, a.offset)
+			}
+		}
 		overflowAlong := func(bounds Bounds[Pixels], axis Axis) Pixels {
 			if axis == AxisHorizontal {
 				return max(visible.Left()-bounds.Left(), Px(0.)) + max(bounds.Right()-visible.Right(), Px(0.))
@@ -183,12 +301,28 @@ func (a *Anchored) Prepaint(_ *GlobalElementID, _ *InspectorElementID, bounds Bo
 			} else {
 				flippedOffset = NewPoint(offset.X, -offset.Y)
 			}
-			_, flipped := a.positionMode.getPositionAndBounds(Some(target.Corner(flippedCorner)), flippedAnchor, childrenBounds.Size, bounds, Some(flippedOffset))
+			_, flipped := mode.getPositionAndBounds(Some(target.Corner(flippedCorner)), flippedAnchor, childrenBounds.Size, bounds, Some(flippedOffset))
 			if overflowAlong(flipped, axis) < overflow {
 				corner = flippedCorner
 				anchor = flippedAnchor
 				offset = flippedOffset
 				desired = flipped
+			}
+		}
+		if fitting && a.fitHeight {
+			cornerSide := anchoredSideAlong(corner, AxisVertical)
+			room := visible.Size.Height
+			if cornerSide != 0 && anchoredSideAlong(anchor, AxisVertical) == -cornerSide {
+				if cornerSide > 0 {
+					room = visible.Bottom() - desired.Top()
+				} else {
+					room = desired.Bottom() - visible.Top()
+				}
+			}
+			room = max(room, Px(0.))
+			if childrenBounds.Size.Height > room {
+				childrenBounds = window.resizeAnchoredFit(fitID, Some(childrenBounds.Size.Width), Some(room), cx)
+				_, desired = mode.getPositionAndBounds(Some(target.Corner(corner)), anchor, childrenBounds.Size, bounds, Some(offset))
 			}
 		}
 	} else if a.fitMode == AnchoredFitModeSwitchAnchor() {
@@ -216,6 +350,12 @@ func (a *Anchored) Prepaint(_ *GlobalElementID, _ *InspectorElementID, bounds Bo
 		edges = Edges[Pixels]{}
 	}
 	edges = edges.Map(func(edge Pixels) Pixels { return edge + clientInset })
+
+	if clampEdges, ok := a.fitMode.AsClampToWindowWithMargin(); ok {
+		inner := limits.Extend(clampEdges.Map(func(edge Pixels) Pixels { return -(edge + clientInset) }))
+		desired.Origin.X = max(min(desired.Origin.X, inner.Right()-desired.Size.Width), inner.Left())
+		desired.Origin.Y = max(min(desired.Origin.Y, inner.Bottom()-desired.Size.Height), inner.Top())
+	}
 
 	if desired.Right() > limits.Right() {
 		desired.Origin.X -= desired.Right() - limits.Right() + edges.Right
@@ -281,6 +421,7 @@ const (
 	anchoredFitModeSnapToWindow anchoredFitModeKind = iota
 	anchoredFitModeSnapToWindowWithMargin
 	anchoredFitModeSwitchAnchor
+	anchoredFitModeClampToWindowWithMargin
 )
 
 // AnchoredFitMode is which algorithm to use when fitting the anchored element to be inside the
@@ -298,6 +439,17 @@ func AnchoredFitModeSnapToWindow() AnchoredFitMode {
 // AnchoredFitModeSnapToWindowWithMargin snaps to window edge and leaves some margins.
 func AnchoredFitModeSnapToWindowWithMargin(edges Edges[Pixels]) AnchoredFitMode {
 	return AnchoredFitMode{kind: anchoredFitModeSnapToWindowWithMargin, margins: edges}
+}
+
+// AnchoredFitModeClampToWindowWithMargin keeps the anchored element inside the window inset by
+// edges, also when it does not overflow the window (D-ANCHOREDCLAMP).
+func AnchoredFitModeClampToWindowWithMargin(edges Edges[Pixels]) AnchoredFitMode {
+	return AnchoredFitMode{kind: anchoredFitModeClampToWindowWithMargin, margins: edges}
+}
+
+// AsClampToWindowWithMargin returns the margins when m is ClampToWindowWithMargin.
+func (m AnchoredFitMode) AsClampToWindowWithMargin() (Edges[Pixels], bool) {
+	return m.margins, m.kind == anchoredFitModeClampToWindowWithMargin
 }
 
 // AnchoredFitModeSwitchAnchor switches which corner anchor this anchored element is attached to.

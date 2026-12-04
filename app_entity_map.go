@@ -416,10 +416,10 @@ type entityHandle struct {
 }
 
 type entityHandleCleanup struct {
-	entityID  EntityID
-	entityMap weak.Pointer[entityRefCounts]
-	handleID  handleID
-	typeName  string
+	entityID   EntityID
+	entityMap  weak.Pointer[entityRefCounts]
+	handleID   handleID
+	entityType reflect.Type
 }
 
 // AnyEntity is a dynamically typed strong handle to an entity, which can be downcast into an
@@ -445,10 +445,10 @@ func newAnyEntity(id EntityID, entityType reflect.Type, entityMap weak.Pointer[e
 		handleID:   hid,
 	}
 	h.cleanup = runtime.AddCleanup(h, collectEntityHandle, entityHandleCleanup{
-		entityID:  id,
-		entityMap: entityMap,
-		handleID:  hid,
-		typeName:  entityType.String(),
+		entityID:   id,
+		entityMap:  entityMap,
+		handleID:   hid,
+		entityType: entityType,
 	})
 	return AnyEntity{h: h}
 }
@@ -461,7 +461,7 @@ func collectEntityHandle(c entityHandleCleanup) {
 			site = refCounts.leakDetector.allocationSite(c.entityID, c.handleID)
 			refCounts.mu.RUnlock()
 		}
-		recordStrictLeak(fmt.Sprintf("Handle for entity %s (%s) was collected without Release: %s", c.typeName, c.entityID.debugString(), site))
+		recordStrictLeak(fmt.Sprintf("Handle for entity %s (%s) was collected without Release: %s", c.entityType.String(), c.entityID.debugString(), site))
 	}
 	dropEntityHandle(c.entityID, c.entityMap, c.handleID)
 }

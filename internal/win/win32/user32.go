@@ -88,6 +88,8 @@ var (
 	procSetFocus                            = user32.NewProc("SetFocus")
 	procSetForegroundWindow                 = user32.NewProc("SetForegroundWindow")
 	procSetProcessDpiAwarenessContext       = user32.NewProc("SetProcessDpiAwarenessContext")
+	procGetThreadDpiAwarenessContext        = user32.NewProc("GetThreadDpiAwarenessContext")
+	procAreDpiAwarenessContextsEqual        = user32.NewProc("AreDpiAwarenessContextsEqual")
 	procSetPropW                            = user32.NewProc("SetPropW")
 	procSetTimer                            = user32.NewProc("SetTimer")
 	procSetWindowLongPtrW                   = user32.NewProc("SetWindowLongPtrW")
@@ -630,6 +632,18 @@ func SetProcessDpiAwarenessContext(context uintptr) error {
 	return boolResult(procSetProcessDpiAwarenessContext.Call(context))
 }
 
+// GetThreadDpiAwarenessContext returns the calling thread's DPI awareness context.
+func GetThreadDpiAwarenessContext() uintptr {
+	r, _, _ := procGetThreadDpiAwarenessContext.Call()
+	return r
+}
+
+// AreDpiAwarenessContextsEqual reports whether two DPI awareness contexts are equal.
+func AreDpiAwarenessContextsEqual(a, b uintptr) bool {
+	r, _, _ := procAreDpiAwarenessContextsEqual.Call(a, b)
+	return r != 0
+}
+
 // SetPropW sets a window property.
 func SetPropW(hwnd HWND, name *uint16, data HANDLE) error {
 	return boolResult(procSetPropW.Call(uintptr(hwnd), uintptr(unsafe.Pointer(name)), uintptr(data)))
@@ -742,4 +756,26 @@ func WaitMessage() error {
 func WindowFromPoint(pt POINT) HWND {
 	r, _, _ := procWindowFromPoint.Call(PackPoint(pt))
 	return HWND(r)
+}
+
+var (
+	procSetWinEventHook = user32.NewProc("SetWinEventHook")
+	procUnhookWinEvent  = user32.NewProc("UnhookWinEvent")
+)
+
+// HWINEVENTHOOK is a handle to a WinEvent hook.
+type HWINEVENTHOOK uintptr
+
+// SetWinEventHook registers callback for the WinEvents in [eventMin, eventMax].
+func SetWinEventHook(eventMin, eventMax uint32, module HINSTANCE, callback uintptr, processID, threadID, flags uint32) (HWINEVENTHOOK, error) {
+	r, _, err := procSetWinEventHook.Call(uintptr(eventMin), uintptr(eventMax), uintptr(module), callback, uintptr(processID), uintptr(threadID), uintptr(flags))
+	if r == 0 {
+		return 0, lastError(err)
+	}
+	return HWINEVENTHOOK(r), nil
+}
+
+// UnhookWinEvent removes a WinEvent hook.
+func UnhookWinEvent(hook HWINEVENTHOOK) error {
+	return boolResult(procUnhookWinEvent.Call(uintptr(hook)))
 }

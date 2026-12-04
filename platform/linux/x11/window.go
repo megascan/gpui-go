@@ -298,6 +298,7 @@ type X11WindowState struct {
 	handle                         gpui.AnyWindowHandle
 	lastInsets                     [4]uint32
 	accesskitAdapter               a11yAdapter
+	isResizable                    bool
 }
 
 func (s *X11WindowState) isTransparent() bool {
@@ -464,6 +465,18 @@ func wmSizeHintsNormal(minSize gpui.Option[[2]int32], maxSize gpui.Option[[2]int
 		out = binary.LittleEndian.AppendUint32(out, w)
 	}
 	return out
+}
+
+func wmNormalSizeHints(params gpui.WindowParams, size gpui.Size[gpui.DevicePixels], maxTextureSize uint32) (gpui.Option[[2]int32], gpui.Option[[2]int32]) {
+	if !params.IsResizable {
+		fixed := gpui.Some([2]int32{int32(size.Width), int32(size.Height)})
+		return fixed, fixed
+	}
+	minSize := gpui.None[[2]int32]()
+	if size, ok := params.WindowMinSize.Get(); ok {
+		minSize = gpui.Some([2]int32{int32(float32(size.Width)), int32(float32(size.Height))})
+	}
+	return minSize, gpui.Some([2]int32{int32(maxTextureSize), int32(maxTextureSize)})
 }
 
 func u32Bytes(values ...uint32) []byte {
@@ -719,11 +732,7 @@ func NewX11WindowState(handle gpui.AnyWindowHandle, client X11ClientStatePtr, ex
 		renderer.SetSubpixelLayout(isBGR)
 
 		maxTextureSize := renderer.MaxTextureSize()
-		minSize := gpui.None[[2]int32]()
-		if size, ok := params.WindowMinSize.Get(); ok {
-			minSize = gpui.Some([2]int32{int32(float32(size.Width)), int32(float32(size.Height))})
-		}
-		maxSize := gpui.Some([2]int32{int32(maxTextureSize), int32(maxTextureSize)})
+		minSize, maxSize := wmNormalSizeHints(params, bounds.Size, maxTextureSize)
 		if err := checkReply(fmt.Sprintf("X11 change of WM_SIZE_HINTS failed. max_size: %d", maxTextureSize),
 			xproto.ChangePropertyChecked(c, xproto.PropModeReplace, xWindow, xproto.AtomWmNormalHints, xproto.AtomWmSizeHints, 32, numWmSizeHintsElements, wmSizeHintsNormal(minSize, maxSize)).Check()); err != nil {
 			return nil, err
@@ -753,6 +762,7 @@ func NewX11WindowState(handle gpui.AnyWindowHandle, client X11ClientStatePtr, ex
 			visualID:                       uint32(vis.id),
 			bounds:                         bounds.ToPixels(scaleFactor),
 			scaleFactor:                    scaleFactor,
+			isResizable:                    params.IsResizable,
 			renderer:                       renderer,
 			atoms:                          *atoms,
 			visibility:                     gpui.WindowVisibilityHidden,
@@ -1291,6 +1301,11 @@ func (w *X11Window) Resize(size gpui.Size[gpui.Pixels]) {
 	state := w.ptr.state
 	device := size.ToDevicePixels(state.scaleFactor)
 	width, height := uint32(device.Width), uint32(device.Height)
+	if !state.isResizable {
+		fixed := gpui.Some([2]int32{int32(width), int32(height)})
+		logErr(checkReply("X11 change of WM_SIZE_HINTS failed.",
+			xproto.ChangePropertyChecked(w.ptr.conn.X, xproto.PropModeReplace, w.ptr.xWindow, xproto.AtomWmNormalHints, xproto.AtomWmSizeHints, 32, numWmSizeHintsElements, wmSizeHintsNormal(fixed, fixed)).Check()))
+	}
 	logErr(checkReply(fmt.Sprintf("X11 ConfigureWindow failed. width: %d, height: %d", width, height),
 		xproto.ConfigureWindowChecked(w.ptr.conn.X, w.ptr.xWindow, xproto.ConfigWindowWidth|xproto.ConfigWindowHeight, []uint32{width, height}).Check()))
 	xcbFlush(w.ptr.conn.X)
@@ -1370,6 +1385,15 @@ func (w *X11Window) IsActive() bool { return w.ptr.state.active }
 
 // Visibility returns the last reported visibility.
 func (w *X11Window) Visibility() gpui.WindowVisibility { return w.ptr.state.visibility }
+
+// ScheduleFrame asks the client's refresh loop for the next frame (D-X11IDLE).
+func (w *X11Window) ScheduleFrame() { w.ptr.state.client.ScheduleFrame(w.ptr.xWindow) }
+
+// FrameWaker returns a function that asks the client's refresh loop for the next frame.
+func (w *X11Window) FrameWaker() func() {
+	client, xWindow := w.ptr.state.client, w.ptr.xWindow
+	return func() { client.ScheduleFrame(xWindow) }
+}
 
 // IsHovered reports whether the pointer is over the window.
 func (w *X11Window) IsHovered() bool { return w.ptr.state.hovered }
@@ -1561,6 +1585,9 @@ func (w *X11Window) StartWindowMove() {
 
 // StartWindowResize starts an interactive resize from edge.
 func (w *X11Window) StartWindowResize(edge gpui.ResizeEdge) {
+	if !w.ptr.state.isResizable {
+		return
+	}
 	logErr(w.sendMoveresize(resizeEdgeToMoveresize(edge)))
 }
 

@@ -383,6 +383,10 @@ type wgpuRendererCore struct {
 	depthTexture            *depthTexture
 	targetFormat            gpu.TextureFormat
 	maxTextureSize          uint32
+	pathPaintScratch        []gpui.PathPaint
+	pathCurveScratch        []gpui.PathCurve
+	pathTileScratch         []gpui.PathTile
+	textureIDScratch        []gpui.AtlasTextureID
 }
 
 func (c *wgpuRendererCore) release() {
@@ -1170,6 +1174,12 @@ func boolToU32(value bool) uint32 {
 	return 0
 }
 
+type wgpuPassState struct {
+	pipeline   gpu.RenderPipeline
+	instanceBG gpu.BindGroup
+	textureBG  gpu.BindGroup
+}
+
 func (c *wgpuRendererCore) recordFrame(scene *gpui.Scene, frameView gpu.TextureView, size gpui.Size[gpui.DevicePixels], clearColor gpu.Color) (gpu.SubmissionIndex, error) {
 	var instanceOffset uint64
 	bindings, err := c.writeInstances(scene, &instanceOffset)
@@ -1227,44 +1237,51 @@ func (c *wgpuRendererCore) recordFrame(scene *gpui.Scene, frameView gpu.TextureV
 	})
 	pass.SetBindGroup(0, c.resources.globalsBindGroup, nil)
 
-	c.drawInstances(&bindings.quads, c.resources.pipelines.opaqueQuads, instanceRange(gpui.Range{Start: 0, End: len(scene.Quads)}), pass)
+	var state wgpuPassState
+	c.drawInstances(&bindings.quads, c.resources.pipelines.opaqueQuads, instanceRange(gpui.Range{Start: 0, End: len(scene.Quads)}), pass, &state)
 
 	viewportWidth := float32(size.Width)
 	viewportHeight := float32(size.Height)
 	var quadCursor uint32
 	pathTileCursor := 0
+	hasViewport := false
+	var lastMinDepth, lastMaxDepth float32
 	for batch := range scene.Batches() {
 		minimumDepth, maximumDepth := float32(0), float32(1)
 		if _, ok := batch.(gpui.PrimitiveBatchQuads); !ok {
 			depth := gpui.QuadDepth(quadCursor, depthScale)
 			minimumDepth, maximumDepth = depth, depth
 		}
-		pass.SetViewport(0, 0, viewportWidth, viewportHeight, minimumDepth, maximumDepth)
+		if !hasViewport || minimumDepth != lastMinDepth || maximumDepth != lastMaxDepth {
+			pass.SetViewport(0, 0, viewportWidth, viewportHeight, minimumDepth, maximumDepth)
+			lastMinDepth, lastMaxDepth = minimumDepth, maximumDepth
+			hasViewport = true
+		}
 
 		switch batch := batch.(type) {
 		case gpui.PrimitiveBatchQuads:
 			quadCursor += uint32(batch.End - batch.Start)
-			c.drawInstances(&bindings.quads, c.resources.pipelines.quads, instanceRange(batch.Range), pass)
+			c.drawInstances(&bindings.quads, c.resources.pipelines.quads, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchShadows:
-			c.drawInstances(&bindings.shadows, c.resources.pipelines.shadows, instanceRange(batch.Range), pass)
+			c.drawInstances(&bindings.shadows, c.resources.pipelines.shadows, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchPaths:
 			tilesStart := pathTileCursor
 			for _, path := range scene.Paths[batch.Start:batch.End] {
 				pathTileCursor += path.TileCount()
 			}
-			c.drawInstances(&bindings.pathTiles.tiles, c.resources.pipelines.pathTiles, instanceRange(gpui.Range{Start: tilesStart, End: pathTileCursor}), pass)
+			c.drawInstances(&bindings.pathTiles.tiles, c.resources.pipelines.pathTiles, instanceRange(gpui.Range{Start: tilesStart, End: pathTileCursor}), pass, &state)
 		case gpui.PrimitiveBatchUnderlines:
-			c.drawInstances(&bindings.underlines, c.resources.pipelines.underlines, instanceRange(batch.Range), pass)
+			c.drawInstances(&bindings.underlines, c.resources.pipelines.underlines, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchMonochromeSprites:
-			c.drawSprites(&bindings.monochromeSprites, batch.TextureID, c.resources.pipelines.monoSprites, instanceRange(batch.Range), pass)
+			c.drawSprites(&bindings.monochromeSprites, batch.TextureID, c.resources.pipelines.monoSprites, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchSubpixelSprites:
 			pipeline := c.resources.pipelines.subpixelSprites
 			if pipeline == nil {
 				pipeline = c.resources.pipelines.monoSprites
 			}
-			c.drawSprites(&bindings.subpixelSprites, batch.TextureID, pipeline, instanceRange(batch.Range), pass)
+			c.drawSprites(&bindings.subpixelSprites, batch.TextureID, pipeline, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchPolychromeSprites:
-			c.drawSprites(&bindings.polychromeSprites, batch.TextureID, c.resources.pipelines.polySprites, instanceRange(batch.Range), pass)
+			c.drawSprites(&bindings.polychromeSprites, batch.TextureID, c.resources.pipelines.polySprites, instanceRange(batch.Range), pass, &state)
 		case gpui.PrimitiveBatchSurfaces:
 		case gpui.PrimitiveBatchNativeViews:
 		}
@@ -1344,27 +1361,29 @@ func (c *wgpuRendererCore) createTextureBindGroup(label string, textureView gpu.
 }
 
 func (c *wgpuRendererCore) prepareTextureBindGroups(scene *gpui.Scene) {
-	textureIDs := make([]gpui.AtlasTextureID, 0, 8)
-	for batch := range scene.Batches() {
-		var textureID gpui.AtlasTextureID
-		switch batch := batch.(type) {
-		case gpui.PrimitiveBatchMonochromeSprites:
-			textureID = batch.TextureID
-		case gpui.PrimitiveBatchSubpixelSprites:
-			textureID = batch.TextureID
-		case gpui.PrimitiveBatchPolychromeSprites:
-			textureID = batch.TextureID
-		default:
-			continue
+	textureIDs := c.textureIDScratch[:0]
+	addID := func(id gpui.AtlasTextureID) {
+		if len(textureIDs) > 0 && textureIDs[len(textureIDs)-1] == id {
+			return
 		}
-		if !slices.Contains(textureIDs, textureID) {
-			textureIDs = append(textureIDs, textureID)
+		if !slices.Contains(textureIDs, id) {
+			textureIDs = append(textureIDs, id)
 		}
 	}
+	for i := range scene.MonochromeSprites {
+		addID(scene.MonochromeSprites[i].Tile.TextureID)
+	}
+	for i := range scene.SubpixelSprites {
+		addID(scene.SubpixelSprites[i].Tile.TextureID)
+	}
+	for i := range scene.PolychromeSprites {
+		addID(scene.PolychromeSprites[i].Tile.TextureID)
+	}
+	c.textureIDScratch = textureIDs
 
 	groups := c.resources.atlasTextureBindGroups
 	for textureID, cached := range groups {
-		if !slices.Contains(textureIDs, textureID) {
+		if _, ok := c.atlas.GetTextureInfo(textureID); !ok {
 			cached.bindGroup.Release()
 			delete(groups, textureID)
 		}
@@ -1395,16 +1414,22 @@ func (c *wgpuRendererCore) prepareTextureBindGroups(scene *gpui.Scene) {
 	}
 }
 
-func (c *wgpuRendererCore) drawInstances(instances *instanceBinding, pipeline gpu.RenderPipeline, r gpui.Range, pass gpu.RenderPass) {
+func (c *wgpuRendererCore) drawInstances(instances *instanceBinding, pipeline gpu.RenderPipeline, r gpui.Range, pass gpu.RenderPass, state *wgpuPassState) {
 	if r.Start >= r.End {
 		return
 	}
-	pass.SetPipeline(pipeline)
-	pass.SetBindGroup(1, instances.bindGroup, nil)
+	if state.pipeline != pipeline {
+		pass.SetPipeline(pipeline)
+		state.pipeline = pipeline
+	}
+	if state.instanceBG != instances.bindGroup {
+		pass.SetBindGroup(1, instances.bindGroup, nil)
+		state.instanceBG = instances.bindGroup
+	}
 	pass.Draw(4, uint32(r.End-r.Start), 0, instances.firstInstance+uint32(r.Start))
 }
 
-func (c *wgpuRendererCore) drawSprites(spriteInstances *instanceBinding, textureID gpui.AtlasTextureID, pipeline gpu.RenderPipeline, r gpui.Range, pass gpu.RenderPass) {
+func (c *wgpuRendererCore) drawSprites(spriteInstances *instanceBinding, textureID gpui.AtlasTextureID, pipeline gpu.RenderPipeline, r gpui.Range, pass gpu.RenderPass, state *wgpuPassState) {
 	if r.Start >= r.End {
 		return
 	}
@@ -1412,9 +1437,18 @@ func (c *wgpuRendererCore) drawSprites(spriteInstances *instanceBinding, texture
 	if !ok {
 		return
 	}
-	pass.SetPipeline(pipeline)
-	pass.SetBindGroup(1, spriteInstances.bindGroup, nil)
-	pass.SetBindGroup(2, texture.bindGroup, nil)
+	if state.pipeline != pipeline {
+		pass.SetPipeline(pipeline)
+		state.pipeline = pipeline
+	}
+	if state.instanceBG != spriteInstances.bindGroup {
+		pass.SetBindGroup(1, spriteInstances.bindGroup, nil)
+		state.instanceBG = spriteInstances.bindGroup
+	}
+	if state.textureBG != texture.bindGroup {
+		pass.SetBindGroup(2, texture.bindGroup, nil)
+		state.textureBG = texture.bindGroup
+	}
 	pass.Draw(4, uint32(r.End-r.Start), 0, spriteInstances.firstInstance+uint32(r.Start))
 }
 
@@ -1515,12 +1549,15 @@ func (c *wgpuRendererCore) writeInstanceBinding(label string, instanceOffset *ui
 }
 
 func (c *wgpuRendererCore) writePathTiles(scene *gpui.Scene, instanceOffset *uint64) (pathTileBinding, error) {
-	paintData := make([]gpui.PathPaint, 0, len(scene.Paths))
-	var curveData []gpui.PathCurve
-	var tileData []gpui.PathTile
+	paintData := c.pathPaintScratch[:0]
+	curveData := c.pathCurveScratch[:0]
+	tileData := c.pathTileScratch[:0]
 	for _, path := range scene.Paths {
 		path.AppendTo(&paintData, &curveData, &tileData)
 	}
+	c.pathPaintScratch = paintData
+	c.pathCurveScratch = curveData
+	c.pathTileScratch = tileData
 	paintBytes, curveBytes, tileBytes := instanceBytes(paintData), instanceBytes(curveData), instanceBytes(tileData)
 
 	reserved := c.instanceAllocationBound(paintBytes) + c.instanceAllocationBound(curveBytes) + c.instanceAllocationBound(tileBytes)

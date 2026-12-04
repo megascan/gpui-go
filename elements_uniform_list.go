@@ -32,7 +32,7 @@ func NewUniformList[R IntoElement, I ElementIDSource](id I, itemCount int, f fun
 		sizingBehavior:           ListSizingBehaviorAuto,
 		horizontalSizingBehavior: ListHorizontalSizingBehaviorFitList,
 		scrollHandle:             None[UniformListScrollHandle](),
-		interactivity:            Interactivity{sourceLocation: CallerSourceLocation(1)},
+		interactivity:            Interactivity{sourceLocation: debugCallerSourceLocation(1)},
 	}
 	l.interactivity.ElementID = Some(NewElementID(id))
 	l.interactivity.BaseStyle = baseStyle

@@ -128,6 +128,22 @@ func runExample() {
 | D-FEATURE | Cargo features are always compiled in or switched at run time, except the profiler (`-tags gpui_profiler`). |
 | D-TOKIO | `gpui_tokio` is not ported. Use `BackgroundExecutor.Spawn` for blocking work. |
 | D-HOTRELOAD | Hot reload is not ported. |
+| D-BORDERAA | An element's background and border are painted as one quad, so no background colour shows around the border. |
+| D-DEFAULTAA | `Antialias(false)` on any element, or `App.SetAntialias(false)` for the whole app, paints hard edges instead of anti-aliased ones. |
+| D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
+| D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
+| D-ELEMENTTRANSFORM | `Scale`, `Translate` and `TransformOrigin` transform any div at paint time; hit testing follows. |
+| D-FRAMEPACING | A visible window animates at the display refresh rate, focused or not, and a hidden window (minimized, occluded, on another workspace or virtual desktop) gets no frames. `InactiveFrameInterval`, `LowPowerFrameInterval` and `ThermalFrameInterval` default to None, so Low Power Mode and thermal pressure don't cap the rate either. |
+| D-PRESENCE | `NewPresence` animates an element out after it is removed, without taking input while it leaves. |
+| D-TOOLTIPOPTS | `TooltipOptions` adds focus-opened, Escape-dismissed tooltips anchored to their element, and a grace period for re-showing. |
+| D-SHADOWCLIP | `BoxShadow.ClipOutside()` keeps a drop shadow out from under its element, as in CSS. |
+| D-TABNAV | Tab and Shift-Tab move focus between tab stops when nothing else handles the key. `window.SetTabNavigation(false)` turns it off. |
+| D-FOCUSREVEAL | Keyboard focus changes scroll the focused element into view inside its scrolling divs; `window.ScrollIntoView(handle)` does it on demand, `ScrollPadding` on the container keeps a margin, `window.SetScrollFocusIntoView(false)` turns it off. |
+| D-RESIZEDONE | `window.ResizeThen(size, cx, applied)` resizes and calls back once the platform applied a size (or after `ResizeTimeout`), with the size the window got. |
+| D-HITBOXLISTENER | `window.OnHitboxMouseEvent(hitbox, listener)` is `OnMouseEvent` that runs only while the hitbox is hovered (clipped by its content mask, blocked by elements above). |
+| D-ANCHOREDPARENT | `Anchored.AttachToParent(corner)` attaches to the parent element's box without a wrapper or target bounds. |
+| D-ANCHOREDCLAMP | `Anchored.ClampToWindowWithMargin(edges)` keeps the element inside the window inset by the margin even when it does not overflow. |
+| D-TEXTTOOLTIP | `gpui.TextTooltip(text, style)` builds a text tooltip view for `Tooltip`/`HoverableTooltip`. |
 
 The full list, including platform- and renderer-level deviations that app code does not see, is in [PARITY.md section 5](../port/PARITY.md#5-deviations-and-limits) and the `docs/port/parity/*.md` area files.
 

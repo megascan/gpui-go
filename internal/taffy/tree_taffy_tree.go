@@ -122,15 +122,17 @@ func (m *slotMap[V]) clear() {
 
 type sparseSecondarySlot[V any] struct {
 	version uint32
-	value   *V
+	present bool
+	value   V
 }
 
 type sparseSecondaryMap[V any] struct {
-	slots map[uint32]*sparseSecondarySlot[V]
+	slots []sparseSecondarySlot[V]
+	count int
 }
 
 func newSparseSecondaryMapWithCapacity[V any](capacity int) sparseSecondaryMap[V] {
-	return sparseSecondaryMap[V]{slots: make(map[uint32]*sparseSecondarySlot[V], capacity)}
+	return sparseSecondaryMap[V]{slots: make([]sparseSecondarySlot[V], 0, capacity)}
 }
 
 func isOlderVersion(a, b uint32) bool {
@@ -141,39 +143,67 @@ func (m *sparseSecondaryMap[V]) insert(key keyData, value V) {
 	if key.idx == 0xffff_ffff {
 		return
 	}
-	if slot, ok := m.slots[key.idx]; ok {
+	idx := int(key.idx)
+	if idx >= len(m.slots) {
+		if idx < cap(m.slots) {
+			m.slots = m.slots[:idx+1]
+		} else {
+			grown := make([]sparseSecondarySlot[V], idx+1, max(idx+1, cap(m.slots)*2))
+			copy(grown, m.slots)
+			m.slots = grown
+		}
+	}
+	slot := &m.slots[idx]
+	if slot.present {
 		if slot.version == key.version {
-			*slot.value = value
+			slot.value = value
 			return
 		}
 		if isOlderVersion(key.version, slot.version) {
 			return
 		}
-		m.slots[key.idx] = &sparseSecondarySlot[V]{version: key.version, value: &value}
+		slot.version = key.version
+		slot.value = value
 		return
 	}
-	m.slots[key.idx] = &sparseSecondarySlot[V]{version: key.version, value: &value}
+	slot.version = key.version
+	slot.present = true
+	slot.value = value
+	m.count++
 }
 
 func (m *sparseSecondaryMap[V]) get(key keyData) *V {
-	if slot, ok := m.slots[key.idx]; ok && slot.version == key.version {
-		return slot.value
+	idx := int(key.idx)
+	if idx < len(m.slots) {
+		slot := &m.slots[idx]
+		if slot.present && slot.version == key.version {
+			return &slot.value
+		}
 	}
 	return nil
 }
 
 func (m *sparseSecondaryMap[V]) remove(key keyData) {
-	if slot, ok := m.slots[key.idx]; ok && slot.version == key.version {
-		delete(m.slots, key.idx)
+	idx := int(key.idx)
+	if idx < len(m.slots) {
+		slot := &m.slots[idx]
+		if slot.present && slot.version == key.version {
+			var zero V
+			slot.value = zero
+			slot.present = false
+			m.count--
+		}
 	}
 }
 
 func (m *sparseSecondaryMap[V]) clear() {
 	clear(m.slots)
+	m.slots = m.slots[:0]
+	m.count = 0
 }
 
 func (m *sparseSecondaryMap[V]) len() int {
-	return len(m.slots)
+	return m.count
 }
 
 func (m *sparseSecondaryMap[V]) getDisjointMut(keys []keyData) ([]*V, bool) {
@@ -181,16 +211,20 @@ func (m *sparseSecondaryMap[V]) getDisjointMut(keys []keyData) ([]*V, bool) {
 	i := 0
 	for i < len(keys) {
 		kd := keys[i]
-		slot, ok := m.slots[kd.idx]
-		if !ok || slot.version != kd.version {
+		idx := int(kd.idx)
+		if idx >= len(m.slots) {
 			break
 		}
-		ptrs = append(ptrs, slot.value)
+		slot := &m.slots[idx]
+		if !slot.present || slot.version != kd.version {
+			break
+		}
+		ptrs = append(ptrs, &slot.value)
 		slot.version ^= 1
 		i++
 	}
 	for _, k := range keys[:i] {
-		m.slots[k.idx].version ^= 1
+		m.slots[int(k.idx)].version ^= 1
 	}
 	if i == len(keys) {
 		return ptrs, true

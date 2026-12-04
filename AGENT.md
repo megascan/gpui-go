@@ -32,6 +32,17 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Git: branch feat/port (base dev); only exit/CI stages commit and push, only paths of stages with a `.done` file; never `git add -A`, force-push or Co-Authored-By. Apple/iOS paths first committed by M4-ci-macos, Windows by M4-ci-windows.
 - Known limits: L-GLYPH, L-JPEG, L-SVGTEXT, L-WGPUVER, L-WEBTHREADS (cite as `dev:L-x` / `n/a:L-x`).
 
+## Anti-aliasing
+- D-BORDERAA: `Style.Paint` paints background + border as one compositing quad; the post-content border pass runs only when content reaches the border ring. D-DEFAULTAA: `Style.Antialias` / `App.SetAntialias` opt-out, crisp flag carried in existing alignment words (no layout change). Any new anti-aliased edge in a shader goes through `edge_coverage(d, aliased)` in all of WGSL, HLSL and Metal; pixel tests in render/wgpu/antialias_test.go (headless GPU).
+
+## Frame pacing
+- Game-style pacing (D-FRAMEPACING): visible window = frames at exactly the display refresh, vsync-paced, focused or not; no fixed caps (inactive, Low Power, thermal all default None). Hidden window = no frames, no per-vblank wakeups: core skips the frame handler and flush `ScheduleFrame` while `Window.visibility` is Hidden and reschedules on becoming visible.
+- Backends: Wayland Mailbox + one draw per wl frame callback, parks while suspended (D-WLHIDDENPARK); X11 Fifo + on-demand refresh timer at the window's CRTC rate (D-X11REFRESH, D-X11IDLE), Hidden also on `_NET_WM_STATE_HIDDEN` (D-X11HIDDEN); Windows DwmFlush vsync thread invalidates only windows that asked for a frame and sleeps when none did, Hidden also when DWM-cloaked (D-WINIDLE, D-WINCLOAK); macOS display link stopped on occlusion; web rAF.
+- Platforms park idle windows only through `ScheduleFrame` / `FrameWaker`; any new backend must implement both or it never wakes. Measure with `examples/frame_pacing` (logs fps per second).
+
+## Go-only packages
+- `textinput/`: single-line text input (TextInput view + pure Model). Not a port: no parity rows, imports only `gpui`, `a11y`, `scheduler` and go-text's segmenter. Guide docs/guide/text-input.md, example examples/text_input, debt TEXTINPUT.
+
 ## State after M0-exit
 - Headless core complete: root package, scheduler, sumtree, collections, gpuiutil, refineable, a11y, jsonschema, internal/{taffy,lyon,etagere}. M0 parity rows are done / dev / n/a or `blocked:<M3 stage>` (profiler journal/hang, bench context, root capture, inspector reflection).
 - `stubs.go` holds only profiler-hang, journal, debug-overlay and visual-test symbols; M3-root-capture deletes it.
