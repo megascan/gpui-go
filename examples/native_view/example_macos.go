@@ -460,7 +460,7 @@ func (e *Example) Render(window *gpui.Window, cx *gpui.Context[Example]) gpui.In
 				MinW0().
 				HFull().
 				When(e.webViewVisible, func(this *gpui.Div) *gpui.Div {
-					return this.Child(e.webView)
+					return this.Child(e.webView.Clone())
 				}),
 		).
 		When(e.focusBeforePalette.IsSome(), func(this *gpui.Div) *gpui.Div {

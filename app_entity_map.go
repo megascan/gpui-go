@@ -563,6 +563,11 @@ func (a AnyEntity) Release() {
 	dropEntityHandle(h.entityID, h.entityMap, h.handleID)
 }
 
+// DropElementState releases this handle when evicted from element state.
+func (a AnyEntity) DropElementState() {
+	a.Release()
+}
+
 // Entity is a strong, well-typed handle to a struct which is managed by GPUI.
 type Entity[T any] struct {
 	AnyEntity
@@ -593,6 +598,11 @@ func (e Entity[T]) Clone() Entity[T] {
 // Release drops this handle; see AnyEntity.Release.
 func (e Entity[T]) Release() {
 	e.AnyEntity.Release()
+}
+
+// DropElementState releases this handle when evicted from element state.
+func (e Entity[T]) DropElementState() {
+	e.Release()
 }
 
 // Downgrade returns a non-retaining weak handle to this entity.

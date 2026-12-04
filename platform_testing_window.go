@@ -508,10 +508,15 @@ func (w *TestWindow) Capslock() Capslock {
 	return Capslock{}
 }
 
-// SetInputHandler stores the input handler.
+// SetInputHandler stores the input handler, releasing any previously installed handler.
 func (w *TestWindow) SetInputHandler(inputHandler *PlatformInputHandler) {
-	w.lock().inputHandler = inputHandler
+	s := w.lock()
+	old := s.inputHandler
+	s.inputHandler = inputHandler
 	w.unlock()
+	if old != nil && old != inputHandler {
+		old.release()
+	}
 }
 
 // TakeInputHandler removes and returns the input handler.

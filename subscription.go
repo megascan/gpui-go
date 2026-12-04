@@ -310,6 +310,11 @@ func (s Subscription) Unsubscribe() {
 	}
 }
 
+// DropElementState unsubscribes when evicted from element state.
+func (s Subscription) DropElementState() {
+	s.Unsubscribe()
+}
+
 // SubscriptionJoin joins two subscriptions into a single subscription. Detach detaches both.
 func SubscriptionJoin(subscriptionA, subscriptionB Subscription) Subscription {
 	aUnsubscribe := subscriptionA.take()

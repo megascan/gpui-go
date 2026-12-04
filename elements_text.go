@@ -799,6 +799,13 @@ type InteractiveTextState struct {
 	longPressTooltipActive *bool
 }
 
+// DropElementState releases the element's active tooltip when evicted from element state.
+func (s *InteractiveTextState) DropElementState() {
+	if s.activeTooltip != nil {
+		s.activeTooltip.set(None[activeTooltipState]())
+	}
+}
+
 func newInteractiveTextState() InteractiveTextState {
 	return InteractiveTextState{
 		mouseDownIndex:         new(Option[int]),

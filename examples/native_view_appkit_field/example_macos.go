@@ -185,7 +185,7 @@ func (e *Example) Render(_ *gpui.Window, _ *gpui.Context[Example]) gpui.IntoElem
 				P(gpui.Px(8.)).
 				ChildText(fmt.Sprintf("Keyboard input is with %s.", keyboardInput)),
 		).
-		Child(gpui.NewDiv().Flex1().Child(e.webView))
+		Child(gpui.NewDiv().Flex1().Child(e.webView.Clone()))
 }
 
 func nsString(text string) objc.ID {

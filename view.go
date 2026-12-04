@@ -94,6 +94,11 @@ func (v AnyView) Release() {
 	v.entity.Release()
 }
 
+// DropElementState releases this handle when evicted from element state.
+func (v AnyView) DropElementState() {
+	v.Release()
+}
+
 // Equal reports whether both handles refer to the same entity.
 func (v AnyView) Equal(other AnyView) bool {
 	return v.entity.EntityID() == other.entity.EntityID()
