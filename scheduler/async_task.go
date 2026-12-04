@@ -17,13 +17,14 @@ type taskImpl interface {
 }
 
 type header struct {
-	mu       sync.Mutex
-	state    uint8
-	awaiter  Waker
-	meta     RunnableMeta
-	schedule func(*Runnable)
-	cx       *Context
-	impl     taskImpl
+	mu            sync.Mutex
+	state         uint8
+	usesCoroutine bool
+	awaiter       Waker
+	meta          RunnableMeta
+	schedule      func(*Runnable)
+	cx            *Context
+	impl          taskImpl
 }
 
 type taskWaker struct {
@@ -110,9 +111,22 @@ func (r *Runnable) Waker() Waker {
 	return taskWaker{h: r.h}
 }
 
+// UsesCoroutine reports whether running or dropping this runnable may create or resume an
+// iter.Pull coroutine. Main-thread dispatchers defer coroutine runnables during nested native
+// modal loops while running non-coroutine runnables immediately.
+func (r *Runnable) UsesCoroutine() bool {
+	if r.h == nil {
+		panic("scheduler: Runnable used after Run or Close")
+	}
+	return r.h.usesCoroutine
+}
+
 // Schedule hands the runnable to the task's schedule function.
 func (r *Runnable) Schedule() {
 	h := r.take()
+	if h.schedule == nil {
+		panic("scheduler: Runnable has no schedule function")
+	}
 	h.schedule(&Runnable{h: h})
 }
 
@@ -234,12 +248,51 @@ type AsyncTask[T any] struct {
 	raw *rawTask[T]
 }
 
+type callbackTask struct {
+	fn func()
+}
+
+func (t *callbackTask) poll(*Context) bool {
+	fn := t.fn
+	t.fn = nil
+	if fn != nil {
+		fn()
+	}
+	return true
+}
+
+func (t *callbackTask) dropFuture() {
+	t.fn = nil
+}
+
+func (t *callbackTask) dropOutput() {}
+
+// NewCallbackRunnable returns a one-shot Runnable that runs fn directly without creating or
+// resuming an iter.Pull coroutine. Its UsesCoroutine method returns false.
+func NewCallbackRunnable(fn func()) *Runnable {
+	return newCallbackRunnable(newRunnableMeta(CallerLocation(1)), fn, nil)
+}
+
+func newCallbackRunnable(meta RunnableMeta, fn func(), schedule func(*Runnable)) *Runnable {
+	task := &callbackTask{fn: fn}
+	h := &header{
+		state:         stateScheduled,
+		usesCoroutine: false,
+		meta:          meta,
+		schedule:      schedule,
+		impl:          task,
+	}
+	h.cx = NewContext(taskWaker{h: h})
+	return &Runnable{h: h}
+}
+
 // SpawnAsyncTask creates a task for future whose runnables go to schedule
 // (async_task::Builder::metadata(meta).spawn). The returned runnable must be scheduled or run
 // to start the task.
 func SpawnAsyncTask[T any](meta RunnableMeta, future Future[T], schedule func(*Runnable)) (*Runnable, *AsyncTask[T]) {
 	raw := &rawTask[T]{future: future}
 	raw.state = stateScheduled | stateTask
+	raw.usesCoroutine = true
 	raw.meta = meta
 	raw.schedule = schedule
 	raw.impl = raw

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"time"
 	"unicode"
 	"unicode/utf16"
 	"unsafe"
@@ -325,17 +326,51 @@ func (w *WindowsWindowInner) handleSizeMoveLoopExit(handle HWND) msgResult {
 
 func (w *WindowsWindowInner) handleTimerMsg(handle HWND, wparam win32.WPARAM) msgResult {
 	if uintptr(wparam) == sizeMoveLoopTimerID {
-		if scheduler.CallbackDepth() == foregroundCallbackDepth {
-			for runnable, err := range w.mainReceiver.Clone().TryIter() {
-				if err != nil {
-					break
-				}
-				WindowsDispatcherExecuteRunnable(runnable)
-			}
-		}
+		w.drainModalForegroundTasks()
 		return w.handlePaintMsg(handle)
 	}
 	return unhandled
+}
+
+func (w *WindowsWindowInner) drainModalForegroundTasks() {
+	if w.dispatcher == nil {
+		return
+	}
+	if gpui.AppBorrowed() {
+		w.dispatcher.ForegroundDeferred.Store(true)
+		return
+	}
+	allowCoroutines := scheduler.CallbackDepth() == foregroundCallbackDepth
+	start := time.Now()
+	for time.Since(start) < mainTaskTimeout {
+		runnable, ok := w.dispatcher.popDeferredForeground(allowCoroutines)
+		if !ok {
+			break
+		}
+		if gpui.AppBorrowed() {
+			w.dispatcher.deferForegroundTask(runnable)
+			return
+		}
+		WindowsDispatcherExecuteRunnable(runnable)
+	}
+	for time.Since(start) < mainTaskTimeout {
+		runnable, ok, err := w.mainReceiver.TryPop()
+		if err != nil || !ok {
+			break
+		}
+		if gpui.AppBorrowed() {
+			w.dispatcher.deferForegroundTask(runnable)
+			return
+		}
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			w.dispatcher.deferForegroundTask(runnable)
+			continue
+		}
+		WindowsDispatcherExecuteRunnable(runnable)
+	}
+	if w.dispatcher.hasDeferredForeground() {
+		w.dispatcher.ForegroundDeferred.Store(true)
+	}
 }
 
 func (w *WindowsWindowInner) handlePaintMsg(handle HWND) msgResult {
@@ -824,14 +859,13 @@ func (w *WindowsWindowInner) handleActivateMsg(wparam win32.WPARAM) msgResult {
 		}
 	}
 
-	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.executor.DispatchCallback(func() {
 		if fn := w.state.callbacks.activeStatusChange; fn != nil && !w.state.released {
 			w.state.callbacks.activeStatusChange = nil
 			fn(activated)
 			w.state.callbacks.activeStatusChange = fn
 		}
-		return struct{}{}, nil
-	}).Detach()
+	})
 
 	return unhandled
 }
@@ -915,14 +949,13 @@ func (w *WindowsWindowInner) handleDisplayChangeMsg(handle HWND) msgResult {
 
 func (w *WindowsWindowInner) setDisplay(display *WindowsDisplay) {
 	w.state.display = display
-	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.executor.DispatchCallback(func() {
 		if callback := w.state.callbacks.displayChanged; callback != nil && !w.state.released {
 			w.state.callbacks.displayChanged = nil
 			callback()
 			w.state.callbacks.displayChanged = callback
 		}
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 func (w *WindowsWindowInner) handleHitTestMsg(handle HWND, lparam win32.LPARAM) msgResult {
@@ -1195,10 +1228,10 @@ func (w *WindowsWindowInner) reportVisibility() {
 	if w.state.lastVisibility.IsNone() {
 		return
 	}
-	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.executor.DispatchCallback(func() {
 		visibility := w.visibility()
 		if w.state.lastVisibility == gpui.Some(visibility) {
-			return struct{}{}, nil
+			return
 		}
 		w.state.lastVisibility = gpui.Some(visibility)
 		if callback := w.state.callbacks.visibilityChange; callback != nil && !w.state.released {
@@ -1206,8 +1239,7 @@ func (w *WindowsWindowInner) reportVisibility() {
 			callback(visibility)
 			w.state.callbacks.visibilityChange = callback
 		}
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 func (w *WindowsWindowInner) handleGpuiEvents(handle HWND, message uint32, wparam win32.WPARAM, lparam win32.LPARAM) msgResult {

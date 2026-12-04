@@ -738,3 +738,84 @@ func TestExecutor_SpawnRealtimePanicIsIsolated(t *testing.T) {
 	}
 	check()
 }
+
+func TestExecutor_CallbackRunnableUsesCoroutineFalse(t *testing.T) {
+	ran := 0
+	r := NewCallbackRunnable(func() {
+		ran++
+	})
+	if r.UsesCoroutine() {
+		t.Fatal("NewCallbackRunnable must report UsesCoroutine() == false")
+	}
+	if r.Metadata().Location.File() == "" {
+		t.Fatal("NewCallbackRunnable missing caller location")
+	}
+	if rescheduled := r.Run(); rescheduled {
+		t.Fatal("callback runnable must not reschedule")
+	}
+	if ran != 1 {
+		t.Fatalf("ran = %d, want 1", ran)
+	}
+
+	closedRan := false
+	closed := NewCallbackRunnable(func() {
+		closedRan = true
+	})
+	if closed.UsesCoroutine() {
+		t.Fatal("NewCallbackRunnable must report UsesCoroutine() == false")
+	}
+	closed.Close()
+	closed.Close()
+	if closedRan {
+		t.Fatal("Close must drop callback without running it")
+	}
+}
+
+func TestExecutor_AsyncTaskUsesCoroutineTrue(t *testing.T) {
+	asyncFuture := Async(func(*Scope) struct{} {
+		return struct{}{}
+	})
+	r1, task1 := SpawnAsyncTask(NewRunnableMetaWithCallersLocation(), asyncFuture, func(*Runnable) {})
+	if !r1.UsesCoroutine() {
+		t.Fatal("Async task runnable must report UsesCoroutine() == true")
+	}
+	r1.Close()
+	task1.Cancel()
+
+	pollFuture := PollFn(func(*Context) (struct{}, bool) {
+		return struct{}{}, true
+	})
+	r2, task2 := SpawnAsyncTask(NewRunnableMetaWithCallersLocation(), pollFuture, func(*Runnable) {})
+	if !r2.UsesCoroutine() {
+		t.Fatal("arbitrary Future runnable must default to UsesCoroutine() == true")
+	}
+	r2.Close()
+	task2.Cancel()
+}
+
+func TestExecutor_LocalExecutorDispatchCallback(t *testing.T) {
+	s := newFIFOScheduler()
+	var captured []*Runnable
+	executor := NewLocalExecutor(NewSessionID(0), s, func(r *Runnable) {
+		captured = append(captured, r)
+	})
+	var order []int
+	executor.DispatchCallback(func() {
+		order = append(order, 1)
+	})
+	executor.ToSend().DispatchCallback(func() {
+		order = append(order, 2)
+	})
+	if len(captured) != 2 {
+		t.Fatalf("dispatched %d runnables, want 2", len(captured))
+	}
+	for i, r := range captured {
+		if r.UsesCoroutine() {
+			t.Fatalf("runnable %d reported UsesCoroutine() == true", i)
+		}
+		r.Run()
+	}
+	if len(order) != 2 || order[0] != 1 || order[1] != 2 {
+		t.Fatalf("order = %v, want [1 2]", order)
+	}
+}

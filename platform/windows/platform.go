@@ -317,6 +317,7 @@ func (p *WindowsPlatform) generateCreationInfo() WindowCreationInfo {
 		dropTargetHelper:         p.dropTargetHelper,
 		validationNumber:         p.inner.validationNumber,
 		mainReceiver:             p.inner.mainReceiver,
+		dispatcher:               p.inner.dispatcher,
 		platformWindowHandle:     p.handle,
 		disableDirectComposition: p.disableDirectComposition,
 		directxDevices:           p.inner.state.directxDevices,
@@ -628,10 +629,9 @@ func (p *WindowsPlatform) Run(onFinishLaunching func()) {
 
 // Quit posts WM_QUIT from the foreground executor.
 func (p *WindowsPlatform) Quit() {
-	p.ForegroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
+	p.ForegroundExecutor().DispatchCallback(func() {
 		win32.PostQuitMessage(0)
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 // SetInitialWindowing sets the windowing mode Run starts in.
@@ -715,7 +715,7 @@ func (p *WindowsPlatform) Restart(binaryPath gpui.Option[string], arguments []st
 		return
 	}
 	arguments = slices.Clone(arguments)
-	p.foregroundExecutor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+	p.foregroundExecutor.DispatchCallback(func() {
 		command := gpuiutil.NewStdCommand(powershell, "-command", restartScript)
 		command.Env = append(os.Environ(),
 			"ZED_RESTART_PID="+strconv.Itoa(pid),
@@ -724,11 +724,10 @@ func (p *WindowsPlatform) Restart(binaryPath gpui.Option[string], arguments []st
 		)
 		if err := command.Start(); err != nil {
 			slog.Error(fmt.Sprintf("failed to spawn restart script: %v", err))
-			return struct{}{}, nil
+			return
 		}
 		win32.PostQuitMessage(0)
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 // Activate does nothing on Windows.
@@ -1404,51 +1403,100 @@ func (i *windowsPlatformInner) closeOneWindow(targetWindow HWND) bool {
 const mainTaskTimeout = 10 * time.Millisecond
 
 func (i *windowsPlatformInner) runForegroundTask() gpui.Option[uintptr] {
-	if scheduler.CallbackDepth() != foregroundCallbackDepth {
+	if gpui.AppBorrowed() {
 		i.dispatcher.ForegroundDeferred.Store(true)
+		i.dispatcher.WakePosted.Store(false)
 		return gpui.Some[uintptr](0)
 	}
+	allowCoroutines := scheduler.CallbackDepth() == foregroundCallbackDepth
 	start := time.Now()
+	timedOut := func() bool {
+		if time.Since(start) < mainTaskTimeout {
+			return false
+		}
+		slog.Debug("foreground task timeout reached")
+		if allowCoroutines {
+			var msg win32.MSG
+			processMessage := func(msg *win32.MSG) {
+				if !i.translateAccelerator(msg) {
+					win32.TranslateMessage(msg)
+					win32.DispatchMessageW(msg)
+				}
+			}
+			peekMsg := func(msg *win32.MSG, msgKind uint32) bool {
+				return win32.PeekMessageW(msg, 0, 0, 0, win32.PM_REMOVE|msgKind)
+			}
+			if peekMsg(&msg, win32.PM_QS_PAINT) {
+				processMessage(&msg)
+			}
+			for peekMsg(&msg, win32.PM_QS_INPUT) {
+				processMessage(&msg)
+			}
+		}
+		if err := win32.PostMessageW(i.dispatcher.PlatformWindowHandle.AsRaw(), WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD, win32.WPARAM(i.validationNumber), 0); err != nil {
+			i.dispatcher.WakePosted.Store(false)
+		}
+		return true
+	}
+	runOrDefer := func(runnable gpui.RunnableVariant) bool {
+		if gpui.AppBorrowed() {
+			i.dispatcher.deferForegroundTask(runnable)
+			i.dispatcher.WakePosted.Store(false)
+			return false
+		}
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			i.dispatcher.deferForegroundTask(runnable)
+			return true
+		}
+		WindowsDispatcherExecuteRunnable(runnable)
+		return true
+	}
 tasks:
 	for {
 		for {
-			if time.Since(start) >= mainTaskTimeout {
-				slog.Debug("foreground task timeout reached")
-				var msg win32.MSG
-				processMessage := func(msg *win32.MSG) {
-					if !i.translateAccelerator(msg) {
-						win32.TranslateMessage(msg)
-						win32.DispatchMessageW(msg)
-					}
-				}
-				peekMsg := func(msg *win32.MSG, msgKind uint32) bool {
-					return win32.PeekMessageW(msg, 0, 0, 0, win32.PM_REMOVE|msgKind)
-				}
-				if peekMsg(&msg, win32.PM_QS_PAINT) {
-					processMessage(&msg)
-				}
-				for peekMsg(&msg, win32.PM_QS_INPUT) {
-					processMessage(&msg)
-				}
-				if err := win32.PostMessageW(i.dispatcher.PlatformWindowHandle.AsRaw(), WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD, win32.WPARAM(i.validationNumber), 0); err != nil {
-					i.dispatcher.WakePosted.Store(false)
-				}
+			if timedOut() {
+				break tasks
+			}
+			runnable, ok := i.dispatcher.popDeferredForeground(allowCoroutines)
+			if !ok {
+				break
+			}
+			if !runOrDefer(runnable) {
+				break tasks
+			}
+		}
+		for {
+			if timedOut() {
 				break tasks
 			}
 			runnable, ok, err := i.mainReceiver.TryPop()
 			if err != nil || !ok {
 				break
 			}
-			WindowsDispatcherExecuteRunnable(runnable)
+			if !runOrDefer(runnable) {
+				break tasks
+			}
 		}
 
 		i.dispatcher.WakePosted.Store(false)
+		if runnable, ok := i.dispatcher.popDeferredForeground(allowCoroutines); ok {
+			i.dispatcher.WakePosted.Store(true)
+			if !runOrDefer(runnable) {
+				break tasks
+			}
+			continue
+		}
 		runnable, ok, err := i.mainReceiver.TryPop()
 		if err != nil || !ok {
+			if i.dispatcher.hasDeferredForeground() {
+				i.dispatcher.ForegroundDeferred.Store(true)
+			}
 			break tasks
 		}
 		i.dispatcher.WakePosted.Store(true)
-		WindowsDispatcherExecuteRunnable(runnable)
+		if !runOrDefer(runnable) {
+			break tasks
+		}
 	}
 	return gpui.Some[uintptr](0)
 }
@@ -1530,6 +1578,7 @@ type WindowCreationInfo struct {
 	dropTargetHelper         *IDropTargetHelper
 	validationNumber         uintptr
 	mainReceiver             *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
+	dispatcher               *WindowsDispatcher
 	platformWindowHandle     HWND
 	disableDirectComposition bool
 	directxDevices           *DirectXDevices

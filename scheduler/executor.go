@@ -64,6 +64,17 @@ func (e LocalExecutor) SpawnWithDispatch[T any](body func(s *Scope) (T, error), 
 	return spawnTask(newRunnableMeta(CallerLocation(1)), body, dispatch)
 }
 
+// DispatchCallback enqueues fn to run directly on this executor's goroutine without an
+// iter.Pull coroutine.
+func (e LocalExecutor) DispatchCallback(fn func()) {
+	e.DispatchCallbackAt(CallerLocation(1), fn)
+}
+
+// DispatchCallbackAt is DispatchCallback with an explicit spawn location.
+func (e LocalExecutor) DispatchCallbackAt(location Location, fn func()) {
+	e.dispatch(newCallbackRunnable(newRunnableMeta(location), fn, e.schedule()))
+}
+
 // BlockOn drives future to completion through the scheduler's Block, without running other
 // tasks of this session.
 func (e LocalExecutor) BlockOn[T any](future Future[T]) T {
@@ -139,6 +150,18 @@ func (e SendLocalExecutor) Spawn[T any](body func(s *Scope) (T, error)) *Task[T]
 func (e SendLocalExecutor) SpawnAt[T any](location Location, body func(s *Scope) (T, error)) *Task[T] {
 	dispatch := e.dispatch
 	return spawnTask(newRunnableMeta(location), body, func(runnable *Runnable) { dispatch(runnable) })
+}
+
+// DispatchCallback enqueues fn to run directly on the original executor's goroutine without an
+// iter.Pull coroutine.
+func (e SendLocalExecutor) DispatchCallback(fn func()) {
+	e.DispatchCallbackAt(CallerLocation(1), fn)
+}
+
+// DispatchCallbackAt is DispatchCallback with an explicit spawn location.
+func (e SendLocalExecutor) DispatchCallbackAt(location Location, fn func()) {
+	dispatch := e.dispatch
+	dispatch(newCallbackRunnable(newRunnableMeta(location), fn, func(runnable *Runnable) { dispatch(runnable) }))
 }
 
 func boxDedicated[T any](f func(executor LocalExecutor, s *Scope) (T, error)) func(executor LocalExecutor, s *Scope) (any, error) {

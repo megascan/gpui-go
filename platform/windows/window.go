@@ -98,6 +98,7 @@ type WindowsWindowInner struct {
 	executor             gpui.ForegroundExecutor
 	validationNumber     uintptr
 	mainReceiver         *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
+	dispatcher           *WindowsDispatcher
 	platformWindowHandle HWND
 	parentHwnd           HWND
 }
@@ -258,6 +259,7 @@ func newWindowsWindowInner(context *windowCreateContext, hwnd HWND, cs *win32.CR
 		executor:             context.executor,
 		validationNumber:     context.validationNumber,
 		mainReceiver:         context.mainReceiver.Clone(),
+		dispatcher:           context.dispatcher,
 		platformWindowHandle: context.platformWindowHandle,
 		systemSettings:       NewWindowsSystemSettings(),
 		parentHwnd:           context.parentHwnd,
@@ -265,7 +267,7 @@ func newWindowsWindowInner(context *windowCreateContext, hwnd HWND, cs *win32.CR
 }
 
 func (w *WindowsWindowInner) toggleFullscreen() {
-	w.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.executor.DispatchCallback(func() {
 		var target styleAndBounds
 		if state, ok := w.state.fullscreen.Take().Get(); ok {
 			target = state
@@ -298,8 +300,7 @@ func (w *WindowsWindowInner) toggleFullscreen() {
 		setNonRudeHwnd(w.hwnd, !w.state.isFullscreen())
 		setWindowLong(w.hwnd, win32.GWL_STYLE, int(target.style))
 		logIfErr(win32.SetWindowPos(w.hwnd, 0, target.x, target.y, target.cx, target.cy, win32.SWP_FRAMECHANGED|win32.SWP_NOACTIVATE|win32.SWP_NOZORDER))
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 func (w *WindowsWindowInner) setWindowPlacement() error {
@@ -361,6 +362,7 @@ type windowCreateContext struct {
 	dropTargetHelper         *IDropTargetHelper
 	validationNumber         uintptr
 	mainReceiver             *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
+	dispatcher               *WindowsDispatcher
 	platformWindowHandle     HWND
 	appearance               gpui.WindowAppearance
 	disableDirectComposition bool
@@ -459,6 +461,7 @@ func NewWindowsWindow(handle gpui.AnyWindowHandle, params gpui.WindowParams, cre
 		dropTargetHelper:         creationInfo.dropTargetHelper,
 		validationNumber:         creationInfo.validationNumber,
 		mainReceiver:             creationInfo.mainReceiver,
+		dispatcher:               creationInfo.dispatcher,
 		platformWindowHandle:     creationInfo.platformWindowHandle,
 		appearance:               appearance,
 		disableDirectComposition: creationInfo.disableDirectComposition,
@@ -601,12 +604,11 @@ func (w *WindowsWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	bounds := gpui.NewBounds(w.Bounds().Origin, size).ToDevicePixels(w.ScaleFactor())
 	rect := calculateWindowRect(bounds, &w.inner.state.borderOffset)
 
-	w.inner.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.inner.executor.DispatchCallback(func() {
 		if err := win32.SetWindowPos(hwnd, 0, int32(bounds.Origin.X), int32(bounds.Origin.Y), rect.Right-rect.Left, rect.Bottom-rect.Top, win32.SWP_NOMOVE); err != nil {
 			gpuiutil.LogErr(fmt.Errorf("unable to set window content size: %w", err))
 		}
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 // ScaleFactor returns the window's DPI scale.
@@ -791,7 +793,7 @@ func showTaskDialog(handle HWND, level gpui.PromptLevel, msg string, detail gpui
 func (w *WindowsWindow) Activate() {
 	hwnd := w.inner.hwnd
 	this := w.inner
-	w.inner.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.inner.executor.DispatchCallback(func() {
 		logIfErr(this.setWindowPlacement())
 
 		if win32.IsIconic(hwnd) {
@@ -810,8 +812,7 @@ func (w *WindowsWindow) Activate() {
 		win32.SendInput(inputs)
 
 		win32.SetForegroundWindow(hwnd)
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 // RequestAttention flashes the window when it is not active.
@@ -821,7 +822,7 @@ func (w *WindowsWindow) RequestAttention() {
 	}
 
 	hwnd := w.inner.hwnd
-	w.inner.executor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+	w.inner.executor.DispatchCallback(func() {
 		info := win32.FLASHWINFO{
 			CbSize:    uint32(unsafe.Sizeof(win32.FLASHWINFO{})),
 			Hwnd:      hwnd,
@@ -830,8 +831,7 @@ func (w *WindowsWindow) RequestAttention() {
 			DwTimeout: 0,
 		}
 		logLastError(win32.FlashWindowEx(&info), "FlashWindowEx")
-		return struct{}{}, nil
-	}).Detach()
+	})
 }
 
 // IsActive reports whether the window is the active window.

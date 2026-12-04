@@ -204,3 +204,124 @@ func TestDispatcher_DispatchAfterCoroutine(t *testing.T) {
 		t.Fatal("coroutine did not finish")
 	}
 }
+
+func TestDispatcher_NestedLoopRunsCallbackAndDefersCoroutine(t *testing.T) {
+	prevDepth := callbackDepth
+	prevSchedule := scheduleRetry
+	prevDeferred := deferredMain
+	prevPending := deferredRetryPending
+	t.Cleanup(func() {
+		for _, r := range deferredMain {
+			r.Close()
+		}
+		deferredMain = prevDeferred
+		deferredRetryPending = prevPending
+		callbackDepth = prevDepth
+		scheduleRetry = prevSchedule
+	})
+	deferredMain = nil
+	deferredRetryPending = false
+
+	depth := 2
+	retries := 0
+	callbackDepth = func() int { return depth }
+	scheduleRetry = func() { retries++ }
+
+	coroRan := false
+	coroFuture := scheduler.Async(func(*scheduler.Scope) struct{} {
+		coroRan = true
+		return struct{}{}
+	})
+	coroRunnable, coroTask := scheduler.SpawnAsyncTask(scheduler.NewRunnableMetaWithCallersLocation(), coroFuture, func(*scheduler.Runnable) {})
+	coroTask.Detach()
+
+	handleMainRunnable(coroRunnable)
+	if coroRan {
+		t.Fatal("coroutine runnable executed inside nested callback depth")
+	}
+	if len(deferredMain) != 1 {
+		t.Fatalf("len(deferredMain) = %d, want 1", len(deferredMain))
+	}
+	if retries != 1 {
+		t.Fatalf("retries = %d, want 1", retries)
+	}
+
+	cbRan := false
+	cbRunnable := scheduler.NewCallbackRunnable(func() {
+		cbRan = true
+	})
+	handleMainRunnable(cbRunnable)
+	if !cbRan {
+		t.Fatal("non-coroutine callback did not execute immediately inside nested callback depth")
+	}
+	if coroRan {
+		t.Fatal("coroutine runnable executed while running non-coroutine callback at nested depth")
+	}
+	if len(deferredMain) != 1 {
+		t.Fatalf("len(deferredMain) = %d, want 1", len(deferredMain))
+	}
+
+	retryDeferredMain()
+	if coroRan {
+		t.Fatal("retryDeferredMain executed coroutine at nested depth")
+	}
+	if retries != 2 {
+		t.Fatalf("retries = %d, want 2", retries)
+	}
+
+	depth = foregroundCallbackDepth
+	retryDeferredMain()
+	if !coroRan {
+		t.Fatal("deferred coroutine did not run once depth returned to top level")
+	}
+	if len(deferredMain) != 0 {
+		t.Fatalf("len(deferredMain) = %d, want 0", len(deferredMain))
+	}
+}
+
+func TestDispatcher_NestedLoopDefersCallbackWhileAppBorrowed(t *testing.T) {
+	prevDepth := callbackDepth
+	prevSchedule := scheduleRetry
+	prevDeferred := deferredMain
+	prevPending := deferredRetryPending
+	t.Cleanup(func() {
+		for _, r := range deferredMain {
+			r.Close()
+		}
+		deferredMain = prevDeferred
+		deferredRetryPending = prevPending
+		callbackDepth = prevDepth
+		scheduleRetry = prevSchedule
+	})
+	deferredMain = nil
+	deferredRetryPending = false
+
+	callbackDepth = func() int { return 2 }
+	retries := 0
+	scheduleRetry = func() { retries++ }
+
+	var cell gpui.AppCell
+	borrow := cell.BorrowMut()
+
+	cbRan := false
+	handleMainRunnable(scheduler.NewCallbackRunnable(func() {
+		cbRan = true
+	}))
+	if cbRan {
+		borrow.Release()
+		t.Fatal("callback ran while App was borrowed")
+	}
+	if len(deferredMain) != 1 || retries != 1 {
+		borrow.Release()
+		t.Fatalf("deferred = %d, retries = %d, want 1, 1", len(deferredMain), retries)
+	}
+
+	borrow.Release()
+	retryDeferredMain()
+	if !cbRan {
+		t.Fatal("callback did not run once App borrow ended at nested depth")
+	}
+	if len(deferredMain) != 0 {
+		t.Fatalf("len(deferredMain) = %d, want 0", len(deferredMain))
+	}
+}

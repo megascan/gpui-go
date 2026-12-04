@@ -1923,15 +1923,14 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 		windowID := handle.WindowID()
 		closeCx := cx.ToAsync()
 		platformWindow.OnClose(func() {
-			closeCx.Spawn(func(cx *AsyncApp) (struct{}, error) {
-				cx.Update(func(cx *App) {
+			closeCx.ForegroundExecutor().DispatchCallback(func() {
+				closeCx.Update(func(cx *App) {
 					if cx.windows.containsKey(windowID) {
 						logErrContext(handle.Update(cx, func(_ AnyView, window *Window, _ *App) { window.RemoveWindow() }), "handling close for window %#v", windowID)
 					}
 					SystemWindowTabControllerRemoveTab(cx, windowID)
 				})
-				return struct{}{}, nil
-			}).Detach()
+			})
 		})
 	}
 	{
@@ -2124,10 +2123,9 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 		foregroundExecutor := appearanceCx.ForegroundExecutor()
 		platformWindow.OnAppearanceChanged(func() {
 			taskCx := appearanceCx.clone()
-			foregroundExecutor.Spawn(func(*scheduler.Scope) (struct{}, error) {
+			foregroundExecutor.DispatchCallback(func() {
 				logErrContext(handle.Update(taskCx, func(_ AnyView, window *Window, cx *App) { window.appearanceChanged(cx) }), "handling appearance change for window %#v", handle.WindowID())
-				return struct{}{}, nil
-			}).Detach()
+			})
 		})
 	}
 	{
