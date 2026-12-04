@@ -1,0 +1,244 @@
+package ui
+
+import (
+	"testing"
+
+	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
+)
+
+func simulateKeyPress(cx *gpui.VisualTestContext, key string) {
+	ks := gpui.Keystroke{Key: key}
+	cx.SimulateEvent(gpui.KeyDownEvent{Keystroke: ks})
+	cx.SimulateEvent(gpui.KeyUpEvent{Keystroke: ks})
+}
+
+func findA11yNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if l, ok := entry.Node.Label(); ok && l == label {
+			return entry.ID, entry.Node, true
+		}
+	}
+	return 0, a11y.Node{}, false
+}
+
+func findA11yNodeByRole(update a11y.TreeUpdate, role a11y.Role) (a11y.NodeID, a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if entry.Node.Role() == role {
+			return entry.ID, entry.Node, true
+		}
+	}
+	return 0, a11y.Node{}, false
+}
+
+type buttonHost struct {
+	focus         gpui.FocusHandle
+	disabledFocus gpui.FocusHandle
+	clicks        int
+	disabledClick int
+	autoClicks    int
+	lastState     ButtonState
+	isDefault     bool
+	pressed       gpui.Option[bool]
+	expanded      gpui.Option[bool]
+	hasPopup      gpui.Option[a11y.HasPopup]
+}
+
+func (h *buttonHost) Drop(_ *gpui.App) {
+	h.focus.Release()
+	h.disabledFocus.Release()
+}
+
+func (h *buttonHost) Render(window *gpui.Window, cx *gpui.Context[buttonHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	primary := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-primary"),
+		Label:       "Save",
+		FocusHandle: &h.focus,
+		Default:     h.isDefault,
+		Pressed:     h.pressed,
+		Expanded:    h.expanded,
+		HasPopup:    h.hasPopup,
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *buttonHost, cx *gpui.Context[buttonHost]) {
+				h.clicks++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], st ButtonState) *gpui.Stateful[*gpui.Div] {
+				h.lastState = st
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	disabled := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-disabled"),
+		Label:       "Disabled",
+		FocusHandle: &h.disabledFocus,
+		Disabled:    true,
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *buttonHost, cx *gpui.Context[buttonHost]) {
+				h.disabledClick++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	autoFocus := Button(ButtonOptions{
+		ID:    gpui.ElementIDName("btn-auto"),
+		Label: "Auto",
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *buttonHost, cx *gpui.Context[buttonHost]) {
+				h.autoClicks++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	return gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Gap(gpui.Px(8)).
+		Child(primary).
+		Child(disabled).
+		Child(autoFocus)
+}
+
+func TestButton_ClickKeyboardA11yAndDisabled(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[buttonHost]) *buttonHost {
+			return &buttonHost{
+				focus:         cx.FocusHandle(),
+				disabledFocus: cx.FocusHandle(),
+				isDefault:     true,
+				pressed:       gpui.Some(true),
+				expanded:      gpui.Some(false),
+				hasPopup:      gpui.Some(a11y.HasPopupMenu),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *buttonHost {
+			var h *buttonHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(16)), gpui.Modifiers{})
+		if read().clicks != 1 {
+			t.Errorf("mouse clicks = %d, want 1", read().clicks)
+			return
+		}
+		if !read().lastState.Focused || read().lastState.FocusVisible {
+			t.Errorf("expected mouse focus with FocusVisible=false, got %+v", read().lastState)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(56)), gpui.Modifiers{})
+		if read().disabledClick != 0 {
+			t.Errorf("disabled clicks = %d, want 0", read().disabledClick)
+			return
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		simulateKeyPress(cx, "enter")
+		if read().disabledClick != 0 {
+			t.Errorf("disabled button received focus on tab: %d", read().disabledClick)
+			return
+		}
+		if read().autoClicks != 1 {
+			t.Errorf("auto-focus button skipped on tab: autoClicks = %d, want 1", read().autoClicks)
+			return
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if !read().lastState.Focused || !read().lastState.FocusVisible {
+			t.Errorf("expected ButtonState focused & focusVisible after tab, got %+v", read().lastState)
+			return
+		}
+
+		simulateKeyPress(cx, "enter")
+		if read().clicks != 2 {
+			t.Errorf("clicks after enter = %d, want 2", read().clicks)
+			return
+		}
+		simulateKeyPress(cx, "space")
+		if read().clicks != 3 {
+			t.Errorf("clicks after space = %d, want 3", read().clicks)
+			return
+		}
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		saveID, saveNode, ok := findA11yNodeByLabel(update, "Save")
+		if !ok {
+			t.Fatal("Save button missing from a11y tree")
+		}
+		if saveNode.Role() != a11y.RoleDefaultButton {
+			t.Fatalf("Save role = %v, want DefaultButton", saveNode.Role())
+		}
+		if toggled, ok := saveNode.Toggled(); !ok || toggled != a11y.ToggledTrue {
+			t.Fatalf("Save toggled = %v (%v), want ToggledTrue", toggled, ok)
+		}
+		if exp, ok := saveNode.IsExpanded(); !ok || exp {
+			t.Fatalf("Save expanded = %v (%v), want false", exp, ok)
+		}
+		if pop, ok := saveNode.HasPopup(); !ok || pop != a11y.HasPopupMenu {
+			t.Fatalf("Save hasPopup = %v (%v), want HasPopupMenu", pop, ok)
+		}
+		if !saveNode.SupportsAction(a11y.ActionClick) {
+			t.Fatal("Save missing ActionClick")
+		}
+
+		disID, disNode, ok := findA11yNodeByLabel(update, "Disabled")
+		if !ok {
+			t.Fatal("Disabled button missing from a11y tree")
+		}
+		if disNode.Role() != a11y.RoleButton {
+			t.Fatalf("Disabled role = %v, want Button", disNode.Role())
+		}
+		if !disNode.IsDisabled() {
+			t.Fatal("Disabled button missing IsDisabled")
+		}
+		if disNode.SupportsAction(a11y.ActionClick) || disNode.SupportsAction(a11y.ActionFocus) {
+			t.Fatal("Disabled button should not advertise ActionClick or ActionFocus")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: saveID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().clicks != 4 {
+			t.Fatalf("clicks after a11y ActionClick = %d, want 4", read().clicks)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: disID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().disabledClick != 0 {
+			t.Fatalf("disabled button fired on a11y ActionClick: %d", read().disabledClick)
+		}
+	})
+}
