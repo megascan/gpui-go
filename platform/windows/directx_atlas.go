@@ -95,11 +95,27 @@ func (a *DirectXAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
 	return tile, ok
 }
 
+// Contains reports whether the atlas holds a tile for key.
+func (a *DirectXAtlas) Contains(key gpui.AtlasKey) bool {
+	a.mu.Lock()
+	ok := a.state.Contains(key)
+	a.mu.Unlock()
+	return ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *DirectXAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.state.GetOrInsertWith(key, build)
+}
+
+// Update replaces the pixel data of an existing tile in place when size matches.
+func (a *DirectXAtlas) Update(key gpui.AtlasKey, size gpui.Size[gpui.DevicePixels], bytes []byte) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok, err := a.state.Update(key, size, bytes)
+	return ok, err
 }
 
 // Remove removes the key's tile, freeing its texture once no tile uses it.
@@ -152,6 +168,30 @@ func (t *directXAtlasTextures) Insert(kind gpui.AtlasTextureKind, size gpui.Size
 	}
 	texture.upload(t.deviceContext, tile.Bounds, bytes)
 	return tile, nil
+}
+
+// Update uploads bytes into an existing tile in place.
+func (t *directXAtlasTextures) Update(tile gpui.AtlasTile, bytes []byte) error {
+	if t.deviceContext == nil {
+		return errors.New("directx atlas has been released")
+	}
+	texture, ok := t.texture(tile.TextureID)
+	if !ok {
+		return errors.New("atlas tile refers to a missing texture")
+	}
+	if tile.Bounds.Size.Width < 0 || tile.Bounds.Size.Height < 0 {
+		return fmt.Errorf("invalid atlas tile size %dx%d", tile.Bounds.Size.Width, tile.Bounds.Size.Height)
+	}
+	rowBytes := uint64(tile.Bounds.Size.Width.ToBytes(uint8(texture.bytesPerPixel)))
+	expected := rowBytes * uint64(tile.Bounds.Size.Height)
+	if uint64(len(bytes)) < expected {
+		return fmt.Errorf("atlas tile data too short: %d bytes for %dx%d, need %d", len(bytes), int32(tile.Bounds.Size.Width), int32(tile.Bounds.Size.Height), expected)
+	}
+	if expected == 0 {
+		return nil
+	}
+	texture.upload(t.deviceContext, tile.Bounds, bytes)
+	return nil
 }
 
 // Remove frees the tile and drops its texture once it holds no tiles.

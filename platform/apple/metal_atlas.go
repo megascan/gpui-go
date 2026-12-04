@@ -13,6 +13,7 @@ import (
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/apple/mtl"
+	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/internal/etagere"
 )
 
@@ -25,8 +26,17 @@ type MetalAtlas struct {
 
 // NewMetalAtlas returns an empty atlas whose textures device allocates; it retains device.
 func NewMetalAtlas(device mtl.Device, supportsSharedStorage bool) *MetalAtlas {
+	return NewMetalAtlasWithQueue(device, 0, supportsSharedStorage)
+}
+
+// NewMetalAtlasWithQueue returns an empty atlas that retains device and commandQueue; when
+// commandQueue is non-zero, in-place tile updates stage through an MTLBlitCommandEncoder on the
+// queue so they serialize cleanly against in-flight render passes.
+func NewMetalAtlasWithQueue(device mtl.Device, commandQueue mtl.CommandQueue, supportsSharedStorage bool) *MetalAtlas {
 	return &MetalAtlas{state: gpui.NewAtlasState(&metalAtlasTextures{
 		device:                mtl.Retain(device),
+		commandQueue:          mtl.Retain(commandQueue),
+		stagingPool:           &stagingBufferPool{},
 		supportsSharedStorage: supportsSharedStorage,
 	})}
 }
@@ -53,11 +63,27 @@ func (a *MetalAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
 	return tile, ok
 }
 
+// Contains reports whether the atlas holds a tile for key.
+func (a *MetalAtlas) Contains(key gpui.AtlasKey) bool {
+	a.mu.Lock()
+	ok := a.state.Contains(key)
+	a.mu.Unlock()
+	return ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *MetalAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.state.GetOrInsertWith(key, build)
+}
+
+// Update replaces the pixel data of an existing tile in place when size matches.
+func (a *MetalAtlas) Update(key gpui.AtlasKey, size gpui.Size[gpui.DevicePixels], bytes []byte) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok, err := a.state.Update(key, size, bytes)
+	return ok, err
 }
 
 // Remove removes the key's tile, freeing its texture once no tile uses it.
@@ -82,12 +108,82 @@ func (a *MetalAtlas) Release() {
 			}
 		}
 	}
+	if t.stagingPool != nil {
+		t.stagingPool.destroy()
+	}
+	mtl.Release(t.commandQueue)
+	t.commandQueue = 0
 	mtl.Release(t.device)
 	t.device = 0
 }
 
+const maxStagingBuffers = 8
+
+type stagingBufferPool struct {
+	mu       sync.Mutex
+	buffers  []mtl.Buffer
+	released bool
+}
+
+func (p *stagingBufferPool) acquire(device mtl.Device, minSize uint) (mtl.Buffer, error) {
+	p.mu.Lock()
+	best := -1
+	var bestLen uint
+	for i, buf := range p.buffers {
+		length := buf.Length()
+		if length >= minSize && (best < 0 || length < bestLen) {
+			best = i
+			bestLen = length
+		}
+	}
+	if best >= 0 {
+		buf := p.buffers[best]
+		last := len(p.buffers) - 1
+		p.buffers[best] = p.buffers[last]
+		p.buffers[last] = 0
+		p.buffers = p.buffers[:last]
+		p.mu.Unlock()
+		return buf, nil
+	}
+	p.mu.Unlock()
+
+	allocSize := max(minSize, 4096)
+	buf := device.NewBufferWithLength(allocSize, mtl.ResourceStorageModeShared|mtl.ResourceCPUCacheModeWriteCombined)
+	if buf == 0 {
+		return 0, fmt.Errorf("allocating %d-byte Metal atlas staging buffer", allocSize)
+	}
+	return buf, nil
+}
+
+func (p *stagingBufferPool) release(buf mtl.Buffer) {
+	if buf == 0 {
+		return
+	}
+	p.mu.Lock()
+	if p.released || len(p.buffers) >= maxStagingBuffers {
+		p.mu.Unlock()
+		mtl.Release(buf)
+		return
+	}
+	p.buffers = append(p.buffers, buf)
+	p.mu.Unlock()
+}
+
+func (p *stagingBufferPool) destroy() {
+	p.mu.Lock()
+	p.released = true
+	buffers := p.buffers
+	p.buffers = nil
+	p.mu.Unlock()
+	for _, buf := range buffers {
+		mtl.Release(buf)
+	}
+}
+
 type metalAtlasTextures struct {
 	device                mtl.Device
+	commandQueue          mtl.CommandQueue
+	stagingPool           *stagingBufferPool
 	supportsSharedStorage bool
 	monochromeTextures    gpui.AtlasTextureList[*metalAtlasTexture]
 	polychromeTextures    gpui.AtlasTextureList[*metalAtlasTexture]
@@ -121,6 +217,81 @@ func (t *metalAtlasTextures) Insert(kind gpui.AtlasTextureKind, size gpui.Size[g
 		return gpui.AtlasTile{}, err
 	}
 	return tile, nil
+}
+
+// Update validates the upload and writes bytes into an existing tile in place.
+func (t *metalAtlasTextures) Update(tile gpui.AtlasTile, bytes []byte) error {
+	upload, err := newAtlasUpload(tile.TextureID.Kind, tile.Bounds.Size, bytes)
+	if err != nil {
+		return err
+	}
+	texture, ok := t.texture(tile.TextureID)
+	if !ok {
+		return errors.New("looking up atlas texture")
+	}
+	if t.commandQueue != 0 {
+		return t.uploadBlit(texture, tile.Bounds.Origin, &upload)
+	}
+	return texture.upload(tile.Bounds.Origin, &upload)
+}
+
+func (t *metalAtlasTextures) uploadBlit(texture *metalAtlasTexture, origin gpui.Point[gpui.DevicePixels], upload *atlasUpload) error {
+	if texture.id.Kind != upload.kind {
+		return errors.New("atlas upload kind does not match texture")
+	}
+	if !(origin.X >= 0 && origin.Y >= 0 &&
+		checkedAddLE(uint64(origin.X), uint64(upload.size.Width), uint64(texture.metalTexture.Width())) &&
+		checkedAddLE(uint64(origin.Y), uint64(upload.size.Height), uint64(texture.metalTexture.Height()))) {
+		return errors.New("atlas upload is outside texture bounds")
+	}
+	byteCount := upload.bytesPerRow * uint(upload.size.Height)
+	staging, err := t.stagingPool.acquire(t.device, byteCount)
+	if err != nil {
+		return err
+	}
+	contents := staging.Contents()
+	if contents == nil {
+		t.stagingPool.release(staging)
+		return errors.New("staging buffer has nil contents")
+	}
+	copy(unsafe.Slice((*byte)(contents), byteCount), upload.bytes[:byteCount])
+
+	var blitErr error
+	objc.AutoreleasePool(func() {
+		commandBuffer := t.commandQueue.CommandBuffer()
+		if commandBuffer == 0 {
+			t.stagingPool.release(staging)
+			blitErr = errors.New("creating blit command buffer")
+			return
+		}
+		blit := commandBuffer.BlitCommandEncoder()
+		if blit == 0 {
+			t.stagingPool.release(staging)
+			blitErr = errors.New("creating blit command encoder")
+			return
+		}
+		blit.CopyFromBufferToTexture(
+			staging,
+			0,
+			upload.bytesPerRow,
+			byteCount,
+			mtl.Size{Width: uint(upload.size.Width), Height: uint(upload.size.Height), Depth: 1},
+			texture.metalTexture,
+			0,
+			0,
+			mtl.Origin{X: uint(origin.X), Y: uint(origin.Y), Z: 0},
+		)
+		blit.EndEncoding()
+		pool := t.stagingPool
+		var once sync.Once
+		commandBuffer.AddCompletedHandler(func(mtl.CommandBuffer) {
+			once.Do(func() {
+				pool.release(staging)
+			})
+		})
+		commandBuffer.Commit()
+	})
+	return blitErr
 }
 
 // Remove frees the tile and drops its texture once it holds no tiles.

@@ -3,6 +3,7 @@
 package wgpu
 
 import (
+	"image"
 	"slices"
 	"testing"
 
@@ -125,16 +126,33 @@ func TestWgpuAtlas_ReusedTextureIDHasNewGeneration(t *testing.T) {
 
 func TestWgpuAtlas_SwizzleUploadDataPreservesBgraUploads(t *testing.T) {
 	input := []byte{0x10, 0x20, 0x30, 0x40}
-	if got := swizzleUploadData(input, gpu.TextureFormatBgra8Unorm); !slices.Equal(got, input) {
+	var scratch []byte
+	got := swizzleUploadData(&scratch, input, gpu.TextureFormatBgra8Unorm)
+	if !slices.Equal(got, input) {
 		t.Fatalf("got %x, want %x", got, input)
+	}
+	if scratch != nil {
+		t.Fatalf("bgra upload allocated scratch buffer of len %d", len(scratch))
 	}
 }
 
 func TestWgpuAtlas_SwizzleUploadDataConvertsBgraToRgba(t *testing.T) {
 	input := []byte{0x10, 0x20, 0x30, 0x40, 0xAA, 0xBB, 0xCC, 0xDD}
+	orig := slices.Clone(input)
 	want := []byte{0x30, 0x20, 0x10, 0x40, 0xCC, 0xBB, 0xAA, 0xDD}
-	if got := swizzleUploadData(input, gpu.TextureFormatRgba8Unorm); !slices.Equal(got, want) {
+	var scratch []byte
+	got := swizzleUploadData(&scratch, input, gpu.TextureFormatRgba8Unorm)
+	if !slices.Equal(got, want) {
 		t.Fatalf("got %x, want %x", got, want)
+	}
+	if !slices.Equal(input, orig) {
+		t.Fatalf("input mutated: got %x, want %x", input, orig)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		_ = swizzleUploadData(&scratch, input, gpu.TextureFormatRgba8Unorm)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state rgba swizzle allocs = %v, want 0", allocs)
 	}
 }
 
@@ -194,4 +212,200 @@ func TestWgpuAtlas_ShortUploadDataIsRejected(t *testing.T) {
 		t.Fatalf("%d textures allocated for rejected uploads", textures)
 	}
 	atlas.BeforeFrame()
+}
+
+func TestWgpuAtlas_Contains(t *testing.T) {
+	device, queue := testDeviceAndQueue(t, 0)
+	atlas := NewWgpuAtlas(device, queue, gpu.TextureFormatBgra8Unorm)
+	key := imageKey(42)
+
+	if atlas.Contains(key) {
+		t.Fatal("atlas reports containing missing key")
+	}
+	insertTile(t, atlas, key, gpui.Size[gpui.DevicePixels]{Width: 16, Height: 16})
+	if !atlas.Contains(key) {
+		t.Fatal("atlas does not report containing inserted key")
+	}
+	atlas.Remove(key)
+	if atlas.Contains(key) {
+		t.Fatal("atlas still reports containing removed key")
+	}
+}
+
+func TestWgpuAtlas_UpdateInPlaceAndResize(t *testing.T) {
+	device, queue := testDeviceAndQueue(t, 0)
+	atlas := NewWgpuAtlas(device, queue, gpu.TextureFormatBgra8Unorm)
+	key := imageKey(10)
+	sizeA := gpui.Size[gpui.DevicePixels]{Width: 16, Height: 16}
+	sizeB := gpui.Size[gpui.DevicePixels]{Width: 32, Height: 32}
+
+	if ok, err := atlas.Update(key, sizeA, make([]byte, 16*16*4)); err != nil || ok {
+		t.Fatalf("missing key update = %v, %v", ok, err)
+	}
+
+	tile1 := insertTile(t, atlas, key, sizeA)
+	info1, ok := atlas.GetTextureInfo(tile1.TextureID)
+	if !ok {
+		t.Fatal("missing texture info after insert")
+	}
+
+	pixelsA := make([]byte, 16*16*4)
+	for i := range pixelsA {
+		pixelsA[i] = byte(i)
+	}
+	if ok, err := atlas.Update(key, sizeA, pixelsA); err != nil || !ok {
+		t.Fatalf("same-size update failed: %v, %v", ok, err)
+	}
+	tile2, ok := atlas.GetTile(key)
+	if !ok || tile2 != tile1 {
+		t.Fatalf("same-size update tile = %v, want %v", tile2, tile1)
+	}
+	info2, ok := atlas.GetTextureInfo(tile2.TextureID)
+	if !ok || info2.Generation != info1.Generation {
+		t.Fatalf("same-size update changed texture generation: %d vs %d", info2.Generation, info1.Generation)
+	}
+
+	if _, err := atlas.Update(key, sizeA, make([]byte, 16*16*4-1)); err == nil {
+		t.Fatal("short data update should fail")
+	}
+	if tileAfterErr, ok := atlas.GetTile(key); !ok || tileAfterErr != tile1 {
+		t.Fatalf("failed update altered cached tile: %v", tileAfterErr)
+	}
+
+	if ok, err := atlas.Update(key, sizeB, make([]byte, 32*32*4)); err != nil || !ok {
+		t.Fatalf("resize update failed: %v, %v", ok, err)
+	}
+	tile3, ok := atlas.GetTile(key)
+	if !ok || tile3.Bounds.Size != sizeB || tile3.TileID == tile1.TileID {
+		t.Fatalf("resized tile = %v, orig = %v", tile3, tile1)
+	}
+}
+
+func TestWgpuAtlas_UpdateAllocs(t *testing.T) {
+	device, queue := testDeviceAndQueue(t, 0)
+	size := gpui.Size[gpui.DevicePixels]{Width: 64, Height: 64}
+	pixels := make([]byte, 64*64*4)
+
+	for _, tc := range []struct {
+		name   string
+		format gpu.TextureFormat
+	}{
+		{"bgra8", gpu.TextureFormatBgra8Unorm},
+		{"rgba8", gpu.TextureFormatRgba8Unorm},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atlas := NewWgpuAtlas(device, queue, tc.format)
+			key := imageKey(100)
+			insertTile(t, atlas, key, size)
+			if ok, err := atlas.Update(key, size, pixels); err != nil || !ok {
+				t.Fatalf("warmup update failed: %v, %v", ok, err)
+			}
+			allocs := testing.AllocsPerRun(50, func() {
+				ok, err := atlas.Update(key, size, pixels)
+				if err != nil || !ok {
+					t.Fatalf("update failed: %v, %v", ok, err)
+				}
+			})
+			t.Logf("%s WgpuAtlas.Update allocs/op = %.2f", tc.name, allocs)
+			if allocs != 0 {
+				t.Fatalf("%s WgpuAtlas.Update allocated %.2f allocs/op, want 0", tc.name, allocs)
+			}
+		})
+	}
+}
+
+func solidRenderImageFrame(w, h int, b, g, r, a byte) gpui.ImageFrame {
+	pix := make([]byte, w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i] = b
+		pix[i+1] = g
+		pix[i+2] = r
+		pix[i+3] = a
+	}
+	return gpui.ImageFrame{
+		Buffer: &image.RGBA{
+			Pix:    pix,
+			Stride: w * 4,
+			Rect:   image.Rect(0, 0, w, h),
+		},
+	}
+}
+
+func TestWgpuHeadlessRenderer_UpdateImageInPlace(t *testing.T) {
+	var renderer *WgpuHeadlessRenderer
+	cx := gpui.HeadlessAppContextWithPlatform(gpui.NewNoopTextSystem(), gpui.NoAssets{}, func() (gpui.PlatformHeadlessRenderer, error) {
+		r, err := NewWgpuHeadlessRenderer()
+		if err != nil {
+			return nil, err
+		}
+		renderer = r
+		t.Cleanup(r.Destroy)
+		return r, nil
+	})
+	defer cx.Close()
+
+	renderImg := gpui.NewRenderImage([]gpui.ImageFrame{solidRenderImageFrame(64, 64, 0, 0, 255, 255)})
+	window, err := cx.OpenWindow(gpui.NewSize(gpui.Px(64), gpui.Px(64)), func(_ *gpui.Window, cx *gpui.App) gpui.Entity[antialiasView] {
+		return cx.New(func(*gpui.Context[antialiasView]) *antialiasView {
+			return &antialiasView{root: func() gpui.IntoElement {
+				return gpui.NewImg(gpui.ImageSourceFromRenderImage(renderImg)).SizeFull()
+			}}
+		})
+	})
+	if renderer == nil {
+		t.Skipf("no GPU adapter: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	cx.RunUntilParked()
+
+	shot1, err := cx.CaptureScreenshot(window.AnyWindowHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1 := shot1.RGBAAt(32, 32)
+	if p1.R < 240 || p1.G > 10 || p1.B > 10 || p1.A < 240 {
+		t.Fatalf("initial pixel = %v, want red", p1)
+	}
+
+	atlas := renderer.SpriteAtlas().(*WgpuAtlas)
+	key := gpui.AtlasKeyFromImage(gpui.RenderImageParams{ImageID: renderImg.ID, FrameIndex: 0})
+	tile1, ok := atlas.GetTile(key)
+	if !ok {
+		t.Fatal("image tile missing from atlas")
+	}
+	info1, ok := atlas.GetTextureInfo(tile1.TextureID)
+	if !ok {
+		t.Fatal("texture info missing from atlas")
+	}
+
+	renderImg.SetFrame(0, solidRenderImageFrame(64, 64, 0, 255, 0, 255))
+	if err := cx.UpdateWindow(window.AnyWindowHandle, func(_ gpui.AnyView, w *gpui.Window, _ *gpui.App) {
+		if err := w.UpdateImage(renderImg); err != nil {
+			t.Fatalf("UpdateImage: %v", err)
+		}
+		w.Refresh()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cx.RunUntilParked()
+
+	shot2, err := cx.CaptureScreenshot(window.AnyWindowHandle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p2 := shot2.RGBAAt(32, 32)
+	if p2.R > 10 || p2.G < 240 || p2.B > 10 || p2.A < 240 {
+		t.Fatalf("updated pixel = %v, want green", p2)
+	}
+
+	tile2, ok := atlas.GetTile(key)
+	if !ok || tile2 != tile1 {
+		t.Fatalf("tile changed after in-place update: got %v, want %v", tile2, tile1)
+	}
+	info2, ok := atlas.GetTextureInfo(tile2.TextureID)
+	if !ok || info2.Generation != info1.Generation {
+		t.Fatalf("texture generation changed after in-place update: got %d, want %d", info2.Generation, info1.Generation)
+	}
 }

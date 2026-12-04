@@ -153,6 +153,34 @@ func (e BlitCommandEncoder) SynchronizeResource(resource objc.ID) {
 	sendVoid(e.ID(), "synchronizeResource:", resource)
 }
 
+// CopyFromBufferToTexture copies pixels from sourceBuffer into destinationTexture.
+func (e BlitCommandEncoder) CopyFromBufferToTexture(
+	sourceBuffer Buffer,
+	sourceOffset uint,
+	sourceBytesPerRow uint,
+	sourceBytesPerImage uint,
+	sourceSize Size,
+	destinationTexture Texture,
+	destinationSlice uint,
+	destinationLevel uint,
+	destinationOrigin Origin,
+) {
+	mustLoad()
+	copyFromBufferToTexture(
+		e.ID(),
+		objc.Sel("copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
+		sourceBuffer.ID(),
+		sourceOffset,
+		sourceBytesPerRow,
+		sourceBytesPerImage,
+		sourceSize,
+		destinationTexture.ID(),
+		destinationSlice,
+		destinationLevel,
+		destinationOrigin,
+	)
+}
+
 // EndEncoding finishes the encoder.
 func (e BlitCommandEncoder) EndEncoding() { sendVoid(e.ID(), "endEncoding") }
 

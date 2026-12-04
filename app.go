@@ -3204,6 +3204,21 @@ func (cx *App) CanSelectMixedFilesAndDirs() bool {
 	return cx.platform.CanSelectMixedFilesAndDirs()
 }
 
+// UpdateImage updates an image's cached frames in the sprite atlas on all windows. Pass the
+// window being updated as currentWindow, since it is not in the App's window map during the
+// update; nil otherwise.
+func (cx *App) UpdateImage(image *RenderImage, currentWindow *Window) {
+	for _, window := range cx.windows.all() {
+		if window != nil {
+			_ = window.UpdateImage(image)
+		}
+	}
+
+	if currentWindow != nil {
+		_ = currentWindow.UpdateImage(image)
+	}
+}
+
 // DropImage removes an image from the sprite atlas on all windows. Pass the window being
 // updated as currentWindow, since it is not in the App's window map during the update; nil
 // otherwise.

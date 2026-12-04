@@ -1786,6 +1786,7 @@ type PlatformAtlas interface {
 	GetOrInsertWith(key AtlasKey, build AtlasBuildFunc) (AtlasTile, bool, error)
 	Remove(key AtlasKey)
 	Contains(key AtlasKey) bool
+	Update(key AtlasKey, size Size[DevicePixels], bytes []byte) (bool, error)
 }
 
 // PlatformAtlasDefaults carries the default bodies of PlatformAtlas's provided methods.
@@ -1796,9 +1797,15 @@ func (PlatformAtlasDefaults) Contains(key AtlasKey) bool {
 	return false
 }
 
+// Update replaces the pixel data of an existing tile; the default reports not found.
+func (PlatformAtlasDefaults) Update(key AtlasKey, size Size[DevicePixels], bytes []byte) (bool, error) {
+	return false, nil
+}
+
 // AtlasBackend allocates and frees tiles for an AtlasState.
 type AtlasBackend interface {
 	Insert(kind AtlasTextureKind, size Size[DevicePixels], bytes []byte) (AtlasTile, error)
+	Update(tile AtlasTile, bytes []byte) error
 	Remove(tile AtlasTile)
 }
 
@@ -1860,6 +1867,29 @@ func (s *AtlasState[B]) GetOrInsertWith(key AtlasKey, build AtlasBuildFunc) (Atl
 	return tile, true, nil
 }
 
+// Update replaces the pixel data for key if it is present in the atlas. When size matches the
+// existing tile, the backend updates the tile in place; otherwise a new tile is inserted and the
+// old tile is removed. Returns false without error when key is not cached.
+func (s *AtlasState[B]) Update(key AtlasKey, size Size[DevicePixels], bytes []byte) (AtlasTile, bool, error) {
+	tile, ok := s.tilesByKey[key]
+	if !ok {
+		return AtlasTile{}, false, nil
+	}
+	if tile.Bounds.Size == size {
+		if err := s.Backend.Update(tile, bytes); err != nil {
+			return AtlasTile{}, false, err
+		}
+		return tile, true, nil
+	}
+	newTile, err := s.Backend.Insert(tile.TextureID.Kind, size, bytes)
+	if err != nil {
+		return AtlasTile{}, false, err
+	}
+	s.Backend.Remove(tile)
+	s.tilesByKey[key] = newTile
+	return newTile, true, nil
+}
+
 // Remove removes the key's tile and frees it in the backend.
 func (s *AtlasState[B]) Remove(key AtlasKey) {
 	if tile, ok := s.tilesByKey[key]; ok {
@@ -1886,6 +1916,7 @@ func (a *HeadlessAtlas) lock() *AtlasState[*HeadlessAtlasBackend] {
 // HeadlessAtlasBackend is the AtlasBackend of HeadlessAtlas.
 type HeadlessAtlasBackend struct {
 	nextID uint32
+	tiles  map[TileID]AtlasTile
 }
 
 // Insert allocates a new texture and tile id for the tile.
@@ -1894,7 +1925,7 @@ func (b *HeadlessAtlasBackend) Insert(kind AtlasTextureKind, size Size[DevicePix
 	textureID := b.nextID
 	b.nextID++
 	tileID := b.nextID
-	return AtlasTile{
+	tile := AtlasTile{
 		TextureID: AtlasTextureID{
 			Index: textureID,
 			Kind:  kind,
@@ -1905,11 +1936,27 @@ func (b *HeadlessAtlasBackend) Insert(kind AtlasTextureKind, size Size[DevicePix
 			Origin: Point[DevicePixels]{},
 			Size:   size,
 		},
-	}, nil
+	}
+	if b.tiles == nil {
+		b.tiles = map[TileID]AtlasTile{}
+	}
+	b.tiles[tile.TileID] = tile
+	return tile, nil
 }
 
-// Remove frees nothing.
-func (b *HeadlessAtlasBackend) Remove(tile AtlasTile) {}
+// Update verifies that tile is still allocated in the backend.
+func (b *HeadlessAtlasBackend) Update(tile AtlasTile, bytes []byte) error {
+	existing, ok := b.tiles[tile.TileID]
+	if !ok || existing != tile {
+		return errors.New("headless atlas tile not found")
+	}
+	return nil
+}
+
+// Remove forgets the tile.
+func (b *HeadlessAtlasBackend) Remove(tile AtlasTile) {
+	delete(b.tiles, tile.TileID)
+}
 
 // GetTile returns the cached tile for key without invoking a build closure.
 func (a *HeadlessAtlas) GetTile(key AtlasKey) (AtlasTile, bool) {
@@ -1923,6 +1970,14 @@ func (a *HeadlessAtlas) GetOrInsertWith(key AtlasKey, build AtlasBuildFunc) (Atl
 	state := a.lock()
 	defer a.mu.Unlock()
 	return state.GetOrInsertWith(key, build)
+}
+
+// Update replaces the pixel data of an existing tile.
+func (a *HeadlessAtlas) Update(key AtlasKey, size Size[DevicePixels], bytes []byte) (bool, error) {
+	state := a.lock()
+	defer a.mu.Unlock()
+	_, ok, err := state.Update(key, size, bytes)
+	return ok, err
 }
 
 // Remove removes the key's tile.

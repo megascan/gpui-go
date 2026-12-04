@@ -218,3 +218,82 @@ func insertTile(t *testing.T, atlas *MetalAtlas, key gpui.AtlasKey, size gpui.Si
 	}
 	return tile
 }
+
+func TestMetalAtlas_Contains(t *testing.T) {
+	atlas := createAtlas(t)
+	key := makeImageKey(42, 0)
+	if atlas.Contains(key) {
+		t.Fatal("atlas reports containing missing key")
+	}
+	insertTile(t, atlas, key, gpui.Size[gpui.DevicePixels]{Width: 16, Height: 16})
+	if !atlas.Contains(key) {
+		t.Fatal("atlas does not report containing inserted key")
+	}
+	atlas.Remove(key)
+	if atlas.Contains(key) {
+		t.Fatal("atlas still reports containing removed key")
+	}
+}
+
+func TestMetalAtlas_UpdateInPlaceAndResize(t *testing.T) {
+	if err := mtl.Load(); err != nil {
+		t.Skipf("Metal unavailable: %v", err)
+	}
+	device, ok := mtl.CreateSystemDefaultDevice()
+	if !ok {
+		t.Skip("no Metal device")
+	}
+	defer mtl.Release(device)
+	queue := device.NewCommandQueue()
+	if queue == 0 {
+		t.Fatal("failed to create Metal command queue")
+	}
+	defer mtl.Release(queue)
+	supportsSharedStorage := runtime.GOOS == "ios" || device.SupportsFamily(mtl.GPUFamilyApple1)
+
+	for _, tc := range []struct {
+		name  string
+		queue mtl.CommandQueue
+	}{
+		{"replace_region", 0},
+		{"blit_queue", queue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			atlas := NewMetalAtlasWithQueue(device, tc.queue, supportsSharedStorage)
+			defer atlas.Release()
+
+			key := makeImageKey(10, 0)
+			sizeA := gpui.Size[gpui.DevicePixels]{Width: 16, Height: 16}
+			sizeB := gpui.Size[gpui.DevicePixels]{Width: 32, Height: 32}
+
+			if ok, err := atlas.Update(key, sizeA, make([]byte, 16*16*4)); err != nil || ok {
+				t.Fatalf("missing key update = %v, %v", ok, err)
+			}
+
+			tile1 := insertTile(t, atlas, key, sizeA)
+			pixelsA := make([]byte, 16*16*4)
+			for i := range pixelsA {
+				pixelsA[i] = byte(i + 1)
+			}
+			if ok, err := atlas.Update(key, sizeA, pixelsA); err != nil || !ok {
+				t.Fatalf("same-size update failed: %v, %v", ok, err)
+			}
+			tile2, ok := atlas.GetTile(key)
+			if !ok || tile2 != tile1 {
+				t.Fatalf("same-size update tile = %v, want %v", tile2, tile1)
+			}
+
+			if _, err := atlas.Update(key, sizeA, make([]byte, 16*16*4-1)); err == nil {
+				t.Fatal("short data update should fail")
+			}
+
+			if ok, err := atlas.Update(key, sizeB, make([]byte, 32*32*4)); err != nil || !ok {
+				t.Fatalf("resize update failed: %v, %v", ok, err)
+			}
+			tile3, ok := atlas.GetTile(key)
+			if !ok || tile3.Bounds.Size != sizeB || tile3.TileID == tile1.TileID {
+				t.Fatalf("resized tile = %v, orig = %v", tile3, tile1)
+			}
+		})
+	}
+}

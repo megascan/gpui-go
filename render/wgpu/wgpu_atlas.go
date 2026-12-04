@@ -5,7 +5,6 @@ package wgpu
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 
 	gpui "github.com/megascan/gpui-go"
@@ -32,19 +31,13 @@ type WgpuAtlas struct {
 	state *gpui.AtlasState[*wgpuAtlasTextures]
 }
 
-type pendingUpload struct {
-	id     gpui.AtlasTextureID
-	bounds gpui.Bounds[gpui.DevicePixels]
-	data   []byte
-}
-
 type wgpuAtlasTextures struct {
 	device                gpu.Device
 	queue                 gpu.Queue
 	maxTextureSize        uint32
 	colorTextureFormat    gpu.TextureFormat
 	storage               wgpuAtlasStorage
-	pendingUploads        []pendingUpload
+	swizzleScratch        []byte
 	nextTextureGeneration uint64
 }
 
@@ -71,12 +64,8 @@ func WgpuAtlasFromContext(context *WgpuContext) *WgpuAtlas {
 	return NewWgpuAtlas(context.Device, context.Queue, context.ColorTextureFormat())
 }
 
-// BeforeFrame uploads the tiles inserted since the last frame.
-func (a *WgpuAtlas) BeforeFrame() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.state.Backend.flushUploads()
-}
+// BeforeFrame is a no-op; tile uploads happen synchronously on insert and update.
+func (a *WgpuAtlas) BeforeFrame() {}
 
 // GetTextureInfo returns the view backing id, or false once every tile in it has been
 // removed. A scene can still reference such a texture when a cached view replays a paint
@@ -103,7 +92,7 @@ func (a *WgpuAtlas) Clear() {
 	a.state.Clear(func(textures *wgpuAtlasTextures) {
 		textures.storage.release()
 		textures.storage = wgpuAtlasStorage{}
-		textures.pendingUploads = textures.pendingUploads[:0]
+		textures.swizzleScratch = nil
 	})
 }
 
@@ -118,7 +107,7 @@ func (a *WgpuAtlas) HandleDeviceLost(context *WgpuContext) {
 		textures.colorTextureFormat = context.ColorTextureFormat()
 		textures.storage.release()
 		textures.storage = wgpuAtlasStorage{}
-		textures.pendingUploads = textures.pendingUploads[:0]
+		textures.swizzleScratch = nil
 	})
 }
 
@@ -130,11 +119,27 @@ func (a *WgpuAtlas) GetTile(key gpui.AtlasKey) (gpui.AtlasTile, bool) {
 	return tile, ok
 }
 
+// Contains reports whether the atlas holds a tile for key.
+func (a *WgpuAtlas) Contains(key gpui.AtlasKey) bool {
+	a.mu.Lock()
+	ok := a.state.Contains(key)
+	a.mu.Unlock()
+	return ok
+}
+
 // GetOrInsertWith returns the key's tile, building and uploading it on a miss.
 func (a *WgpuAtlas) GetOrInsertWith(key gpui.AtlasKey, build gpui.AtlasBuildFunc) (gpui.AtlasTile, bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.state.GetOrInsertWith(key, build)
+}
+
+// Update replaces the pixel data of an existing tile in place when size matches.
+func (a *WgpuAtlas) Update(key gpui.AtlasKey, size gpui.Size[gpui.DevicePixels], bytes []byte) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_, ok, err := a.state.Update(key, size, bytes)
+	return ok, err
 }
 
 // Remove removes the key's tile, freeing its texture once no tile uses it.
@@ -144,7 +149,7 @@ func (a *WgpuAtlas) Remove(key gpui.AtlasKey) {
 	a.state.Remove(key)
 }
 
-// Insert allocates a tile of kind and queues its upload.
+// Insert allocates a tile of kind and uploads its bytes.
 func (t *wgpuAtlasTextures) Insert(kind gpui.AtlasTextureKind, size gpui.Size[gpui.DevicePixels], bytes []byte) (gpui.AtlasTile, error) {
 	bytesPerPixel := 4
 	if kind == gpui.AtlasTextureKindMonochrome {
@@ -164,6 +169,23 @@ func (t *wgpuAtlasTextures) Insert(kind gpui.AtlasTextureKind, size gpui.Size[gp
 	return tile, nil
 }
 
+// Update uploads bytes into an existing tile in place.
+func (t *wgpuAtlasTextures) Update(tile gpui.AtlasTile, bytes []byte) error {
+	texture, ok := t.storage.get(tile.TextureID)
+	if !ok {
+		return fmt.Errorf("atlas texture %v not found", tile.TextureID)
+	}
+	bytesPerPixel := int(texture.bytesPerPixel())
+	if tile.Bounds.Size.Width < 0 || tile.Bounds.Size.Height < 0 {
+		return fmt.Errorf("invalid atlas tile size %dx%d", tile.Bounds.Size.Width, tile.Bounds.Size.Height)
+	}
+	if required := int64(tile.Bounds.Size.Width) * int64(tile.Bounds.Size.Height) * int64(bytesPerPixel); int64(len(bytes)) < required {
+		return fmt.Errorf("atlas tile data too short: %d bytes for %dx%d at %d bytes per pixel, need %d", len(bytes), tile.Bounds.Size.Width, tile.Bounds.Size.Height, bytesPerPixel, required)
+	}
+	t.uploadTexture(tile.TextureID, tile.Bounds, bytes)
+	return nil
+}
+
 // Remove frees the tile and drops its texture once it holds no tiles.
 func (t *wgpuAtlasTextures) Remove(tile gpui.AtlasTile) {
 	id := tile.TextureID
@@ -177,9 +199,6 @@ func (t *wgpuAtlasTextures) Remove(tile gpui.AtlasTile) {
 		texture.allocator.Deallocate(etagere.AllocIDDeserialize(uint32(tile.TileID)))
 		texture.decrementRefCount()
 		if texture.isUnreferenced() {
-			t.pendingUploads = slices.DeleteFunc(t.pendingUploads, func(upload pendingUpload) bool {
-				return upload.id == texture.id
-			})
 			list.FreeList = append(list.FreeList, int(texture.id.Index))
 			texture.release()
 		} else {
@@ -291,52 +310,38 @@ func (t *wgpuAtlasTextures) pushTexture(minSize gpui.Size[gpui.DevicePixels], ki
 }
 
 func (t *wgpuAtlasTextures) uploadTexture(id gpui.AtlasTextureID, bounds gpui.Bounds[gpui.DevicePixels], bytes []byte) {
-	var data []byte
-	if texture, ok := t.storage.get(id); ok {
-		data = swizzleUploadData(bytes, texture.format)
-	} else {
-		data = slices.Clone(bytes)
-	}
-
-	t.pendingUploads = append(t.pendingUploads, pendingUpload{id: id, bounds: bounds, data: data})
-}
-
-func (t *wgpuAtlasTextures) flushUploads() {
-	if len(t.pendingUploads) == 0 {
+	texture, ok := t.storage.get(id)
+	if !ok {
 		return
 	}
-	for _, upload := range t.pendingUploads {
-		texture, ok := t.storage.get(upload.id)
-		if !ok {
-			continue
-		}
-		bytesPerPixel := texture.bytesPerPixel()
-
-		t.queue.WriteTexture(
-			gpu.TexelCopyTextureInfo{
-				Texture:  texture.texture,
-				MipLevel: 0,
-				Origin: gpu.Origin3d{
-					X: uint32(upload.bounds.Origin.X),
-					Y: uint32(upload.bounds.Origin.Y),
-					Z: 0,
-				},
-				Aspect: gpu.TextureAspectAll,
-			},
-			upload.data,
-			gpu.TexelCopyBufferLayout{
-				Offset:      0,
-				BytesPerRow: uint32(upload.bounds.Size.Width) * uint32(bytesPerPixel),
-			},
-			gpu.Extent3d{
-				Width:              uint32(upload.bounds.Size.Width),
-				Height:             uint32(upload.bounds.Size.Height),
-				DepthOrArrayLayers: 1,
-			},
-		)
+	bytesPerPixel := texture.bytesPerPixel()
+	required := int64(bounds.Size.Width) * int64(bounds.Size.Height) * int64(bytesPerPixel)
+	if required <= 0 || int64(len(bytes)) < required {
+		return
 	}
-	clear(t.pendingUploads)
-	t.pendingUploads = t.pendingUploads[:0]
+	data := swizzleUploadData(&t.swizzleScratch, bytes[:int(required)], texture.format)
+	t.queue.WriteTexture(
+		gpu.TexelCopyTextureInfo{
+			Texture:  texture.texture,
+			MipLevel: 0,
+			Origin: gpu.Origin3d{
+				X: uint32(bounds.Origin.X),
+				Y: uint32(bounds.Origin.Y),
+				Z: 0,
+			},
+			Aspect: gpu.TextureAspectAll,
+		},
+		data,
+		gpu.TexelCopyBufferLayout{
+			Offset:      0,
+			BytesPerRow: uint32(bounds.Size.Width) * uint32(bytesPerPixel),
+		},
+		gpu.Extent3d{
+			Width:              uint32(bounds.Size.Width),
+			Height:             uint32(bounds.Size.Height),
+			DepthOrArrayLayers: 1,
+		},
+	)
 }
 
 type wgpuAtlasStorage struct {
@@ -424,14 +429,24 @@ func (t *wgpuAtlasTexture) release() {
 	t.texture.Release()
 }
 
-func swizzleUploadData(bytes []byte, format gpu.TextureFormat) []byte {
+func swizzleUploadData(scratch *[]byte, bytes []byte, format gpu.TextureFormat) []byte {
 	switch format {
 	case gpu.TextureFormatRgba8Unorm:
-		data := slices.Clone(bytes)
-		for i := 0; i+4 <= len(data); i += 4 {
-			data[i], data[i+2] = data[i+2], data[i]
+		n := len(bytes)
+		if cap(*scratch) < n {
+			*scratch = make([]byte, n)
+		}
+		data := (*scratch)[:n]
+		for i := 0; i+4 <= n; i += 4 {
+			data[i] = bytes[i+2]
+			data[i+1] = bytes[i+1]
+			data[i+2] = bytes[i]
+			data[i+3] = bytes[i+3]
+		}
+		if rem := n &^ 3; rem < n {
+			copy(data[rem:], bytes[rem:])
 		}
 		return data
 	}
-	return slices.Clone(bytes)
+	return bytes
 }

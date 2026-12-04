@@ -2920,6 +2920,37 @@ func (w *Window) PaintSurface(bounds Bounds[Pixels], imageBuffer uintptr) {
 	})
 }
 
+// UpdateImageFrame uploads new pixels for frame frameIndex of data into the sprite atlas if the
+// frame is currently cached, updating the GPU tile in place when dimensions are unchanged.
+func (w *Window) UpdateImageFrame(data *RenderImage, frameIndex int) error {
+	if data == nil {
+		return nil
+	}
+	bytes, ok := data.AsBytes(frameIndex)
+	if !ok {
+		return fmt.Errorf("gpui: render image frame index %d out of range [0, %d)", frameIndex, data.FrameCount())
+	}
+	params := RenderImageParams{
+		ImageID:    data.ID,
+		FrameIndex: frameIndex,
+	}
+	_, err := w.spriteAtlas.Update(AtlasKeyFromImage(params), data.Size(frameIndex), bytes)
+	return err
+}
+
+// UpdateImage uploads new pixels for every cached frame of data into the sprite atlas.
+func (w *Window) UpdateImage(data *RenderImage) error {
+	if data == nil {
+		return nil
+	}
+	for frameIndex := range data.FrameCount() {
+		if err := w.UpdateImageFrame(data, frameIndex); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // DropImage removes every frame of data from the sprite atlas.
 func (w *Window) DropImage(data *RenderImage) error {
 	for frameIndex := range data.FrameCount() {

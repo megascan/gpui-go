@@ -394,7 +394,10 @@ var atlasTestTileSize = Size[DevicePixels]{Width: 1, Height: 1}
 
 type recordingAtlasBackend struct {
 	insertCalls    uint32
+	updateCalls    uint32
 	failNextInsert bool
+	failNextUpdate bool
+	updatedTiles   []AtlasTile
 	removedTiles   []AtlasTile
 }
 
@@ -410,6 +413,16 @@ func (b *recordingAtlasBackend) Insert(kind AtlasTextureKind, size Size[DevicePi
 		Padding:   0,
 		Bounds:    Bounds[DevicePixels]{Size: size},
 	}, nil
+}
+
+func (b *recordingAtlasBackend) Update(tile AtlasTile, _ []byte) error {
+	b.updateCalls++
+	if b.failNextUpdate {
+		b.failNextUpdate = false
+		return errors.New("backend update failed")
+	}
+	b.updatedTiles = append(b.updatedTiles, tile)
+	return nil
 }
 
 func (b *recordingAtlasBackend) Remove(tile AtlasTile) {
@@ -514,6 +527,108 @@ func TestPlatformAtlasTests_RemoveAndClearInvalidateKeys(t *testing.T) {
 	}
 	if len(state.Backend.removedTiles) != 1 || state.Backend.removedTiles[0] != tile {
 		t.Fatalf("removed tiles = %v", state.Backend.removedTiles)
+	}
+}
+
+func TestPlatformAtlasTests_UpdateInPlaceAndResize(t *testing.T) {
+	state := NewAtlasState(&recordingAtlasBackend{})
+	key := atlasTestImageKey(1)
+	sizeA := Size[DevicePixels]{Width: 4, Height: 4}
+	sizeB := Size[DevicePixels]{Width: 8, Height: 8}
+
+	if tile, ok, err := state.Update(key, sizeA, make([]byte, 4*4*4)); err != nil || ok || tile != (AtlasTile{}) {
+		t.Fatalf("missing update = %v, %v, %v", tile, ok, err)
+	}
+	if state.Backend.insertCalls != 0 || state.Backend.updateCalls != 0 || len(state.Backend.removedTiles) != 0 {
+		t.Fatalf("unexpected backend calls on miss: insert=%d update=%d remove=%d", state.Backend.insertCalls, state.Backend.updateCalls, len(state.Backend.removedTiles))
+	}
+
+	orig, ok, err := state.GetOrInsertWith(key, func() (Size[DevicePixels], []byte, bool, error) {
+		return sizeA, make([]byte, 4*4*4), true, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("insert failed: %v, %v", ok, err)
+	}
+
+	updated, ok, err := state.Update(key, sizeA, make([]byte, 4*4*4))
+	if err != nil || !ok {
+		t.Fatalf("same-size update failed: %v, %v", ok, err)
+	}
+	if updated != orig {
+		t.Fatalf("same-size update tile = %v, want %v", updated, orig)
+	}
+	if state.Backend.insertCalls != 1 || state.Backend.updateCalls != 1 || len(state.Backend.removedTiles) != 0 {
+		t.Fatalf("same-size counts: insert=%d update=%d remove=%d", state.Backend.insertCalls, state.Backend.updateCalls, len(state.Backend.removedTiles))
+	}
+	if len(state.Backend.updatedTiles) != 1 || state.Backend.updatedTiles[0] != orig {
+		t.Fatalf("updated tiles = %v, want [%v]", state.Backend.updatedTiles, orig)
+	}
+
+	state.Backend.failNextUpdate = true
+	if _, ok, err := state.Update(key, sizeA, make([]byte, 4*4*4)); err == nil || ok {
+		t.Fatalf("failing update = %v, %v", ok, err)
+	}
+	if got, ok := state.Get(key); !ok || got != orig {
+		t.Fatalf("failed update corrupted cached tile: %v, %v", got, ok)
+	}
+
+	state.Backend.failNextInsert = true
+	if _, ok, err := state.Update(key, sizeB, make([]byte, 8*8*4)); err == nil || ok {
+		t.Fatalf("failing resize = %v, %v", ok, err)
+	}
+	if got, ok := state.Get(key); !ok || got != orig {
+		t.Fatalf("failed resize did not preserve old tile: %v, %v", got, ok)
+	}
+	if len(state.Backend.removedTiles) != 0 {
+		t.Fatalf("failed resize removed old tile: %v", state.Backend.removedTiles)
+	}
+
+	resized, ok, err := state.Update(key, sizeB, make([]byte, 8*8*4))
+	if err != nil || !ok {
+		t.Fatalf("resize update failed: %v, %v", ok, err)
+	}
+	if resized.Bounds.Size != sizeB || resized.TileID == orig.TileID {
+		t.Fatalf("resized tile = %v, orig = %v", resized, orig)
+	}
+	if len(state.Backend.removedTiles) != 1 || state.Backend.removedTiles[0] != orig {
+		t.Fatalf("removed tiles = %v, want [%v]", state.Backend.removedTiles, orig)
+	}
+	if got, ok := state.Get(key); !ok || got != resized {
+		t.Fatalf("cached tile after resize = %v, want %v", got, resized)
+	}
+}
+
+func TestPlatformAtlasTests_HeadlessAtlasUpdate(t *testing.T) {
+	var atlas HeadlessAtlas
+	key := atlasTestImageKey(7)
+	sizeA := Size[DevicePixels]{Width: 4, Height: 4}
+	sizeB := Size[DevicePixels]{Width: 8, Height: 4}
+
+	if ok, err := atlas.Update(key, sizeA, make([]byte, 4*4*4)); err != nil || ok {
+		t.Fatalf("missing key update = %v, %v", ok, err)
+	}
+	tile, ok, err := atlas.GetOrInsertWith(key, func() (Size[DevicePixels], []byte, bool, error) {
+		return sizeA, make([]byte, 4*4*4), true, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("insert = %v, %v", ok, err)
+	}
+	if ok, err := atlas.Update(key, sizeA, make([]byte, 4*4*4)); err != nil || !ok {
+		t.Fatalf("same-size update = %v, %v", ok, err)
+	}
+	if got, ok := atlas.GetTile(key); !ok || got != tile {
+		t.Fatalf("same-size tile = %v, want %v", got, tile)
+	}
+	if ok, err := atlas.Update(key, sizeB, make([]byte, 8*4*4)); err != nil || !ok {
+		t.Fatalf("resize update = %v, %v", ok, err)
+	}
+	if got, ok := atlas.GetTile(key); !ok || got.Bounds.Size != sizeB || got.TileID == tile.TileID {
+		t.Fatalf("resized tile = %v, old = %v", got, tile)
+	}
+
+	var backend HeadlessAtlasBackend
+	if err := backend.Update(tile, nil); err == nil {
+		t.Fatal("updating unknown tile on HeadlessAtlasBackend succeeded")
 	}
 }
 

@@ -71,6 +71,7 @@ func Load() error {
 		} {
 			objc.BindMsgSend(f)
 		}
+		bindBlitMsgSend()
 	})
 	return loadErr
 }

@@ -289,7 +289,7 @@ func metalRendererNewInternal(device mtl.Device, layer mtl.MetalLayer, opaque bo
 		return nil, errors.New("creating command queue")
 	}
 	supportsSharedStorage := isIOS || r.isAppleGPU
-	r.spriteAtlas = NewMetalAtlas(device, supportsSharedStorage)
+	r.spriteAtlas = NewMetalAtlasWithQueue(device, r.commandQueue, supportsSharedStorage)
 	var cache uintptr
 	if status := cvMetalTextureCacheCreate(0, 0, device.ID(), 0, &cache); status != kCVReturnSuccess {
 		return nil, fmt.Errorf("creating CoreVideo Metal texture cache: status %d", status)
@@ -1316,6 +1316,23 @@ func loadCoreVideo() error {
 		}
 	})
 	return coreVideoErr
+}
+
+func init() {
+	gpui.RegisterSurfaceSourceSize(surfaceSourceSize)
+}
+
+func surfaceSourceSize(surface uintptr) gpui.Size[gpui.DevicePixels] {
+	if surface == 0 {
+		return gpui.Size[gpui.DevicePixels]{}
+	}
+	if err := loadCoreVideo(); err != nil {
+		panic(err)
+	}
+	return gpui.Size[gpui.DevicePixels]{
+		Width:  gpui.DevicePixels(int32(cvPixelBufferGetWidth(surface))),
+		Height: gpui.DevicePixels(int32(cvPixelBufferGetHeight(surface))),
+	}
 }
 
 func displayP3ColorSpace() (uintptr, bool) {

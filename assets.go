@@ -65,6 +65,14 @@ func (r *RenderImage) frame(frameIndex int) (*ImageFrame, bool) {
 	return &r.data[frameIndex], true
 }
 
+// SetFrame replaces frame frameIndex in place.
+func (r *RenderImage) SetFrame(frameIndex int, frame ImageFrame) {
+	if frameIndex < 0 || frameIndex >= len(r.data) {
+		panic(fmt.Sprintf("gpui: render image frame index %d out of range [0, %d)", frameIndex, len(r.data)))
+	}
+	r.data[frameIndex] = frame
+}
+
 // AsBytes returns the BGRA bytes of a frame.
 func (r *RenderImage) AsBytes(frameIndex int) ([]byte, bool) {
 	f, ok := r.frame(frameIndex)
