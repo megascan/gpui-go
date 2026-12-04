@@ -15,6 +15,7 @@ import (
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/internal/apple/uikit"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/platform/apple"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -255,14 +256,19 @@ func (p *IosPlatform) WindowAppearance() gpui.WindowAppearance {
 
 // OpenURL presents http(s) URLs in a Safari view controller and hands others to the system.
 func (p *IosPlatform) OpenURL(url string) {
-	s := objc.NSStringFromGo(url)
+	validated, err := urlcheck.ValidateOpenURL(url)
+	if err != nil {
+		slog.Error("GPUI iOS: " + err.Error())
+		return
+	}
+	s := objc.NSStringFromGo(validated)
 	defer objc.Release(s)
 	nativeURL := objc.SendClass[objc.ID](objc.GetClass("NSURL"), objc.Sel("URLWithString:"), s)
 	if nativeURL == objc.Nil {
-		slog.Error("GPUI iOS: Could not parse URL: " + url)
+		slog.Error("GPUI iOS: Could not parse URL: " + validated)
 		return
 	}
-	if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
+	if strings.HasPrefix(validated, "https://") || strings.HasPrefix(validated, "http://") {
 		if viewController, ok := p.presentedViewController(); ok {
 			if safariClass, ok := safariViewControllerClass(); ok {
 				browser := objc.Send[objc.ID](objc.Alloc(safariClass), objc.Sel("initWithURL:"), nativeURL)

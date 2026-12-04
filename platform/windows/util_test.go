@@ -3,8 +3,12 @@
 package windows
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"unsafe"
+
+	xwin "golang.org/x/sys/windows"
 
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/win/win32"
@@ -89,5 +93,49 @@ func TestUtil_WithDllLibrary(t *testing.T) {
 		return false, nil
 	}); err == nil {
 		t.Fatal("missing library loaded")
+	}
+}
+
+func TestWithDllLibrary_RefusesPlantedDLL(t *testing.T) {
+	dir := t.TempDir()
+	plantedName := "gpui_sec042_planted_test.dll"
+	plantedPath := filepath.Join(dir, plantedName)
+
+	var dllBytes []byte
+	if sysDir, err := xwin.GetSystemDirectory(); err == nil {
+		for _, candidate := range []string{"lz32.dll", "version.dll"} {
+			if data, readErr := os.ReadFile(filepath.Join(sysDir, candidate)); readErr == nil && len(data) > 0 {
+				dllBytes = data
+				break
+			}
+		}
+	}
+	if len(dllBytes) == 0 {
+		t.Skip("no system DLL available to plant")
+	}
+	if err := os.WriteFile(plantedPath, dllBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(dir)
+	t.Setenv("PATH", dir+";"+os.Getenv("PATH"))
+
+	if _, err := withDllLibrary(plantedName, func(win32.HMODULE) (bool, error) {
+		t.Fatal("withDllLibrary loaded planted DLL from CWD/PATH")
+		return false, nil
+	}); err == nil {
+		t.Fatalf("withDllLibrary(%q) succeeded from planted CWD/PATH", plantedName)
+	}
+
+	namePtr, err := xwin.BytePtrFromString(plantedName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := win32.LoadLibraryA(namePtr)
+	if err != nil {
+		t.Fatalf("control LoadLibraryA(%q) from planted CWD/PATH failed: %v", plantedName, err)
+	}
+	if err := xwin.FreeLibrary(handle); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -15,9 +15,8 @@ var (
 )
 
 // ImmAssociateContextEx changes the input context association of a window.
-func ImmAssociateContextEx(hwnd HWND, himc HIMC, flags uint32) bool {
-	r, _, _ := procImmAssociateContextEx.Call(uintptr(hwnd), uintptr(himc), uintptr(flags))
-	return r != 0
+func ImmAssociateContextEx(hwnd HWND, himc HIMC, flags uint32) error {
+	return boolResult(procImmAssociateContextEx.Call(uintptr(hwnd), uintptr(himc), uintptr(flags)))
 }
 
 // ImmGetCompositionStringW reads composition information into buf (nil queries the size in bytes).
@@ -33,25 +32,21 @@ func ImmGetContext(hwnd HWND) HIMC {
 }
 
 // ImmNotifyIME notifies the IME of an input context change.
-func ImmNotifyIME(himc HIMC, action uint32, index uint32, value uint32) bool {
-	r, _, _ := procImmNotifyIME.Call(uintptr(himc), uintptr(action), uintptr(index), uintptr(value))
-	return r != 0
+func ImmNotifyIME(himc HIMC, action uint32, index uint32, value uint32) error {
+	return boolResult(procImmNotifyIME.Call(uintptr(himc), uintptr(action), uintptr(index), uintptr(value)))
 }
 
 // ImmReleaseContext releases an input context.
-func ImmReleaseContext(hwnd HWND, himc HIMC) bool {
-	r, _, _ := procImmReleaseContext.Call(uintptr(hwnd), uintptr(himc))
-	return r != 0
+func ImmReleaseContext(hwnd HWND, himc HIMC) error {
+	return boolResult(procImmReleaseContext.Call(uintptr(hwnd), uintptr(himc)))
 }
 
 // ImmSetCandidateWindow positions a candidate window.
-func ImmSetCandidateWindow(himc HIMC, form *CANDIDATEFORM) bool {
-	r, _, _ := procImmSetCandidateWindow.Call(uintptr(himc), uintptr(unsafe.Pointer(form)))
-	return r != 0
+func ImmSetCandidateWindow(himc HIMC, form *CANDIDATEFORM) error {
+	return boolResult(procImmSetCandidateWindow.Call(uintptr(himc), uintptr(unsafe.Pointer(form))))
 }
 
 // ImmSetCompositionWindow positions the composition window.
-func ImmSetCompositionWindow(himc HIMC, form *COMPOSITIONFORM) bool {
-	r, _, _ := procImmSetCompositionWindow.Call(uintptr(himc), uintptr(unsafe.Pointer(form)))
-	return r != 0
+func ImmSetCompositionWindow(himc HIMC, form *COMPOSITIONFORM) error {
+	return boolResult(procImmSetCompositionWindow.Call(uintptr(himc), uintptr(unsafe.Pointer(form))))
 }

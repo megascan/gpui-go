@@ -309,18 +309,27 @@ func platformRangeWrite[T any](p *platformRange, f func(*consumer.Range) (T, err
 	})
 }
 
-func (p *platformRange) doAction(f func(consumer.Range, *consumer.Tree) a11y.ActionRequest) error {
+func (p *platformRange) doAction(f func(consumer.Range, *consumer.Tree) (a11y.ActionRequest, error)) error {
 	context, err := p.upgradeContext()
 	if err != nil {
 		return err
 	}
 	tree, unlock := context.readTree()
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			unlock()
+		}
+	}()
 	r, err := p.upgradeForRead(tree.State())
 	if err != nil {
-		unlock()
 		return err
 	}
-	request := f(r, tree)
+	request, err := f(r, tree)
+	if err != nil {
+		return err
+	}
+	unlocked = true
 	unlock()
 	context.doAction(request)
 	return nil
@@ -607,7 +616,8 @@ func (p *platformRange) getText(int32) (com.BSTR, error) {
 		defer buffer.release()
 		result := newWideString(&buffer.buf)
 		if err := r.WriteText(result); err != nil {
-			panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
+			var zero com.BSTR
+			return zero, err
 		}
 		return result.toBSTR(), nil
 	})
@@ -698,23 +708,26 @@ func (p *platformRange) moveEndpointByRange(endpoint int32, otherParam *com.IUnk
 	return err
 }
 
-func locateNodeUnwrap(tree *consumer.Tree, id consumer.NodeID) (a11y.NodeID, a11y.TreeID) {
+func locateNode(tree *consumer.Tree, id consumer.NodeID) (a11y.NodeID, a11y.TreeID, error) {
 	targetNode, targetTree, ok := tree.State().LocateNode(id)
 	if !ok {
-		panic("called `Option::unwrap()` on a `None` value")
+		return 0, a11y.TreeID{}, elementNotAvailable()
 	}
-	return targetNode, targetTree
+	return targetNode, targetTree, nil
 }
 
 func (p *platformRange) selectRange() error {
-	return p.doAction(func(r consumer.Range, tree *consumer.Tree) a11y.ActionRequest {
-		targetNode, targetTree := locateNodeUnwrap(tree, r.Node().ID())
+	return p.doAction(func(r consumer.Range, tree *consumer.Tree) (a11y.ActionRequest, error) {
+		targetNode, targetTree, err := locateNode(tree, r.Node().ID())
+		if err != nil {
+			return a11y.ActionRequest{}, err
+		}
 		return a11y.ActionRequest{
 			Action:     a11y.ActionSetTextSelection,
 			TargetTree: targetTree,
 			TargetNode: targetNode,
 			Data:       a11y.ActionDataSetTextSelection(r.ToTextSelection()),
-		}
+		}, nil
 	})
 }
 
@@ -727,20 +740,23 @@ func (p *platformRange) removeFromSelection() error {
 }
 
 func (p *platformRange) scrollIntoView(alignToTop bool) error {
-	return p.doAction(func(r consumer.Range, tree *consumer.Tree) a11y.ActionRequest {
+	return p.doAction(func(r consumer.Range, tree *consumer.Tree) (a11y.ActionRequest, error) {
 		position := r.End()
 		hint := a11y.ScrollHintBottomEdge
 		if alignToTop {
 			position = r.Start()
 			hint = a11y.ScrollHintTopEdge
 		}
-		targetNode, targetTree := locateNodeUnwrap(tree, position.InnerNode().ID())
+		targetNode, targetTree, err := locateNode(tree, position.InnerNode().ID())
+		if err != nil {
+			return a11y.ActionRequest{}, err
+		}
 		return a11y.ActionRequest{
 			Action:     a11y.ActionScrollIntoView,
 			TargetTree: targetTree,
 			TargetNode: targetNode,
 			Data:       a11y.ActionDataScrollHint(hint),
-		}
+		}, nil
 	})
 }
 
@@ -748,12 +764,19 @@ func (p *platformRange) getChildren() (*com.SAFEARRAY, error) {
 	return safeArrayFromComSlice(nil), nil
 }
 
-func rangeOut[T any](out *T, f func(*platformRange) (T, error), this *com.IUnknown) uintptr {
+func rangeOut[T any](out *T, f func(*platformRange) (T, error), this *com.IUnknown) (hr uintptr) {
 	if out == nil {
 		return com.E_POINTER.Uintptr()
 	}
 	var zero T
 	*out = zero
+	defer func() {
+		if r := recover(); r != nil {
+			*out = zero
+			logUIAPanic(r)
+			hr = com.E_UNEXPECTED.Uintptr()
+		}
+	}()
 	p, ok := com.ImplOf[*platformRange](this)
 	if !ok {
 		return com.E_UNEXPECTED.Uintptr()
@@ -766,7 +789,13 @@ func rangeOut[T any](out *T, f func(*platformRange) (T, error), this *com.IUnkno
 	return com.S_OK.Uintptr()
 }
 
-func rangeNoOut(f func(*platformRange) error, this *com.IUnknown) uintptr {
+func rangeNoOut(f func(*platformRange) error, this *com.IUnknown) (hr uintptr) {
+	defer func() {
+		if r := recover(); r != nil {
+			logUIAPanic(r)
+			hr = com.E_UNEXPECTED.Uintptr()
+		}
+	}()
 	p, ok := com.ImplOf[*platformRange](this)
 	if !ok {
 		return com.E_UNEXPECTED.Uintptr()

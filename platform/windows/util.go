@@ -157,11 +157,7 @@ func isColorLight(color *uiColor) bool {
 
 func withDllLibrary[R any](dllName string, f func(win32.HMODULE) (R, error)) (R, error) {
 	var zero R
-	name, err := xwin.BytePtrFromString(dllName)
-	if err != nil {
-		return zero, fmt.Errorf("Loading dll: %s: %w", dllName, err)
-	}
-	library, err := win32.LoadLibraryA(name)
+	library, err := xwin.LoadLibraryEx(dllName, 0, xwin.LOAD_LIBRARY_SEARCH_SYSTEM32)
 	if err != nil {
 		return zero, fmt.Errorf("Loading dll: %s: %w", dllName, err)
 	}

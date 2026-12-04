@@ -846,6 +846,11 @@ func (r *DirectXRenderer) gpuSpecs() (gpui.GPUSpecs, error) {
 	default:
 		driverVersion, err = dxgiGetDriverVersion(r.devices.Adapter)
 	}
+	if err != nil && (desc.VendorId == 0x10DE || desc.VendorId == 0x1002) && r.devices.Adapter != nil {
+		if fallback, fallbackErr := dxgiGetDriverVersion(r.devices.Adapter); fallbackErr == nil {
+			driverVersion, err = fallback, nil
+		}
+	}
 	if err != nil {
 		gpuiutil.LogErr(fmt.Errorf("Failed to get gpu driver info: %w", err))
 		driverVersion = "Unknown Driver"

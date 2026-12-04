@@ -10,6 +10,7 @@ import (
 	"syscall/js"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/render/wgpu"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -434,8 +435,13 @@ func (p *WebPlatform) OnReduceMotionChange(callback func()) {
 
 // OpenURL opens url with window.open.
 func (p *WebPlatform) OpenURL(url string) {
-	if _, err := jsCall(p.browserWindow, "open", url); err != nil {
-		slog.Warn(fmt.Sprintf("Failed to open URL '%s': %s", url, jsErrorDebug(err)))
+	validated, err := urlcheck.ValidateOpenURL(url)
+	if err != nil {
+		slog.Warn(fmt.Sprintf("Refusing to open URL '%s': %v", url, err))
+		return
+	}
+	if _, err := jsCall(p.browserWindow, "open", validated, "_blank", "noopener,noreferrer"); err != nil {
+		slog.Warn(fmt.Sprintf("Failed to open URL '%s': %s", validated, jsErrorDebug(err)))
 	}
 }
 

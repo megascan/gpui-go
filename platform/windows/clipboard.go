@@ -7,9 +7,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"image"
-	"image/gif"
-	"image/jpeg"
 	"image/png"
 	"log/slog"
 	"strings"
@@ -17,9 +14,6 @@ import (
 	"unicode/utf16"
 	"unsafe"
 
-	"golang.org/x/image/bmp"
-	"golang.org/x/image/tiff"
-	"golang.org/x/image/webp"
 	xwin "golang.org/x/sys/windows"
 
 	gpui "github.com/megascan/gpui-go"
@@ -275,11 +269,11 @@ func writeImage(item gpui.Image) error {
 }
 
 func convertToPng(data []byte, format gpui.ImageFormat) ([]byte, bool) {
-	decode, ok := gpuiToImageFormat(format)
-	if !ok {
+	if !isClipboardConvertibleImageFormat(format) {
+		slog.Warn(fmt.Sprintf("No image crate equivalent for format: %v", format))
 		return nil, false
 	}
-	img, err := decode(bytes.NewReader(data))
+	img, err := gpui.DecodeImageWithinLimits(data, format)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("Failed to decode image for PNG conversion: %v", err))
 		return nil, false
@@ -406,25 +400,12 @@ func logUnsupportedClipboardFormats() {
 	}
 }
 
-type imageDecoder func(r *bytes.Reader) (image.Image, error)
-
-func gpuiToImageFormat(value gpui.ImageFormat) (imageDecoder, bool) {
+func isClipboardConvertibleImageFormat(value gpui.ImageFormat) bool {
 	switch value {
-	case gpui.ImageFormatPng:
-		return func(r *bytes.Reader) (image.Image, error) { return png.Decode(r) }, true
-	case gpui.ImageFormatJpeg:
-		return func(r *bytes.Reader) (image.Image, error) { return jpeg.Decode(r) }, true
-	case gpui.ImageFormatWebp:
-		return func(r *bytes.Reader) (image.Image, error) { return webp.Decode(r) }, true
-	case gpui.ImageFormatGif:
-		return func(r *bytes.Reader) (image.Image, error) { return gif.Decode(r) }, true
-	case gpui.ImageFormatBmp:
-		return func(r *bytes.Reader) (image.Image, error) { return bmp.Decode(r) }, true
-	case gpui.ImageFormatTiff:
-		return func(r *bytes.Reader) (image.Image, error) { return tiff.Decode(r) }, true
+	case gpui.ImageFormatPng, gpui.ImageFormatJpeg, gpui.ImageFormatWebp, gpui.ImageFormatGif, gpui.ImageFormatBmp, gpui.ImageFormatTiff:
+		return true
 	default:
-		slog.Warn(fmt.Sprintf("No image crate equivalent for format: %v", value))
-		return nil, false
+		return false
 	}
 }
 

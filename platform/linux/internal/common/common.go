@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,6 +20,7 @@ import (
 	godbus "github.com/godbus/dbus/v5"
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/linux/xkb"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/platform/linux/internal/dbus"
 	"github.com/megascan/gpui-go/scheduler"
 	"golang.org/x/sys/unix"
@@ -446,12 +445,12 @@ func portalCall(conn *godbus.Conn, method string, options map[string]godbus.Vari
 // PortalResponseTimeout bounds how long a portal request waits for its Response signal.
 const PortalResponseTimeout = 5 * time.Minute
 
-func openFileRequestSendURI(conn *godbus.Conn, uri *url.URL, activationToken gpui.Option[string]) error {
+func openFileRequestSendURI(conn *godbus.Conn, uri string, activationToken gpui.Option[string]) error {
 	options := map[string]godbus.Variant{}
 	if token, ok := activationToken.Get(); ok {
 		options["activation_token"] = godbus.MakeVariant(token)
 	}
-	_, err := portalCall(conn, "org.freedesktop.portal.OpenURI.OpenURI", options, "", uri.String())
+	_, err := portalCall(conn, "org.freedesktop.portal.OpenURI.OpenURI", options, "", uri)
 	return err
 }
 
@@ -471,30 +470,19 @@ func spawnDetached(executor gpui.BackgroundExecutor, body func()) {
 	}).Detach()
 }
 
-var openURISchemes = []string{"http", "https", "mailto"}
-
 // OpenURIInternal opens uri with the desktop's launchers, falling back to the OpenURI portal.
 func OpenURIInternal(executor gpui.BackgroundExecutor, bus func() (*godbus.Conn, error), uri string, activationToken gpui.Option[string], environment gpui.GraphicalEnvironment) {
-	parsed, err := url.Parse(uri)
-	if err == nil && !parsed.IsAbs() {
-		err = fmt.Errorf("relative URL without a base: %q", uri)
-	}
-	if err == nil && !slices.Contains(openURISchemes, parsed.Scheme) {
-		err = fmt.Errorf("refusing to open URL with scheme %q: %q", parsed.Scheme, uri)
-	}
+	validated, err := urlcheck.ValidateOpenURL(uri)
 	if err != nil {
 		slog.Error(err.Error())
 		return
 	}
-	if parsed.Scheme == "mailto" {
-		parsed.RawQuery = filterMailtoQuery(parsed.RawQuery)
-	}
 	spawnDetached(executor, func() {
-		opened := runOpenCommands(parsed.String(), activationToken, environment)
+		opened := runOpenCommands(validated, activationToken, environment)
 		if !opened {
 			conn, err := bus()
 			if err == nil {
-				err = openFileRequestSendURI(conn, parsed, activationToken)
+				err = openFileRequestSendURI(conn, validated, activationToken)
 			}
 			if err != nil && !isPortalCancelled(err) {
 				slog.Error(fmt.Sprintf("Failed to open with dbus: %v", err))
@@ -503,21 +491,8 @@ func OpenURIInternal(executor gpui.BackgroundExecutor, bus func() (*godbus.Conn,
 	})
 }
 
-var mailtoAllowedFields = []string{"to", "cc", "bcc", "subject", "body"}
-
 func filterMailtoQuery(raw string) string {
-	var kept []string
-	for field := range strings.SplitSeq(raw, "&") {
-		key, _, _ := strings.Cut(field, "=")
-		name, err := url.QueryUnescape(key)
-		if err != nil {
-			continue
-		}
-		if slices.Contains(mailtoAllowedFields, strings.ToLower(name)) {
-			kept = append(kept, field)
-		}
-	}
-	return strings.Join(kept, "&")
+	return urlcheck.FilterMailtoQuery(raw)
 }
 
 // RevealPathInternal opens the directory of path with the OpenURI portal, falling back to the

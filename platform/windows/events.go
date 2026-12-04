@@ -81,9 +81,9 @@ func lparamPtr[T any](l win32.LPARAM) *T {
 	return *(**T)(unsafe.Pointer(&l))
 }
 
-func logLastError(ok bool, what string) {
-	if !ok {
-		gpuiutil.LogErr(lastErrorFor(what, xwin.GetLastError()))
+func logWinError(err error, what string) {
+	if err != nil {
+		gpuiutil.LogErr(lastErrorFor(what, err))
 	}
 }
 
@@ -101,7 +101,7 @@ func logIfErr(err error) {
 }
 
 func screenToClient(handle HWND, point *win32.POINT) {
-	logLastError(win32.ScreenToClient(handle, point), "ScreenToClient")
+	logWinError(win32.ScreenToClient(handle, point), "ScreenToClient")
 }
 
 func (w *WindowsWindowInner) handleMsg(handle HWND, msg uint32, wparam win32.WPARAM, lparam win32.LPARAM) win32.LRESULT {
@@ -688,12 +688,12 @@ func (w *WindowsWindowInner) updateImePosition(handle HWND, caretPosition win32.
 		return
 	}
 	defer ctx.Release()
-	logLastError(win32.ImmSetCompositionWindow(ctx.himc, &win32.COMPOSITIONFORM{
+	logWinError(win32.ImmSetCompositionWindow(ctx.himc, &win32.COMPOSITIONFORM{
 		DwStyle:      win32.CFS_POINT,
 		PtCurrentPos: caretPosition,
 	}), "ImmSetCompositionWindow")
 
-	logLastError(win32.ImmSetCandidateWindow(ctx.himc, &win32.CANDIDATEFORM{
+	logWinError(win32.ImmSetCandidateWindow(ctx.himc, &win32.CANDIDATEFORM{
 		DwStyle:      win32.CFS_CANDIDATEPOS,
 		PtCurrentPos: caretPosition,
 	}), "ImmSetCandidateWindow")
@@ -708,15 +708,15 @@ func (w *WindowsWindowInner) updateImeEnabled(handle HWND) {
 	}
 	w.state.imeEnabled = imeEnabled
 	if imeEnabled {
-		logLastError(win32.ImmAssociateContextEx(handle, 0, win32.IACE_DEFAULT), "ImmAssociateContextEx")
+		logWinError(win32.ImmAssociateContextEx(handle, 0, win32.IACE_DEFAULT), "ImmAssociateContextEx")
 	} else {
 		if win32.GetFocus() == handle {
 			if ctx, ok := getImeContext(handle); ok {
-				logLastError(win32.ImmNotifyIME(ctx.himc, win32.NI_COMPOSITIONSTR, win32.CPS_COMPLETE, 0), "ImmNotifyIME")
+				logWinError(win32.ImmNotifyIME(ctx.himc, win32.NI_COMPOSITIONSTR, win32.CPS_COMPLETE, 0), "ImmNotifyIME")
 				ctx.Release()
 			}
 		}
-		logLastError(win32.ImmAssociateContextEx(handle, 0, 0), "ImmAssociateContextEx")
+		logWinError(win32.ImmAssociateContextEx(handle, 0, 0), "ImmAssociateContextEx")
 	}
 }
 
@@ -1079,15 +1079,15 @@ func (w *WindowsWindowInner) handleNcMouseUpMsg(handle HWND, button gpui.MouseBu
 		hit := uint32(wparam)
 		switch {
 		case hit == win32.HTMINBUTTON && lastPressed == win32.HTMINBUTTON && w.isMinimizable:
-			win32.ShowWindowAsync(handle, win32.SW_MINIMIZE)
+			_ = win32.ShowWindowAsync(handle, win32.SW_MINIMIZE)
 			isHandled = true
 		case hit == win32.HTMINBUTTON && lastPressed == win32.HTMINBUTTON:
 			isHandled = true
 		case hit == win32.HTMAXBUTTON && lastPressed == win32.HTMAXBUTTON && w.isResizable:
 			if w.state.isMaximized() {
-				win32.ShowWindowAsync(handle, win32.SW_NORMAL)
+				_ = win32.ShowWindowAsync(handle, win32.SW_NORMAL)
 			} else {
-				win32.ShowWindowAsync(handle, win32.SW_MAXIMIZE)
+				_ = win32.ShowWindowAsync(handle, win32.SW_MAXIMIZE)
 			}
 			isHandled = true
 		case hit == win32.HTMAXBUTTON && lastPressed == win32.HTMAXBUTTON:
@@ -1250,7 +1250,7 @@ func (w *WindowsWindowInner) drawWindow(handle HWND, forceRender bool) msgResult
 		if forceRender {
 			w.state.forceRenderPending = true
 		}
-		logLastError(win32.ValidateRect(handle, nil), "ValidateRect")
+		logWinError(win32.ValidateRect(handle, nil), "ValidateRect")
 		return handled(0)
 	}
 	defer guard.Release()
@@ -1297,7 +1297,7 @@ func (w *WindowsWindowInner) drawWindow(handle HWND, forceRender bool) msgResult
 		w.state.requestVsyncFrame()
 	}
 	w.updateImeEnabled(handle)
-	logLastError(win32.ValidateRect(handle, nil), "ValidateRect")
+	logWinError(win32.ValidateRect(handle, nil), "ValidateRect")
 
 	return handled(0)
 }
@@ -1397,7 +1397,7 @@ func getImeContext(hwnd HWND) (*imeContext, bool) {
 }
 
 func (c *imeContext) Release() {
-	logLastError(win32.ImmReleaseContext(c.hwnd, c.himc), "ImmReleaseContext")
+	logWinError(win32.ImmReleaseContext(c.hwnd, c.himc), "ImmReleaseContext")
 }
 
 func handleKeyEvent(wparam win32.WPARAM, lparam win32.LPARAM, state *WindowsWindowState, f func(gpui.Keystroke, bool) gpui.PlatformInput) (gpui.PlatformInput, bool) {

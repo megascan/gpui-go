@@ -194,15 +194,13 @@ func EnumDisplaySettingsW(deviceName *uint16, modeNum uint32, mode *DEVMODEW) bo
 }
 
 // EnumThreadWindows calls callback, a windows.NewCallback WNDENUMPROC, for each window of a thread.
-func EnumThreadWindows(threadID uint32, callback uintptr, data LPARAM) bool {
-	r, _, _ := procEnumThreadWindows.Call(uintptr(threadID), callback, uintptr(data))
-	return r != 0
+func EnumThreadWindows(threadID uint32, callback uintptr, data LPARAM) error {
+	return boolResult(procEnumThreadWindows.Call(uintptr(threadID), callback, uintptr(data)))
 }
 
-// FlashWindowEx flashes a window and reports whether it was active before.
-func FlashWindowEx(info *FLASHWINFO) bool {
-	r, _, _ := procFlashWindowEx.Call(uintptr(unsafe.Pointer(info)))
-	return r != 0
+// FlashWindowEx flashes a window.
+func FlashWindowEx(info *FLASHWINFO) error {
+	return boolResult(procFlashWindowEx.Call(uintptr(unsafe.Pointer(info))))
 }
 
 // GetActiveWindow returns the active window of the calling thread.
@@ -562,9 +560,8 @@ func RemovePropW(hwnd HWND, name *uint16) (HANDLE, error) {
 }
 
 // ScreenToClient converts a screen point to client coordinates.
-func ScreenToClient(hwnd HWND, point *POINT) bool {
-	r, _, _ := procScreenToClient.Call(uintptr(hwnd), uintptr(unsafe.Pointer(point)))
-	return r != 0
+func ScreenToClient(hwnd HWND, point *POINT) error {
+	return boolResult(procScreenToClient.Call(uintptr(hwnd), uintptr(unsafe.Pointer(point))))
 }
 
 // SendInput synthesizes input events and returns how many were inserted.
@@ -689,9 +686,8 @@ func ShowWindow(hwnd HWND, cmd int32) bool {
 }
 
 // ShowWindowAsync sets the show state of a window of another thread.
-func ShowWindowAsync(hwnd HWND, cmd int32) bool {
-	r, _, _ := procShowWindowAsync.Call(uintptr(hwnd), uintptr(cmd))
-	return r != 0
+func ShowWindowAsync(hwnd HWND, cmd int32) error {
+	return boolResult(procShowWindowAsync.Call(uintptr(hwnd), uintptr(cmd)))
 }
 
 // SystemParametersInfoW reads or writes a system-wide parameter.
@@ -742,9 +738,8 @@ func UpdateWindow(hwnd HWND) bool {
 }
 
 // ValidateRect removes rect (nil for the whole client area) from a window's update region.
-func ValidateRect(hwnd HWND, rect *RECT) bool {
-	r, _, _ := procValidateRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(rect)))
-	return r != 0
+func ValidateRect(hwnd HWND, rect *RECT) error {
+	return boolResult(procValidateRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(rect))))
 }
 
 // WaitMessage waits until the thread's queue has a new message.

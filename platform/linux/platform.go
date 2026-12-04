@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 
 	godbus "github.com/godbus/dbus/v5"
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/platform/linux/internal/common"
 	"github.com/megascan/gpui-go/platform/linux/internal/dbus"
 	"github.com/megascan/gpui-go/platform/linux/wayland"
@@ -740,23 +740,11 @@ func (p *linuxPlatform) OpenWithSystem(path string) {
 }
 
 func openWithSystemTarget(path string) (string, error) {
-	if path == "" {
-		return "", errors.New("OpenWithSystem: empty path")
-	}
-	if !filepath.IsAbs(path) {
-		if scheme, _, found := strings.Cut(path, ":"); found && !strings.Contains(scheme, "/") {
-			return "", fmt.Errorf("OpenWithSystem: refusing URL-shaped target %q", path)
-		}
-		abs, err := filepath.Abs(path)
-		if err != nil {
-			return "", fmt.Errorf("OpenWithSystem: %w", err)
-		}
-		path = abs
-	}
-	if _, err := os.Stat(path); err != nil {
+	target, err := urlcheck.ValidateLocalPath(path)
+	if err != nil {
 		return "", fmt.Errorf("OpenWithSystem: %w", err)
 	}
-	return path, nil
+	return target, nil
 }
 
 // OnQuit registers the quit callback.
