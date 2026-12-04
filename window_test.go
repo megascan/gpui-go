@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"testing"
@@ -3131,5 +3132,150 @@ func TestWindow_ScrollIntoViewRevealsRenderedUniformListRow(t *testing.T) {
 		if got != Px(-20) {
 			t.Fatalf("uniform list offset = %v, want -20", got)
 		}
+	})
+}
+
+func solidBgraFrame(w, h int, b, g, r, a byte, delay time.Duration) ImageFrame {
+	pix := make([]byte, w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		pix[i] = b
+		pix[i+1] = g
+		pix[i+2] = r
+		pix[i+3] = a
+	}
+	return ImageFrame{
+		Buffer: &image.RGBA{
+			Pix:    pix,
+			Stride: w * 4,
+			Rect:   image.Rect(0, 0, w, h),
+		},
+		Delay: delay,
+	}
+}
+
+func TestRenderImage_SetFrame(t *testing.T) {
+	img := NewRenderImage([]ImageFrame{
+		solidBgraFrame(2, 2, 1, 2, 3, 255, 10*time.Millisecond),
+		solidBgraFrame(2, 2, 4, 5, 6, 255, 20*time.Millisecond),
+	})
+	replacement := solidBgraFrame(4, 3, 9, 8, 7, 255, 50*time.Millisecond)
+	img.SetFrame(1, replacement)
+
+	if got := img.Size(0); got != NewSize(DevicePixels(2), DevicePixels(2)) {
+		t.Fatalf("frame 0 size = %v, want 2x2", got)
+	}
+	if got := img.Size(1); got != NewSize(DevicePixels(4), DevicePixels(3)) {
+		t.Fatalf("frame 1 size = %v, want 4x3", got)
+	}
+	if got := img.Delay(1); got != 50*time.Millisecond {
+		t.Fatalf("frame 1 delay = %v, want 50ms", got)
+	}
+	bytes, ok := img.AsBytes(1)
+	if !ok || len(bytes) != 4*3*4 || bytes[0] != 9 || bytes[1] != 8 || bytes[2] != 7 {
+		t.Fatalf("frame 1 bytes mismatch: ok=%v len=%d", ok, len(bytes))
+	}
+
+	for _, bad := range []int{-1, 2} {
+		panicked := false
+		func() {
+			defer func() {
+				if recover() != nil {
+					panicked = true
+				}
+			}()
+			img.SetFrame(bad, replacement)
+		}()
+		if !panicked {
+			t.Fatalf("SetFrame(%d) did not panic", bad)
+		}
+	}
+}
+
+type windowTestImagePainter struct {
+	img *RenderImage
+}
+
+func (v *windowTestImagePainter) Render(_ *Window, _ *Context[windowTestImagePainter]) IntoElement {
+	img := v.img
+	return &windowTestCanvas{paint: func(bounds Bounds[Pixels], window *Window, _ *App) {
+		for i := range img.FrameCount() {
+			_ = window.PaintImage(bounds, bounds, Corners[Pixels]{}, img, i, false)
+		}
+	}}
+}
+
+func TestWindow_UpdateImageAndAppUpdateImage(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		img := NewRenderImage([]ImageFrame{
+			solidBgraFrame(4, 4, 0, 0, 255, 255, 0),
+			solidBgraFrame(4, 4, 255, 0, 0, 255, 0),
+		})
+		winA := cx.AddWindow(func(*Window, *Context[windowTestImagePainter]) *windowTestImagePainter {
+			return &windowTestImagePainter{img: img}
+		})
+		winB := windowTestAddEmpty(cx)
+		cx.RunUntilParked()
+
+		var tile0, tile1 AtlasTile
+		windowTestMust(winA.Update(cx, func(_ *windowTestImagePainter, window *Window, _ *Context[windowTestImagePainter]) {
+			if !window.HasImageAtlasEntry(img) {
+				t.Fatal("winA missing painted image in atlas")
+			}
+			atlas := window.spriteAtlas.(*HeadlessAtlas)
+			var ok bool
+			tile0, ok = atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 0}))
+			if !ok {
+				t.Fatal("winA missing frame 0 tile")
+			}
+			tile1, ok = atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 1}))
+			if !ok {
+				t.Fatal("winA missing frame 1 tile")
+			}
+			if err := window.UpdateImageFrame(img, 99); err == nil {
+				t.Fatal("out-of-range UpdateImageFrame succeeded")
+			}
+			img.SetFrame(0, solidBgraFrame(4, 4, 0, 255, 0, 255, 0))
+			if err := window.UpdateImageFrame(img, 0); err != nil {
+				t.Fatalf("UpdateImageFrame: %v", err)
+			}
+			got0, ok := atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 0}))
+			if !ok || got0 != tile0 {
+				t.Fatalf("same-size UpdateImageFrame tile = %v, want %v", got0, tile0)
+			}
+		}))
+
+		windowTestMust(winB.Update(cx, func(_ *windowTestEmptyView, window *Window, _ *Context[windowTestEmptyView]) {
+			if window.HasImageAtlasEntry(img) {
+				t.Fatal("winB should not have unpainted image in atlas")
+			}
+		}))
+
+		img.SetFrame(1, solidBgraFrame(8, 8, 0, 255, 255, 255, 0))
+		windowTestMust(winB.Update(cx, func(_ *windowTestEmptyView, window *Window, cx *Context[windowTestEmptyView]) {
+			cx.App.UpdateImage(img, window)
+			if window.HasImageAtlasEntry(img) {
+				t.Fatal("App.UpdateImage speculatively inserted into winB")
+			}
+		}))
+
+		windowTestMust(winA.Update(cx, func(_ *windowTestImagePainter, window *Window, cx *Context[windowTestImagePainter]) {
+			atlas := window.spriteAtlas.(*HeadlessAtlas)
+			got0, ok := atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 0}))
+			if !ok || got0 != tile0 {
+				t.Fatalf("frame 0 tile after App.UpdateImage = %v, want %v", got0, tile0)
+			}
+			got1, ok := atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 1}))
+			if !ok || got1.Bounds.Size != NewSize(DevicePixels(8), DevicePixels(8)) || got1.TileID == tile1.TileID {
+				t.Fatalf("frame 1 tile after resize = %v, old = %v", got1, tile1)
+			}
+
+			img.SetFrame(0, solidBgraFrame(6, 6, 10, 20, 30, 255, 0))
+			cx.App.UpdateImage(img, window)
+			got0Resized, ok := atlas.GetTile(AtlasKeyFromImage(RenderImageParams{ImageID: img.ID, FrameIndex: 0}))
+			if !ok || got0Resized.Bounds.Size != NewSize(DevicePixels(6), DevicePixels(6)) || got0Resized.TileID == tile0.TileID {
+				t.Fatalf("currentWindow frame 0 tile after App.UpdateImage = %v, old = %v", got0Resized, tile0)
+			}
+		}))
 	})
 }

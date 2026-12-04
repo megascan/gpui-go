@@ -10,6 +10,12 @@ import (
 )
 
 func TestRegionLayout(t *testing.T) {
+	if got := unsafe.Sizeof(Origin{}); got != 3*unsafe.Sizeof(uint(0)) {
+		t.Fatalf("sizeof(MTLOrigin) = %d", got)
+	}
+	if got := unsafe.Sizeof(Size{}); got != 3*unsafe.Sizeof(uint(0)) {
+		t.Fatalf("sizeof(MTLSize) = %d", got)
+	}
 	if got := unsafe.Sizeof(Region{}); got != 6*unsafe.Sizeof(uint(0)) {
 		t.Fatalf("sizeof(MTLRegion) = %d", got)
 	}
