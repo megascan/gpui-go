@@ -61,7 +61,7 @@ func (v *nativeViewTestView) Render(_ *Window, cx *Context[nativeViewTestView]) 
 			Size(Px(100.)).
 			Bg(Rgb(0xff0000)).
 			OnMouseDown(MouseButtonLeft, push("behind view")).
-			Child(v.nativeView)).
+			Child(v.nativeView.Clone())).
 		When(v.paintsNativeViewTwice, func(this *Div) *Div {
 			return this.Child(NewDiv().
 				Absolute().
@@ -69,7 +69,7 @@ func (v *nativeViewTestView) Render(_ *Window, cx *Context[nativeViewTestView]) 
 				Left(Px(200.)).
 				Size(Px(100.)).
 				OnMouseDown(MouseButtonLeft, push("behind second occurrence")).
-				Child(v.nativeView))
+				Child(v.nativeView.Clone()))
 		}).
 		Child(NewDiv().
 			TrackFocus(v.otherFocus).

@@ -1443,16 +1443,17 @@ type ElementHoverState struct {
 	Element bool
 }
 
-func (s *InteractiveElementState) dropElementState() {
+// DropElementState releases the element's tooltip, escape subscription, and focus handle when
+// evicted from element state.
+func (s *InteractiveElementState) DropElementState() {
 	if escape, ok := s.tooltipEscape.Take().Get(); ok {
 		escape.Unsubscribe()
 	}
 	if s.activeTooltip != nil {
 		s.activeTooltip.set(None[activeTooltipState]())
 	}
-	if focusHandle, ok := s.focusHandle.Get(); ok {
+	if focusHandle, ok := s.focusHandle.Take().Get(); ok {
 		focusHandle.Release()
-		s.focusHandle = None[FocusHandle]()
 	}
 }
 

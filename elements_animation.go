@@ -219,6 +219,12 @@ type animationState struct {
 	stepWake            Option[animationStepWake]
 }
 
+func (s *animationState) DropElementState() {
+	if wake, ok := s.stepWake.Take().Get(); ok && wake.task != nil {
+		wake.task.Cancel()
+	}
+}
+
 func (s *animationState) renderAt(instant scheduler.Instant, window *Window, cx *App) {
 	now := cx.BackgroundExecutor().Now()
 	if wake, ok := s.stepWake.Get(); ok && now.Before(wake.due) && !instant.Before(wake.due) {

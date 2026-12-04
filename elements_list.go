@@ -53,6 +53,25 @@ func (s ListState) GoString() string {
 	return "ListState"
 }
 
+// Release releases all focus handles held by this list state and clears its items. It is
+// idempotent and safe on a zero ListState.
+func (s ListState) Release() {
+	if s.inner == nil {
+		return
+	}
+	items := s.inner.items
+	s.inner.items = sumtree.NewSumTree[listItem, listItemSummary, listUnit](listUnit{})
+	s.inner.scrollAnchor = None[listScrollAnchor]()
+	s.inner.scrollbarDragStartHeight = None[Pixels]()
+	if items.Summary().hasFocusHandles {
+		for item := range items.Iter() {
+			if handle, ok := item.focusHandle.Get(); ok {
+				handle.Release()
+			}
+		}
+	}
+}
+
 type listStateInner struct {
 	lastLayoutBounds         Option[Bounds[Pixels]]
 	lastPadding              Option[Edges[Pixels]]

@@ -379,6 +379,15 @@ func (a ArenaClearNeeded) Clear(cx *App) {
 	a.arena.clear()
 }
 
+// DeferFrameDrop schedules f to run when the current frame's element arena is cleared at the end
+// of the draw. Call it only while a draw is in progress. A nil f is ignored.
+func (w *Window) DeferFrameDrop(f func()) {
+	if f == nil {
+		return
+	}
+	w.deferArenaDrop(f)
+}
+
 func (w *Window) deferArenaDrop(f func()) {
 	withElementArena(func(arena *elementArena) struct{} {
 		arena.drops = append(arena.drops, f)
@@ -675,6 +684,11 @@ func (h FocusHandle) Release() {
 	}
 	h.object.cleanup.Stop()
 	releaseFocusRef(h.id, h.handles)
+}
+
+// DropElementState releases this handle when evicted from element state.
+func (h FocusHandle) DropElementState() {
+	h.Release()
 }
 
 func releaseFocusRef(id FocusID, handles *focusMap) {
@@ -1346,6 +1360,7 @@ type Window struct {
 	hovered                    *bool
 	needsPresent               *bool
 	sceneAnimationInterval     *Option[time.Duration]
+	inactiveFrameInterval      Option[time.Duration]
 	inputRateTracker           *inputRateTracker
 	windowProfiler             *WindowProfiler
 	lastInputModality          inputModality
@@ -1424,6 +1439,33 @@ func maxDurationOption(a, b Option[time.Duration]) Option[time.Duration] {
 		return b
 	default:
 		return a
+	}
+}
+
+func normalizeFrameInterval(interval Option[time.Duration]) Option[time.Duration] {
+	if d, ok := interval.Get(); ok && d > 0 {
+		return Some(d)
+	}
+	return None[time.Duration]()
+}
+
+// InactiveFrameInterval returns the minimum frame interval while this window is inactive without
+// sustained high-rate input.
+func (w *Window) InactiveFrameInterval() Option[time.Duration] {
+	return w.inactiveFrameInterval
+}
+
+// SetInactiveFrameInterval sets the minimum frame interval while this window is inactive without
+// sustained high-rate input. A non-positive duration disables throttling.
+func (w *Window) SetInactiveFrameInterval(interval Option[time.Duration]) {
+	normalized := normalizeFrameInterval(interval)
+	if w.inactiveFrameInterval == normalized {
+		return
+	}
+	w.inactiveFrameInterval = normalized
+	if w.visibility != WindowVisibilityHidden && (w.invalidator.isDirty() || *w.needsPresent || len(*w.nextFrameCallbacks) != 0 || w.sceneAnimationInterval.IsSome()) {
+		w.platformWindow.ScheduleFrame()
+		w.invalidator.wakePlatform()
 	}
 }
 
@@ -1640,15 +1682,25 @@ type elementStateBox struct {
 	drop     func()
 }
 
-type elementStateDropper interface {
-	dropElementState()
+// ElementStateDropper is implemented by element state stored with WithElementState that requires
+// deterministic cleanup when evicted at frame swap or window close.
+type ElementStateDropper interface {
+	DropElementState()
 }
 
 func newElementStateBox[S any](state *Option[S], typeName string) elementStateBox {
 	return elementStateBox{inner: state, typeName: typeName, drop: func() {
 		if value, ok := state.Take().Get(); ok {
-			if dropper, ok := any(&value).(elementStateDropper); ok {
-				dropper.dropElementState()
+			if dropper, ok := any(value).(ElementStateDropper); ok {
+				rv := reflect.ValueOf(value)
+				if rv.Kind() == reflect.Pointer && rv.IsNil() {
+					return
+				}
+				dropper.DropElementState()
+				return
+			}
+			if dropper, ok := any(&value).(ElementStateDropper); ok {
+				dropper.DropElementState()
 			}
 		}
 	}}
@@ -1740,7 +1792,6 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 	kind := options.Kind
 	isMovable := options.IsMovable
 	appOwnsTitlebarDrag := options.AppOwnsTitlebarDrag
-	inactiveFrameInterval := options.InactiveFrameInterval
 	lowPowerFrameInterval := options.LowPowerFrameInterval
 	thermalFrameInterval := options.ThermalFrameInterval
 	isResizable := options.IsResizable
@@ -1961,12 +2012,13 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 			deferredForceRender = false
 
 			type powerState struct {
-				thermalState ThermalState
-				powerMode    PowerMode
-				visibility   WindowVisibility
+				thermalState          ThermalState
+				powerMode             PowerMode
+				visibility            WindowVisibility
+				inactiveFrameInterval Option[time.Duration]
 			}
 			state, err := handle.UpdateR(frameCx, func(_ AnyView, window *Window, cx *App) powerState {
-				return powerState{cx.ThermalState(), cx.PowerMode(), window.visibility}
+				return powerState{cx.ThermalState(), cx.PowerMode(), window.visibility, window.inactiveFrameInterval}
 			})
 			logErrContext(err, "reading power state for frame request for window %#v", handle.WindowID())
 			if err == nil && state.visibility == WindowVisibilityHidden && !forceRender && !requestFrameOptions.RequirePresentation {
@@ -1989,8 +2041,9 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 			shouldThrottle := !requestFrameOptions.RequirePresentation
 			inactiveWithoutHighRateInput := shouldThrottle && !*active && !highRateInput
 			thermalState, powerMode := ThermalStateNominal, PowerModeUnknown
+			inactiveFrameInterval := None[time.Duration]()
 			if err == nil {
-				thermalState, powerMode = state.thermalState, state.powerMode
+				thermalState, powerMode, inactiveFrameInterval = state.thermalState, state.powerMode, state.inactiveFrameInterval
 			}
 			minFrameInterval := minimumFrameInterval(
 				shouldThrottle,
@@ -2340,6 +2393,7 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 		hovered:                hovered,
 		needsPresent:           needsPresent,
 		sceneAnimationInterval: sceneAnimationInterval,
+		inactiveFrameInterval:  normalizeFrameInterval(options.InactiveFrameInterval),
 		inputRateTracker:       inputRateTracker,
 		windowProfiler:         windowProfiler,
 		lastInputModality:      inputModalityMouse,

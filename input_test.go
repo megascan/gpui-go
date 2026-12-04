@@ -10,7 +10,6 @@ type inputTestConfigurationView struct {
 	focusHandle      FocusHandle
 	configuration    TextInputConfiguration
 	acceptsTextInput bool
-	handlerViews     *[]Entity[inputTestConfigurationView]
 }
 
 func newInputTestConfigurationView(cx *Context[inputTestConfigurationView], configuration TextInputConfiguration) *inputTestConfigurationView {
@@ -18,20 +17,19 @@ func newInputTestConfigurationView(cx *Context[inputTestConfigurationView], conf
 		focusHandle:      cx.FocusHandle(),
 		configuration:    configuration,
 		acceptsTextInput: true,
-		handlerViews:     &[]Entity[inputTestConfigurationView]{},
 	}
 	BindEntityInputHandlerDefaults(&v.EntityInputHandlerDefaults, v)
 	return v
 }
 
-func (v *inputTestConfigurationView) Render(_ *Window, cx *Context[inputTestConfigurationView]) IntoElement {
+func (v *inputTestConfigurationView) Render(window *Window, cx *Context[inputTestConfigurationView]) IntoElement {
 	view := cx.Entity()
-	*v.handlerViews = append(*v.handlerViews, view)
+	window.DeferFrameDrop(view.Release)
 	focusHandle := v.focusHandle
 	return NewDiv().SizeFull().TrackFocus(v.focusHandle).Child(&windowTestCanvas{
 		sizeFull: true,
 		paint: func(bounds Bounds[Pixels], window *Window, cx *App) {
-			window.HandleInput(focusHandle, NewElementInputHandler(bounds, view), cx)
+			window.HandleInput(focusHandle, NewElementInputHandler(bounds, view.Clone()), cx)
 		},
 	})
 }
@@ -72,14 +70,6 @@ func (v *inputTestConfigurationView) TextInputConfiguration(*Window, *Context[in
 	return v.configuration
 }
 
-func inputTestReleaseHandlerViews(cx *TestAppContext, view Entity[inputTestConfigurationView]) {
-	var views []Entity[inputTestConfigurationView]
-	cx.Update(func(cx *App) { views = *view.Read(cx).handlerViews })
-	for _, v := range views {
-		v.Release()
-	}
-}
-
 func inputTestRoot(cx *TestAppContext, window WindowHandle[inputTestConfigurationView]) Entity[inputTestConfigurationView] {
 	view, err := window.Root(cx)
 	windowTestMust(err)
@@ -99,7 +89,6 @@ func TestInput_TextInputConfigurationAndFocusStateAreForwardedOnChange(t *testin
 		defer func() {
 			var focusHandle FocusHandle
 			cx.Update(func(cx *App) { focusHandle = view.Read(cx).focusHandle })
-			inputTestReleaseHandlerViews(cx, view)
 			view.Release()
 			focusHandle.Release()
 		}()
@@ -163,7 +152,6 @@ func TestInput_TextNotificationsRequireAFocusedInputAndTrackFieldChanges(t *test
 		firstFocus := view.ReadWith(cx, func(view *inputTestConfigurationView, _ *App) FocusHandle { return view.focusHandle })
 		var secondFocus FocusHandle
 		defer func() {
-			inputTestReleaseHandlerViews(cx, view)
 			view.Release()
 			firstFocus.Release()
 			secondFocus.Release()

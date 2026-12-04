@@ -99,6 +99,11 @@ func (v NativeView) Release() {
 	}
 }
 
+// DropElementState releases this handle when evicted from element state.
+func (v NativeView) DropElementState() {
+	v.Release()
+}
+
 // SetBackground sets the color shown where the view has not caught up with its element.
 func (v NativeView) SetBackground(intoColor IntoHsla, cx *App) {
 	color := intoColor.ToHsla()
@@ -124,12 +129,12 @@ func (v NativeView) FocusHandle(_ *App) FocusHandle {
 	return v.state().focusHandle.Clone()
 }
 
-// IntoAnyElement shows the view as a div filling its parent.
+// IntoAnyElement shows the view as a div filling its parent, moving the handle into it.
 func (v NativeView) IntoAnyElement() AnyElement {
 	return v.IntoElement().IntoAnyElement()
 }
 
-// IntoElement returns the div that shows the view.
+// IntoElement returns the div that shows the view, moving the handle into it.
 func (v NativeView) IntoElement() *Div {
 	state := v.state()
 	return NewDiv().
@@ -151,6 +156,7 @@ func (e *nativeViewElement) SourceLocation() *SourceLocation {
 }
 
 func (e *nativeViewElement) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, struct{}) {
+	window.DeferFrameDrop(e.view.Release)
 	style := DefaultStyle()
 	style.Size.Width = Relative(1.).ToLength()
 	style.Size.Height = Relative(1.).ToLength()

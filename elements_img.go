@@ -283,9 +283,13 @@ type imgState struct {
 }
 
 func (s *imgState) clearStartedLoading() {
-	if started, ok := s.startedLoading.Take().Get(); ok {
+	if started, ok := s.startedLoading.Take().Get(); ok && started.task != nil {
 		started.task.Cancel()
 	}
+}
+
+func (s *imgState) DropElementState() {
+	s.clearStartedLoading()
 }
 
 // ImgLayoutState is the image layout state between frames.
