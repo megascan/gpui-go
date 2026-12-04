@@ -444,6 +444,11 @@ func (i *Interactivity) BlockMouseExceptScroll() {
 	i.hitboxBehavior = HitboxBehaviorBlockMouseExceptScroll
 }
 
+// AriaReadOnly sets the accessible read-only state.
+func (i *Interactivity) AriaReadOnly(readOnly bool) {
+	i.aria.readOnly = Some(readOnly)
+}
+
 func (i *Interactivity) hasPinchListeners() bool {
 	return len(i.pinchListeners) != 0
 }
@@ -839,6 +844,12 @@ func (m *StatefulInteractive[S]) AriaExpanded(expanded bool) S {
 // AriaDisabled sets the accessible disabled state.
 func (m *StatefulInteractive[S]) AriaDisabled(disabled bool) S {
 	m.self.Interactivity().aria.disabled = Some(disabled)
+	return m.self
+}
+
+// AriaReadOnly sets the accessible read-only state.
+func (m *StatefulInteractive[S]) AriaReadOnly(readOnly bool) S {
+	m.self.Interactivity().AriaReadOnly(readOnly)
 	return m.self
 }
 
@@ -1241,6 +1252,7 @@ type ariaProperties struct {
 	selected         Option[bool]
 	expanded         Option[bool]
 	disabled         Option[bool]
+	readOnly         Option[bool]
 	live             Option[a11y.Live]
 	hasPopup         Option[a11y.HasPopup]
 	toggled          Option[a11y.Toggled]

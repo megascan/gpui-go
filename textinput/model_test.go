@@ -246,3 +246,136 @@ func TestModel_SetTextSanitizesAndReportsChange(t *testing.T) {
 	l := NewModel(long, 0)
 	check(t, "long", len(l.Text()), 10000)
 }
+
+func TestModel_UndoRedoCoalescingAndCheckpoints(t *testing.T) {
+	m := NewModel("", 0)
+	check(t, "initial can undo", m.CanUndo(), false)
+	check(t, "initial can redo", m.CanRedo(), false)
+	check(t, "empty undo", m.Undo(), false)
+	check(t, "empty redo", m.Redo(), false)
+
+	m.Insert("a")
+	m.Insert("b")
+	m.Insert("👍🏽")
+	check(t, "coalesced text", m.Text(), "ab👍🏽")
+	check(t, "can undo", m.CanUndo(), true)
+	check(t, "undo coalesced insert", m.Undo(), true)
+	check(t, "after undo", m.Text(), "")
+	check(t, "can redo", m.CanRedo(), true)
+	check(t, "redo coalesced insert", m.Redo(), true)
+	check(t, "after redo", m.Text(), "ab👍🏽")
+
+	m.Checkpoint()
+	m.Insert("c")
+	m.Insert("d")
+	check(t, "undo after checkpoint", m.Undo(), true)
+	check(t, "restored pre-checkpoint", m.Text(), "ab👍🏽")
+
+	m.MoveLeft(false, false)
+	m.Insert("X")
+	check(t, "edit clears redo", m.CanRedo(), false)
+	check(t, "after mid insert", m.Text(), "abX👍🏽")
+	check(t, "undo mid insert", m.Undo(), true)
+	check(t, "back before mid insert", m.Text(), "ab👍🏽")
+
+	m.Paste("123")
+	m.Insert("4")
+	check(t, "after paste+insert", m.Text(), "ab1234👍🏽")
+	check(t, "undo insert after paste", m.Undo(), true)
+	check(t, "paste kept", m.Text(), "ab123👍🏽")
+	check(t, "undo paste", m.Undo(), true)
+	check(t, "before paste", m.Text(), "ab👍🏽")
+
+	m.SetText("hello")
+	m.Insert("!")
+	check(t, "undo after setText", m.Undo(), true)
+	check(t, "restored setText", m.Text(), "hello")
+	check(t, "undo setText", m.Undo(), true)
+	check(t, "before setText", m.Text(), "ab👍🏽")
+
+	d := NewModel("abcdef", 0)
+	d.DeleteBackward(false)
+	d.DeleteBackward(false)
+	check(t, "after 2 backspaces", d.Text(), "abcd")
+	check(t, "undo coalesced backspaces", d.Undo(), true)
+	check(t, "restored from backspaces", d.Text(), "abcdef")
+
+	d.MoveTo(1, false)
+	d.DeleteForward(false)
+	d.DeleteForward(false)
+	check(t, "after 2 forward deletes", d.Text(), "adef")
+	d.DeleteBackward(false)
+	check(t, "switch delete dir", d.Text(), "def")
+	check(t, "undo switch dir", d.Undo(), true)
+	check(t, "after undo backspace", d.Text(), "adef")
+	check(t, "undo forward deletes", d.Undo(), true)
+	check(t, "restored from forward deletes", d.Text(), "abcdef")
+
+	d.ClearHistory()
+	check(t, "cleared undo", d.CanUndo(), false)
+	check(t, "cleared redo", d.CanRedo(), false)
+
+	comp := NewModel("A", 0)
+	comp.Compose(1, 1, "に", 0, 0, false)
+	comp.Compose(1, 1+len("に"), "にほん", 0, 0, false)
+	comp.Insert("日本")
+	check(t, "committed ime", comp.Text(), "A日本")
+	check(t, "undo ime commit", comp.Undo(), true)
+	check(t, "restored pre-compose", comp.Text(), "A")
+	check(t, "no extra compose entries", comp.Undo(), false)
+
+	bounded := NewModel("", 0)
+	for range defaultMaxHistory + 50 {
+		bounded.Checkpoint()
+		bounded.Insert("x")
+	}
+	steps := 0
+	for bounded.Undo() {
+		steps++
+	}
+	check(t, "bounded history cap", steps, defaultMaxHistory)
+}
+
+func TestModel_MultilineEditingAndNavigation(t *testing.T) {
+	m := NewMultilineModel("first\r\nsecond\rthird", 0)
+	check(t, "multiline flag", m.Multiline(), true)
+	check(t, "normalized newlines", m.Text(), "first\nsecond\nthird")
+	check(t, "initial no undo", m.CanUndo(), false)
+
+	check(t, "line start 0", m.LineStart(0), 0)
+	check(t, "line end 0", m.LineEnd(0), 5)
+	check(t, "line start mid", m.LineStart(8), 6)
+	check(t, "line end mid", m.LineEnd(8), 12)
+	check(t, "line start last", m.LineStart(15), 13)
+	check(t, "line end last", m.LineEnd(15), 18)
+
+	m.SelectLineAt(8)
+	check(t, "select middle line", m.SelectedText(), "second")
+
+	m.MoveHome(false)
+	m.Insert("\n")
+	check(t, "insert newline", m.Text(), "\nfirst\nsecond\nthird")
+	m.Paste("a\tb\r\nc")
+	check(t, "paste multiline", m.Text(), "\na b\ncfirst\nsecond\nthird")
+
+	v := NewMultilineModel("abcdef\nx\n123456", 0)
+	v.MoveTo(5, false)
+	line, col := v.LineCol(5)
+	check(t, "line 0", line, 0)
+	check(t, "col 5", col, 5)
+	v.MoveLine(1, false)
+	check(t, "clamped on short line", v.Head(), len("abcdef\nx"))
+	v.MoveLine(1, false)
+	check(t, "sticky col restored", v.Head(), len("abcdef\nx\n12345"))
+	v.MoveLine(-1, true)
+	check(t, "extend up", v.SelectedText(), "\n12345")
+	v.MoveLineStart(false)
+	check(t, "line start", v.Head(), len("abcdef\n"))
+	v.MoveLineEnd(false)
+	check(t, "line end", v.Head(), len("abcdef\nx"))
+	v.DeleteToLineStart()
+	check(t, "delete to line start", v.Text(), "abcdef\n\n123456")
+
+	v.SetMultiline(false)
+	check(t, "single-line strips newlines", v.Text(), "abcdef123456")
+}
