@@ -70,9 +70,17 @@ func NewDirectXDevices() (*DirectXDevices, error) {
 
 // Clone returns a copy holding its own references, as cloning the Rust struct does.
 func (d *DirectXDevices) Clone() *DirectXDevices {
+	var adapter *d3d.IDXGIAdapter1
+	if d.Adapter != nil {
+		adapter = d.Adapter.Clone()
+	}
+	var dxgiFactory *d3d.IDXGIFactory6
+	if d.DxgiFactory != nil {
+		dxgiFactory = d.DxgiFactory.Clone()
+	}
 	return &DirectXDevices{
-		Adapter:       d.Adapter.Clone(),
-		DxgiFactory:   d.DxgiFactory.Clone(),
+		Adapter:       adapter,
+		DxgiFactory:   dxgiFactory,
 		Device:        d.Device.Clone(),
 		DeviceContext: d.DeviceContext.Clone(),
 	}
@@ -80,13 +88,13 @@ func (d *DirectXDevices) Clone() *DirectXDevices {
 
 // Release drops the references, as dropping the Rust struct does. It is idempotent.
 func (d *DirectXDevices) Release() {
-	if d.Device == nil {
+	if d == nil || d.Device == nil {
 		return
 	}
-	d.DeviceContext.Release()
-	d.Device.Release()
-	d.DxgiFactory.Release()
-	d.Adapter.Release()
+	releaseCOM(d.DeviceContext)
+	releaseCOM(d.Device)
+	releaseCOM(d.DxgiFactory)
+	releaseCOM(d.Adapter)
 	*d = DirectXDevices{}
 }
 
