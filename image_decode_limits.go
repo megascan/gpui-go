@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"image"
+	"image/gif"
 	"io"
 	"sync"
 
@@ -412,4 +413,48 @@ func webpBitstreamDims(fourCC string, data []byte) (uint32, uint32, bool) {
 		return uint32(binary.LittleEndian.Uint16(data[6:8]) & 0x3fff), uint32(binary.LittleEndian.Uint16(data[8:10]) & 0x3fff), true
 	}
 	return 0, 0, false
+}
+
+// DecodeImageWithinLimits decodes one raster image frame while enforcing the per-image and
+// process-wide decode memory limits.
+func DecodeImageWithinLimits(data []byte, format ImageFormat) (image.Image, error) {
+	if format == ImageFormatGif {
+		config, err := gif.DecodeConfig(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		if config.Width < 0 || config.Height < 0 {
+			return nil, errImageLimitsExceeded
+		}
+		budget := newImageDecodeBudget()
+		if err := budget.reserve(uint64(config.Width), uint64(config.Height), 1); err != nil {
+			return nil, err
+		}
+		if sizes := gifFrameSizes(data); len(sizes) > 0 {
+			if err := budget.reserve(sizes[0][0], sizes[0][1], 1); err != nil {
+				return nil, err
+			}
+			if err := budget.reserve(sizes[0][0], sizes[0][1], 4); err != nil {
+				return nil, err
+			}
+		}
+		release := budget.acquire()
+		defer release()
+		return gif.Decode(bytes.NewReader(data))
+	}
+	decoder, err := newImageDecoder(data, format)
+	if err != nil {
+		return nil, err
+	}
+	budget := newImageDecodeBudget()
+	width, height, err := decoder.reserve(budget)
+	if err == nil {
+		err = budget.reserve(width, height, 4)
+	}
+	if err != nil {
+		return nil, err
+	}
+	release := budget.acquire()
+	defer release()
+	return decoder.decode()
 }

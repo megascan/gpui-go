@@ -313,8 +313,8 @@ func (w *WindowsWindowInner) setWindowPlacement() error {
 		if err := win32.SetWindowPlacement(w.hwnd, &openStatus.placement); err != nil {
 			return fmt.Errorf("failed to set window placement: %w", err)
 		}
-		if !win32.ShowWindowAsync(w.hwnd, win32.SW_MAXIMIZE) {
-			return xwin.GetLastError()
+		if err := win32.ShowWindowAsync(w.hwnd, win32.SW_MAXIMIZE); err != nil {
+			return err
 		}
 	case windowOpenStateFullscreen:
 		if err := win32.SetWindowPlacement(w.hwnd, &openStatus.placement); err != nil {
@@ -551,7 +551,7 @@ func (w *WindowsWindow) Close() {
 	inner := w.inner
 	inner.dialogOwner.close()
 	if !inner.state.destroyed {
-		logLastError(win32.ShowWindowAsync(inner.hwnd, win32.SW_HIDE), "ShowWindowAsync")
+		logWinError(win32.ShowWindowAsync(inner.hwnd, win32.SW_HIDE), "ShowWindowAsync")
 	}
 	inner.state.callbacks.visibilityChange = nil
 	inner.state.released = true
@@ -797,7 +797,7 @@ func (w *WindowsWindow) Activate() {
 		logIfErr(this.setWindowPlacement())
 
 		if win32.IsIconic(hwnd) {
-			logLastError(win32.ShowWindowAsync(hwnd, win32.SW_RESTORE), "ShowWindowAsync")
+			logWinError(win32.ShowWindowAsync(hwnd, win32.SW_RESTORE), "ShowWindowAsync")
 		}
 
 		_, _ = win32.SetActiveWindow(hwnd)
@@ -830,7 +830,7 @@ func (w *WindowsWindow) RequestAttention() {
 			UCount:    1,
 			DwTimeout: 0,
 		}
-		logLastError(win32.FlashWindowEx(&info), "FlashWindowEx")
+		logWinError(win32.FlashWindowEx(&info), "FlashWindowEx")
 	})
 }
 
@@ -898,13 +898,13 @@ func (w *WindowsWindow) SetBackgroundAppearance(backgroundAppearance gpui.Window
 
 // Minimize minimizes the window.
 func (w *WindowsWindow) Minimize() {
-	logLastError(win32.ShowWindowAsync(w.inner.hwnd, win32.SW_MINIMIZE), "ShowWindowAsync")
+	logWinError(win32.ShowWindowAsync(w.inner.hwnd, win32.SW_MINIMIZE), "ShowWindowAsync")
 }
 
 // Zoom maximizes the window, or opens it maximized if it is not shown yet.
 func (w *WindowsWindow) Zoom() {
 	if win32.IsWindowVisible(w.inner.hwnd) {
-		logLastError(win32.ShowWindowAsync(w.inner.hwnd, win32.SW_MAXIMIZE), "ShowWindowAsync")
+		logWinError(win32.ShowWindowAsync(w.inner.hwnd, win32.SW_MAXIMIZE), "ShowWindowAsync")
 	} else if status, ok := w.inner.state.initialPlacement.Take().Get(); ok {
 		status.state = windowOpenStateMaximized
 		w.inner.state.initialPlacement = gpui.Some(status)

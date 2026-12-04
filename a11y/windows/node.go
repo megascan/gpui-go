@@ -4,7 +4,9 @@ package windows
 
 import (
 	"iter"
+	"log/slog"
 	"math"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"weak"
@@ -1769,11 +1771,22 @@ func platformNodeOf(this *com.IUnknown) *platformNode {
 	return p
 }
 
-func outInterface(out **com.IUnknown, f func(*platformNode) (*com.IUnknown, error), this *com.IUnknown) uintptr {
+func logUIAPanic(recovered any) {
+	slog.Error("a11y/windows: panic in UIA callback", "panic", recovered, "stack", string(debug.Stack()))
+}
+
+func outInterface(out **com.IUnknown, f func(*platformNode) (*com.IUnknown, error), this *com.IUnknown) (hr uintptr) {
 	if out == nil {
 		return com.E_POINTER.Uintptr()
 	}
 	*out = nil
+	defer func() {
+		if r := recover(); r != nil {
+			*out = nil
+			logUIAPanic(r)
+			hr = com.E_UNEXPECTED.Uintptr()
+		}
+	}()
 	p := platformNodeOf(this)
 	if p == nil {
 		return com.E_UNEXPECTED.Uintptr()
@@ -1789,12 +1802,19 @@ func outInterface(out **com.IUnknown, f func(*platformNode) (*com.IUnknown, erro
 	return com.S_OK.Uintptr()
 }
 
-func outValue[T any](out *T, f func(*platformNode) (T, error), this *com.IUnknown) uintptr {
+func outValue[T any](out *T, f func(*platformNode) (T, error), this *com.IUnknown) (hr uintptr) {
 	if out == nil {
 		return com.E_POINTER.Uintptr()
 	}
 	var zero T
 	*out = zero
+	defer func() {
+		if r := recover(); r != nil {
+			*out = zero
+			logUIAPanic(r)
+			hr = com.E_UNEXPECTED.Uintptr()
+		}
+	}()
 	p := platformNodeOf(this)
 	if p == nil {
 		return com.E_UNEXPECTED.Uintptr()
@@ -1814,7 +1834,13 @@ func outBool(out *int32, f func(*platformNode) (bool, error), this *com.IUnknown
 	}, this)
 }
 
-func noOut(f func(*platformNode) error, this *com.IUnknown) uintptr {
+func noOut(f func(*platformNode) error, this *com.IUnknown) (hr uintptr) {
+	defer func() {
+		if r := recover(); r != nil {
+			logUIAPanic(r)
+			hr = com.E_UNEXPECTED.Uintptr()
+		}
+	}()
 	p := platformNodeOf(this)
 	if p == nil {
 		return com.E_UNEXPECTED.Uintptr()

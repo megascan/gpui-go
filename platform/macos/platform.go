@@ -28,6 +28,7 @@ import (
 	"github.com/megascan/gpui-go/internal/apple/cf"
 	"github.com/megascan/gpui-go/internal/apple/gcd"
 	"github.com/megascan/gpui-go/internal/apple/objc"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/platform/apple"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -689,11 +690,16 @@ func (p *MacPlatform) SetWindowAppearance(appearance gpui.Option[gpui.WindowAppe
 
 // OpenURL opens url with the default application.
 func (p *MacPlatform) OpenURL(url string) {
-	s := objc.NSStringFromGo(url)
+	validated, err := urlcheck.ValidateOpenURL(url)
+	if err != nil {
+		slog.Error(fmt.Errorf("OpenURL: %w", err).Error())
+		return
+	}
+	s := objc.NSStringFromGo(validated)
 	defer objc.Release(s)
 	nsURL := objc.SendClass[objc.ID](objc.GetClass("NSURL"), objc.Sel("URLWithString:"), s)
 	if nsURL == objc.Nil {
-		slog.Error("Failed to create NSURL from string: " + url)
+		slog.Error("Failed to create NSURL from string: " + validated)
 		return
 	}
 	_ = objc.Send[bool](sharedWorkspace(), objc.Sel("openURL:"), nsURL)
@@ -892,8 +898,13 @@ func (p *MacPlatform) RevealPath(path string) {
 
 // OpenWithSystem opens path with its default application through open(1).
 func (p *MacPlatform) OpenWithSystem(path string) {
+	target, err := urlcheck.ValidateLocalPath(path)
+	if err != nil {
+		slog.Error(fmt.Errorf("OpenWithSystem: %w", err).Error())
+		return
+	}
 	p.BackgroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		if err := gpuiutil.NewStdCommand("open", "--", path).Run(); err != nil {
+		if err := gpuiutil.NewStdCommand("open", "--", target).Run(); err != nil {
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) {
 				slog.Error(fmt.Errorf("invoking open command: %w", err).Error())

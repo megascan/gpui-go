@@ -363,7 +363,7 @@ func (t *cancellationTimer) Close() {
 
 func cancelDialog(_ HWND, _ uint32, _ uintptr, _ uint32) {
 	if cancellationRequested() {
-		logLastError(win32.EnumThreadWindows(xwin.GetCurrentThreadId(), dialogCallbacks().closeDialog, 0), "EnumThreadWindows")
+		logWinError(win32.EnumThreadWindows(xwin.GetCurrentThreadId(), dialogCallbacks().closeDialog, 0), "EnumThreadWindows")
 	}
 }
 

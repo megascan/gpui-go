@@ -207,3 +207,29 @@ func TestSecurity_SEC031_ImageIDKeyed(t *testing.T) {
 		t.Fatalf("distinct bytes share Image.ID")
 	}
 }
+
+func TestSecurity_SEC088_DecodeImageWithinLimits(t *testing.T) {
+	_, err := DecodeImageWithinLimits(securityJPEGWithDims(t, 65535, 65535), ImageFormatJpeg)
+	securityExpectLimit(t, "DecodeImageWithinLimits JPEG 65535x65535", err)
+	_, err = DecodeImageWithinLimits(securityPNGWithDims(30000, 30000), ImageFormatPng)
+	securityExpectLimit(t, "DecodeImageWithinLimits PNG 30000x30000", err)
+
+	var gifBomb bytes.Buffer
+	gifBomb.WriteString("GIF89a")
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(1))
+	gifBomb.Write([]byte{0x80, 0, 0, 0, 0, 0, 255, 255, 255})
+	gifBomb.WriteByte(0x2c)
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(0))
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(0))
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(30000))
+	_ = binary.Write(&gifBomb, binary.LittleEndian, uint16(30000))
+	gifBomb.Write([]byte{0, 2, 0, 0x3b})
+	_, err = DecodeImageWithinLimits(gifBomb.Bytes(), ImageFormatGif)
+	securityExpectLimit(t, "DecodeImageWithinLimits GIF 30000x30000", err)
+
+	img, err := DecodeImageWithinLimits(securityPNGWithDims(1, 1), ImageFormatPng)
+	if err != nil || img.Bounds().Dx() != 1 || img.Bounds().Dy() != 1 {
+		t.Fatalf("DecodeImageWithinLimits(1x1 PNG) = %v, %v", img, err)
+	}
+}

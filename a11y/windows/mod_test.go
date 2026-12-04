@@ -189,8 +189,8 @@ func testWndProc(window HWND, message uint32, wparam WPARAM, lparam LPARAM) LRES
 		testWindowsMu.Unlock()
 		return win32.DefWindowProcW(window, message, wparam, lparam)
 	case win32.WM_PAINT:
-		if !win32.ValidateRect(window, nil) {
-			panic("called `Result::unwrap()` on an `Err` value: ValidateRect failed")
+		if err := win32.ValidateRect(window, nil); err != nil {
+			panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
 		}
 		return 0
 	case win32.WM_DESTROY:

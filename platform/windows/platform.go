@@ -25,6 +25,7 @@ import (
 
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/gpuiutil"
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/internal/win/com"
 	"github.com/megascan/gpui-go/internal/win/d3d"
 	"github.com/megascan/gpui-go/internal/win/win32"
@@ -826,12 +827,14 @@ func (p *WindowsPlatform) WindowAppearance() gpui.WindowAppearance {
 
 // OpenURL opens url with its default handler.
 func (p *WindowsPlatform) OpenURL(url string) {
-	if url == "" {
+	validated, err := urlcheck.ValidateOpenURL(url)
+	if err != nil {
+		gpuiutil.LogErr(fmt.Errorf("Opening url: %s: %w", url, err))
 		return
 	}
 	p.BackgroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		if err := openTarget(url); err != nil {
-			gpuiutil.LogErr(fmt.Errorf("Opening url: %s: %w", url, err))
+		if err := openTarget(validated); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("Opening url: %s: %w", validated, err))
 		}
 		return struct{}{}, nil
 	}).Detach()
@@ -906,12 +909,14 @@ func (p *WindowsPlatform) CanSelectMixedFilesAndDirs() bool {
 
 // RevealPath selects path in Explorer.
 func (p *WindowsPlatform) RevealPath(path string) {
-	if path == "" {
+	target, err := urlcheck.ValidateWindowsLocalPath(path)
+	if err != nil {
+		gpuiutil.LogErr(fmt.Errorf("Revealing path %s in explorer: %w", path, err))
 		return
 	}
 	p.BackgroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		if err := openTargetInExplorer(path); err != nil {
-			gpuiutil.LogErr(fmt.Errorf("Revealing path %s in explorer: %w", path, err))
+		if err := openTargetInExplorer(target); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("Revealing path %s in explorer: %w", target, err))
 		}
 		return struct{}{}, nil
 	}).Detach()
@@ -919,12 +924,14 @@ func (p *WindowsPlatform) RevealPath(path string) {
 
 // OpenWithSystem opens path with its default handler.
 func (p *WindowsPlatform) OpenWithSystem(path string) {
-	if path == "" {
+	target, err := urlcheck.ValidateWindowsLocalPath(path)
+	if err != nil {
+		gpuiutil.LogErr(fmt.Errorf("Opening %s with system: %w", path, err))
 		return
 	}
 	p.BackgroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		if err := openTarget(path); err != nil {
-			gpuiutil.LogErr(fmt.Errorf("Opening %s with system: %w", path, err))
+		if err := openTarget(target); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("Opening %s with system: %w", target, err))
 		}
 		return struct{}{}, nil
 	}).Detach()
