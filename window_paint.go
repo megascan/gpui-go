@@ -379,12 +379,37 @@ func (w *Window) revealPendingFocus() {
 }
 
 type revealScroller struct {
-	offset   *Point[Pixels]
-	captured Point[Pixels]
-	max      Point[Pixels]
-	viewport Bounds[Pixels]
-	scrollX  bool
-	scrollY  bool
+	offset            *Point[Pixels]
+	list              *listStateInner
+	listOffscreenItem Option[int]
+	captured          Point[Pixels]
+	max               Point[Pixels]
+	viewport          Bounds[Pixels]
+	scrollX           bool
+	scrollY           bool
+}
+
+func (s *revealScroller) currentOffset() Point[Pixels] {
+	if s.list != nil {
+		return Point[Pixels]{Y: -s.list.effectiveScrollTopPx()}
+	}
+	return *s.offset
+}
+
+func (s *revealScroller) applyOffset(old, next Point[Pixels]) {
+	if s.list != nil {
+		if s.list.alignment == ListAlignmentBottom && -next.Y >= s.max.Y {
+			s.list.pendingScrollToItem = None[listDeferredScrollToItem]()
+			s.list.setScrollAnchor(None[ListOffset]())
+			return
+		}
+		if next.Y > old.Y {
+			s.list.followState.stopFollowing()
+		}
+		s.list.setScrollTopPx(-next.Y)
+		return
+	}
+	*s.offset = next
 }
 
 type focusTarget struct {
@@ -395,17 +420,30 @@ type focusTarget struct {
 
 func (t *focusTarget) reveal() bool {
 	rect := t.bounds
-	for _, s := range t.scrollers {
-		rect.Origin = rect.Origin.Add(s.offset.Sub(s.captured))
+	for i := range t.scrollers {
+		s := &t.scrollers[i]
+		if s.listOffscreenItem.IsSome() {
+			continue
+		}
+		rect.Origin = rect.Origin.Add(s.currentOffset().Sub(s.captured))
 	}
 	changed := false
 	for k := len(t.scrollers) - 1; k >= 0; k-- {
-		s := t.scrollers[k]
-		viewport := s.viewport
-		for _, outer := range t.scrollers[:k] {
-			viewport.Origin = viewport.Origin.Add(outer.offset.Sub(outer.captured))
+		s := &t.scrollers[k]
+		if ix, ok := s.listOffscreenItem.Get(); ok && s.list != nil {
+			ListState{inner: s.list}.ScrollToItem(ix, ScrollStrategyNearest)
+			changed = true
+			continue
 		}
-		old := *s.offset
+		viewport := s.viewport
+		for j := range t.scrollers[:k] {
+			outer := &t.scrollers[j]
+			if outer.listOffscreenItem.IsSome() {
+				continue
+			}
+			viewport.Origin = viewport.Origin.Add(outer.currentOffset().Sub(outer.captured))
+		}
+		old := s.currentOffset()
 		next := old
 		if s.scrollX {
 			next.X = clampPixels(old.X+revealDelta(rect.Left(), rect.Right(), viewport.Left(), viewport.Right()), -s.max.X, Px(0.))
@@ -416,7 +454,7 @@ func (t *focusTarget) reveal() bool {
 		if next == old {
 			continue
 		}
-		*s.offset = next
+		s.applyOffset(old, next)
 		rect.Origin = rect.Origin.Add(next.Sub(old))
 		changed = true
 	}
@@ -1498,6 +1536,7 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	w.resetCursorStyle(cx)
 	w.refreshing = false
 	w.invalidator.setPhase(drawPhaseNone)
+	w.drainFocusTrapEffects(cx)
 	w.revealPendingFocus()
 	if w.focus != focusBeforeListeners {
 		w.Refresh()
@@ -1981,7 +2020,63 @@ func (w *Window) SetWindowCursorStyle(style CursorStyle) {
 	})
 }
 
+func (w *Window) drainFocusTrapEffects(cx *App) {
+	if len(w.pendingFocusRestore) != 0 {
+		entries := w.pendingFocusRestore
+		w.pendingFocusRestore = nil
+		var chosen Option[FocusHandle]
+		chosenRendered := false
+		chosenSeq := uint64(0)
+		for _, entry := range entries {
+			handle, ok := entry.handle.Upgrade()
+			if !ok {
+				continue
+			}
+			rendered := handle.IsRendered(w)
+			take := !chosen.IsSome() || (rendered && !chosenRendered) || (rendered == chosenRendered && entry.seq > chosenSeq)
+			if take {
+				if prev, ok := chosen.Get(); ok {
+					prev.Release()
+				}
+				chosen = Some(handle)
+				chosenRendered = rendered
+				chosenSeq = entry.seq
+			} else {
+				handle.Release()
+			}
+		}
+		if handle, ok := chosen.Get(); ok {
+			w.Focus(handle, cx)
+			handle.Release()
+		}
+	}
+	if len(w.pendingTrapAutoFocus) != 0 {
+		entries := w.pendingTrapAutoFocus
+		w.pendingTrapAutoFocus = nil
+		for _, entry := range entries {
+			if focusedID, ok := w.focus.Get(); ok && w.renderedFrame.tabStops.containsInRange(focusedID, entry.startOp, entry.endOp) {
+				continue
+			}
+			if initial, ok := entry.initialFocus.Get(); ok {
+				if handle, ok := initial.Upgrade(); ok {
+					w.Focus(handle, cx)
+					handle.Release()
+					continue
+				}
+			}
+			if handle, ok := w.renderedFrame.tabStops.firstInRange(entry.startOp, entry.endOp); ok {
+				w.Focus(handle, cx)
+				handle.Release()
+			}
+		}
+	}
+}
+
 func (w *Window) drop() {
+	w.dropping = true
+	w.pendingFocusRestore = nil
+	w.pendingTrapAutoFocus = nil
+	w.dismissibleTooltips = nil
 	if w.closeA11yChannels != nil {
 		w.closeA11yChannels()
 		w.closeA11yChannels = nil
@@ -2076,6 +2171,8 @@ func (w *Window) Transact[T any](f func(window *Window) (T, error)) (T, error) {
 		w.nextFrame.dispatchTree.truncate(index.dispatchTreeIndex)
 		clear(w.nextFrame.accessedElementStates[index.accessedElementStatesIndex:])
 		w.nextFrame.accessedElementStates = w.nextFrame.accessedElementStates[:index.accessedElementStatesIndex]
+		clear(w.nextFrame.focusTargets[index.focusTargetsIndex:])
+		w.nextFrame.focusTargets = w.nextFrame.focusTargets[:index.focusTargetsIndex]
 		w.textSystem.truncateLayouts(index.lineLayoutIndex)
 	}
 	return result, err
@@ -2289,6 +2386,17 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 		w.nextFrame.tabStops.beginGroup(index)
 		result := f(w)
 		w.nextFrame.tabStops.endGroup()
+		return result
+	}
+	return f(w)
+}
+
+// WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
+func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
+	if active && !w.IsInert() {
+		w.nextFrame.tabStops.beginTrap()
+		result := f(w)
+		w.nextFrame.tabStops.endTrap()
 		return result
 	}
 	return f(w)

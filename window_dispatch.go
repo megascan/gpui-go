@@ -784,6 +784,9 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 
 	cx.propagateEvent = true
 	w.dispatchKeystrokeInterceptors(&ks, inputPreference, w.ContextStack(), cx)
+	if cx.propagateEvent && w.dismissTooltipOnEscape(&ks, cx) {
+		return
+	}
 	if !cx.propagateEvent {
 		w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, w.ContextStack(), cx)
 		return

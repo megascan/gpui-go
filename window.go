@@ -1339,6 +1339,7 @@ type Window struct {
 	nextTooltipID              TooltipID
 	tooltipBounds              Option[tooltipBounds]
 	lastTooltipShownAt         Option[scheduler.Instant]
+	dismissibleTooltips        []tooltipEscapeTarget
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
@@ -1378,6 +1379,10 @@ type Window struct {
 	focus                      Option[FocusID]
 	focusEnabled               bool
 	focusGeneration            uint64
+	dropping                   bool
+	focusTrapSeq               uint64
+	pendingFocusRestore        []pendingFocusRestoreEntry
+	pendingTrapAutoFocus       []pendingTrapAutoFocusEntry
 	pendingInput               *pendingInput
 	pendingModifier            modifierState
 	pendingInputObservers      singleSubscriberSet[anyObserver]
@@ -1387,6 +1392,17 @@ type Window struct {
 	inspector                  Option[Entity[Inspector]]
 	debugFrameOverlay          DebugFrameOverlay
 	a11y                       windowA11y
+}
+
+type pendingFocusRestoreEntry struct {
+	handle WeakFocusHandle
+	seq    uint64
+}
+
+type pendingTrapAutoFocusEntry struct {
+	startOp      int
+	endOp        int
+	initialFocus Option[WeakFocusHandle]
 }
 
 type modifierState struct {

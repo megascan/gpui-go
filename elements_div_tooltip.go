@@ -139,36 +139,86 @@ func (w *Window) noteTooltipShown(cx *App) {
 }
 
 type tooltipBehavior struct {
-	showDelay time.Duration
-	grace     time.Duration
-	dismissed *bool
+	showDelay       time.Duration
+	grace           time.Duration
+	dismissed       *bool
+	hot             *bool
+	dismissOnEscape bool
 }
 
-func (s *InteractiveElementState) ensureTooltipEscape(activeTooltip *activeTooltipCell, window *Window, cx *App) {
-	if s.tooltipEscape.IsSome() {
-		return
+type tooltipEscapeTarget struct {
+	activeTooltip weak.Pointer[activeTooltipCell]
+	dismissed     *bool
+	hot           *bool
+}
+
+func (w *Window) trackDismissibleTooltip(activeTooltip *activeTooltipCell, dismissed *bool, hot *bool) {
+	kept := w.dismissibleTooltips[:0]
+	found := false
+	for _, target := range w.dismissibleTooltips {
+		cell := target.activeTooltip.Value()
+		if cell == nil {
+			continue
+		}
+		if cell == activeTooltip {
+			if !found {
+				kept = append(kept, tooltipEscapeTarget{
+					activeTooltip: target.activeTooltip,
+					dismissed:     dismissed,
+					hot:           hot,
+				})
+				found = true
+			}
+			continue
+		}
+		if cell.value.IsSome() || (target.hot != nil && *target.hot) {
+			kept = append(kept, target)
+		}
 	}
-	weakTooltip := weak.Make(activeTooltip)
-	dismissed := s.tooltipDismissed
-	hot := s.tooltipHot
-	windowHandle := window.handle
-	s.tooltipEscape = Some(cx.InterceptKeystrokes(func(event *KeystrokeEvent, window *Window, cx *App) {
-		if window.handle != windowHandle || event.Keystroke.Key != "escape" || event.Keystroke.Modifiers.Modified() {
-			return
+	if !found {
+		kept = append(kept, tooltipEscapeTarget{
+			activeTooltip: weak.Make(activeTooltip),
+			dismissed:     dismissed,
+			hot:           hot,
+		})
+	}
+	if len(kept) < len(w.dismissibleTooltips) {
+		clear(w.dismissibleTooltips[len(kept):])
+	}
+	w.dismissibleTooltips = kept
+}
+
+func (w *Window) dismissTooltipOnEscape(keystroke *Keystroke, cx *App) bool {
+	if keystroke.Key != "escape" || keystroke.Modifiers.Modified() || len(w.dismissibleTooltips) == 0 {
+		return false
+	}
+	consumed := false
+	for _, target := range w.dismissibleTooltips {
+		cell := target.activeTooltip.Value()
+		if cell == nil {
+			continue
 		}
-		activeTooltip := weakTooltip.Value()
-		if activeTooltip == nil {
-			return
-		}
-		current, ok := activeTooltip.value.Get()
+		current, ok := cell.value.Get()
 		visible := ok && current.kind != activeTooltipWaitingForShow
-		if !visible && !*hot {
-			return
+		hot := target.hot != nil && *target.hot
+		if !ok && !hot {
+			continue
 		}
-		*dismissed = true
-		clearActiveTooltip(activeTooltip, window)
+		if target.dismissed != nil {
+			*target.dismissed = true
+		}
+		if target.hot != nil {
+			*target.hot = false
+		}
+		clearActiveTooltip(cell, w)
 		if visible {
-			cx.StopPropagation()
+			consumed = true
 		}
-	}))
+	}
+	clear(w.dismissibleTooltips)
+	w.dismissibleTooltips = w.dismissibleTooltips[:0]
+	if consumed {
+		cx.StopPropagation()
+	}
+	return consumed
 }

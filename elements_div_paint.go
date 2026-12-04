@@ -98,6 +98,9 @@ func (d *Div) Prepaint(globalID *GlobalElementID, inspectorID *InspectorElementI
 			childMin = childMin.Min(childBounds.Origin)
 			childMax = childMax.Max(childBounds.BottomRight())
 			state.childBounds = append(state.childBounds, childBounds)
+			if hasPrepaintListener {
+				childrenBounds = append(childrenBounds, childBounds)
+			}
 		}
 		contentSize = childMax.Sub(childMin).ToSize()
 	} else {
@@ -339,7 +342,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			}
 		}
 
-		return window.WithTextStyle(optionalTextStyle(style), func(window *Window) R {
+		result := window.WithTextStyle(optionalTextStyle(style), func(window *Window) R {
 			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
@@ -366,7 +369,25 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 					})
 				})
 			})
-		}), elementState
+		})
+		if elementState.IsSome() {
+			es := elementState.AsMut()
+			if boundsListener := i.boundsChangedListener; boundsListener != nil {
+				i.boundsChangedListener = nil
+				if prev, ok := es.lastBounds.Get(); !ok || prev != bounds {
+					es.lastBounds = Some(bounds)
+					boundsListener(bounds, window, cx)
+				}
+			}
+			if sizeListener := i.sizeChangedListener; sizeListener != nil {
+				i.sizeChangedListener = nil
+				if prev, ok := es.lastSize.Get(); !ok || prev != bounds.Size {
+					es.lastSize = Some(bounds.Size)
+					sizeListener(bounds.Size, window, cx)
+				}
+			}
+		}
+		return result, elementState
 	})
 }
 
@@ -475,6 +496,49 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 
 		i.paintHoverGroupHandler(window, cx)
 
+		needsAutoFocus := false
+		autoFocusInitial := None[WeakFocusHandle]()
+		if elementState.IsSome() {
+			es := elementState.AsMut()
+			cfg, hasCfg := i.focusTrapOptions.Get()
+			optsActive := hasCfg && cfg.active && !window.IsInert() && style.Visibility != VisibilityHidden
+			if optsActive {
+				if es.focusTrap == nil || !es.focusTrap.active {
+					if es.focusTrap == nil {
+						es.focusTrap = &focusTrapState{}
+					}
+					window.focusTrapSeq++
+					es.focusTrap.active = true
+					es.focusTrap.restoreFocus = cfg.restoreFocus
+					es.focusTrap.window = weak.Make(window)
+					es.focusTrap.seq = window.focusTrapSeq
+					es.focusTrap.previousFocus = None[WeakFocusHandle]()
+					if cfg.restoreFocus {
+						if focused, ok := window.Focused(cx); ok {
+							es.focusTrap.previousFocus = Some(focused.Downgrade())
+							focused.Release()
+						}
+					}
+					if cfg.autoFocus {
+						needsAutoFocus = true
+						autoFocusInitial = cfg.initialFocus
+					}
+				} else {
+					es.focusTrap.restoreFocus = cfg.restoreFocus
+					es.focusTrap.window = weak.Make(window)
+				}
+			} else if es.focusTrap != nil && es.focusTrap.active {
+				es.focusTrap.active = false
+				if es.focusTrap.restoreFocus {
+					if prev, ok := es.focusTrap.previousFocus.Take().Get(); ok && !window.dropping {
+						window.pendingFocusRestore = append(window.pendingFocusRestore, pendingFocusRestoreEntry{handle: prev, seq: es.focusTrap.seq})
+					}
+				} else {
+					es.focusTrap.previousFocus = None[WeakFocusHandle]()
+				}
+			}
+		}
+
 		if style.Visibility == VisibilityHidden {
 			return struct{}{}, elementState
 		}
@@ -491,61 +555,73 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 						window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
 							return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 								return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
-									if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
-										window.nextFrame.tabStops.insert(&focusHandle)
-									}
-									if hitbox != nil {
-										if gpuiutil.DebugAssertions {
-											i.paintDebugInfo(globalID, hitbox, style, window, cx)
+									trapStart := window.nextFrame.tabStops.paintIndex()
+									window.WithFocusTrap(i.focusTrap, func(window *Window) struct{} {
+										if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
+											window.nextFrame.tabStops.insert(&focusHandle)
 										}
-
-										if drag, ok := cx.activeDrag.Get(); ok {
-											if mouseCursor, ok := drag.CursorStyle.Get(); ok {
-												window.SetWindowCursorStyle(mouseCursor)
+										if hitbox != nil {
+											if gpuiutil.DebugAssertions {
+												i.paintDebugInfo(globalID, hitbox, style, window, cx)
 											}
-										} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
-											window.SetCursorStyle(mouseCursor, *hitbox)
+
+											if drag, ok := cx.activeDrag.Get(); ok {
+												if mouseCursor, ok := drag.CursorStyle.Get(); ok {
+													window.SetWindowCursorStyle(mouseCursor)
+												}
+											} else if mouseCursor, ok := style.MouseCursor.Get(); ok {
+												window.SetCursorStyle(mouseCursor, *hitbox)
+											}
+
+											if group, ok := i.group.Get(); ok {
+												groupHitboxesPush(group, hitbox.ID, cx)
+											}
+
+											if area, ok := i.windowControl.Get(); ok {
+												window.InsertWindowControlHitbox(area, *hitbox)
+											}
+
+											i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
+											i.paintScrollListener(hitbox, style, window, cx)
 										}
 
-										if group, ok := i.group.Get(); ok {
-											groupHitboxesPush(group, hitbox.ID, cx)
+										if !window.IsInert() {
+											i.paintKeyboardListeners(window, cx)
 										}
 
-										if area, ok := i.windowControl.Get(); ok {
-											window.InsertWindowControlHitbox(area, *hitbox)
-										}
-
-										i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
-										i.paintScrollListener(hitbox, style, window, cx)
-									}
-
-									if !window.IsInert() {
-										i.paintKeyboardListeners(window, cx)
-									}
-
-									if window.a11y.isActive() && !window.IsInert() {
-										if globalID != nil {
-											if len(i.a11yActionListeners) != 0 {
-												nodeID := globalID.accesskitNodeID()
-												listeners := i.a11yActionListeners
-												i.a11yActionListeners = nil
-												for _, entry := range listeners {
-													window.OnA11yAction(nodeID, entry.action, entry.listener)
+										if window.a11y.isActive() && !window.IsInert() {
+											if globalID != nil {
+												if len(i.a11yActionListeners) != 0 {
+													nodeID := globalID.accesskitNodeID()
+													listeners := i.a11yActionListeners
+													i.a11yActionListeners = nil
+													for _, entry := range listeners {
+														window.OnA11yAction(nodeID, entry.action, entry.listener)
+													}
 												}
 											}
 										}
-									}
 
-									f(style, window, cx)
+										f(style, window, cx)
 
-									if hitbox != nil {
-										if gpuiutil.DebugAssertions {
-											window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+										if hitbox != nil {
+											if gpuiutil.DebugAssertions {
+												window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
+											}
+
+											if group, ok := i.group.Get(); ok {
+												groupHitboxesPop(group, cx)
+											}
 										}
-
-										if group, ok := i.group.Get(); ok {
-											groupHitboxesPop(group, cx)
-										}
+										return struct{}{}
+									})
+									if needsAutoFocus {
+										trapEnd := window.nextFrame.tabStops.paintIndex()
+										window.pendingTrapAutoFocus = append(window.pendingTrapAutoFocus, pendingTrapAutoFocusEntry{
+											startOp:      trapStart,
+											endOp:        trapEnd,
+											initialFocus: autoFocusInitial,
+										})
 									}
 									return struct{}{}
 								})
@@ -1062,8 +1138,8 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 			elementState.tooltipHot = new(bool)
 		}
 		*elementState.tooltipHot = hoveredAtMouse || focusShows(window)
-		if options.DismissOnEscape {
-			elementState.ensureTooltipEscape(activeTooltip, window, cx)
+		if options.DismissOnEscape && (*elementState.tooltipHot || activeTooltip.value.IsSome()) {
+			window.trackDismissibleTooltip(activeTooltip, dismissed, elementState.tooltipHot)
 		}
 		if focusShows(window) && activeTooltip.value.IsNone() {
 			window.Defer(cx, func(window *Window, cx *App) {
@@ -1072,7 +1148,13 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 				}
 			})
 		}
-		behavior := tooltipBehavior{showDelay: i.tooltipShowDelay.UnwrapOr(defaultTooltipShowDelay), grace: options.Grace, dismissed: dismissed}
+		behavior := tooltipBehavior{
+			showDelay:       i.tooltipShowDelay.UnwrapOr(defaultTooltipShowDelay),
+			grace:           options.Grace,
+			dismissed:       dismissed,
+			hot:             elementState.tooltipHot,
+			dismissOnEscape: options.DismissOnEscape,
+		}
 		registerTooltipMouseHandlers(activeTooltip, i.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, behavior, window)
 	}
 
@@ -1349,6 +1431,9 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if readOnly, ok := i.aria.readOnly.Get(); ok && readOnly {
 		node.SetReadOnly()
 	}
+	if modal, ok := i.aria.modal.Get(); ok && modal {
+		node.SetModal()
+	}
 	if live, ok := i.aria.live.Get(); ok {
 		node.SetLive(live)
 	}
@@ -1423,7 +1508,17 @@ type InteractiveElementState struct {
 	longPressTooltipActive *bool
 	tooltipDismissed       *bool
 	tooltipHot             *bool
-	tooltipEscape          Option[Subscription]
+	focusTrap              *focusTrapState
+	lastBounds             Option[Bounds[Pixels]]
+	lastSize               Option[Size[Pixels]]
+}
+
+type focusTrapState struct {
+	active        bool
+	restoreFocus  bool
+	previousFocus Option[WeakFocusHandle]
+	window        weak.Pointer[Window]
+	seq           uint64
 }
 
 // ElementClickedState is whether the element or a group that contains it is clicked by the mouse.
@@ -1446,11 +1541,18 @@ type ElementHoverState struct {
 	Element bool
 }
 
-// DropElementState releases the element's tooltip, escape subscription, and focus handle when
-// evicted from element state.
+// DropElementState releases the element's focus trap, tooltip, and focus handle when evicted from
+// element state.
 func (s *InteractiveElementState) DropElementState() {
-	if escape, ok := s.tooltipEscape.Take().Get(); ok {
-		escape.Unsubscribe()
+	if trap := s.focusTrap; trap != nil && trap.active {
+		trap.active = false
+		if trap.restoreFocus {
+			if prev, ok := trap.previousFocus.Take().Get(); ok {
+				if win := trap.window.Value(); win != nil && !win.dropping {
+					win.pendingFocusRestore = append(win.pendingFocusRestore, pendingFocusRestoreEntry{handle: prev, seq: trap.seq})
+				}
+			}
+		}
 	}
 	if s.activeTooltip != nil {
 		s.activeTooltip.set(None[activeTooltipState]())
@@ -1570,6 +1672,9 @@ func registerTooltipMouseHandlers(activeTooltip *activeTooltipCell, tooltipID Op
 			if !window.DefaultPrevented() && checkIsHovered(window) {
 				if showTooltip(activeTooltip, buildTooltip, checkIsHoveredDuringPrepaint, longPressTooltipActive, window, cx) {
 					*longPressTooltipActive = true
+					if behavior.dismissOnEscape {
+						window.trackDismissibleTooltip(activeTooltip, behavior.dismissed, behavior.hot)
+					}
 					window.PreventDefault()
 					cx.StopPropagation()
 				}
@@ -1630,7 +1735,16 @@ func handleTooltipMouseMove(activeTooltip *activeTooltipCell, buildTooltip toolt
 	case tooltipMouseMoveNone:
 	case tooltipMouseMoveCancelShow:
 		activeTooltip.set(None[activeTooltipState]())
+		if behavior.hot != nil {
+			*behavior.hot = false
+		}
 	case tooltipMouseMoveScheduleShow:
+		if behavior.hot != nil {
+			*behavior.hot = true
+		}
+		if behavior.dismissOnEscape {
+			window.trackDismissibleTooltip(activeTooltip, behavior.dismissed, behavior.hot)
+		}
 		if window.tooltipWithinGrace(behavior.grace, cx) {
 			showTooltip(activeTooltip, buildTooltip, checkIsHoveredDuringPrepaint, nil, window, cx)
 			return
