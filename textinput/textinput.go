@@ -1,6 +1,7 @@
 package textinput
 
 import (
+	"math"
 	"time"
 
 	"github.com/megascan/gpui-go"
@@ -14,11 +15,22 @@ const BlinkInterval = 500 * time.Millisecond
 // KeyContext is the key context the input's element pushes, for host key bindings.
 const KeyContext = "TextInput"
 
-// ChangedEvent is emitted when the text changes through user input, paste, cut, IME or an
-// accessibility SetValue request. SetText does not emit it.
+const defaultMask = '•'
+
+type selectMode uint8
+
+const (
+	selectChar selectMode = iota
+	selectWord
+	selectLine
+)
+
+// ChangedEvent is emitted when the text changes through user input, paste, cut, undo/redo,
+// IME or an accessibility mutation request. SetText does not emit it.
 type ChangedEvent struct{ Text string }
 
-// SubmittedEvent is emitted when Enter is pressed outside an IME composition.
+// SubmittedEvent is emitted when Enter is pressed (or Cmd/Ctrl+Enter in multiline mode)
+// outside an IME composition.
 type SubmittedEvent struct{ Text string }
 
 // CancelledEvent is emitted when Escape is pressed outside an IME composition. Escape keeps
@@ -27,8 +39,11 @@ type CancelledEvent struct{}
 
 // State is the state passed to Style hooks.
 type State struct {
-	Focused bool
-	Empty   bool
+	Focused  bool
+	Empty    bool
+	ReadOnly bool
+	Disabled bool
+	Masked   bool
 }
 
 // Style controls how the input looks. The font, size and default text colour come from the
@@ -61,6 +76,18 @@ type Options struct {
 	Placeholder string
 	// MaxRunes caps the text length in runes; 0 means no cap.
 	MaxRunes int
+	// Multiline enables multi-line editing (Enter inserts \n, Cmd/Ctrl+Enter submits).
+	Multiline bool
+	// NoSoftWrap disables soft wrapping in multiline mode so long lines scroll horizontally.
+	NoSoftWrap bool
+	// Password masks rendered text with Mask (defaulting to '•') and blocks copy/cut.
+	Password bool
+	// Mask overrides the mask rune; setting a non-zero rune enables masking.
+	Mask rune
+	// ReadOnly allows focus, selection and copy while blocking edits, IME and undo/redo.
+	ReadOnly bool
+	// Disabled removes the input from tab stops, ignores interaction and hides the caret.
+	Disabled bool
 	Style    Style
 	// ID is the element id, which also keys the accessibility node; it defaults to one derived
 	// from the focus handle.
@@ -73,24 +100,46 @@ type Options struct {
 	TabIndex int
 }
 
-// TextInput is a single-line text input view. Create it with New inside cx.New, render it with
-// Child(input.Clone()) and subscribe to ChangedEvent, SubmittedEvent and CancelledEvent.
+// TextInput is a single-line or multi-line text input view. Create it with New inside cx.New,
+// render it with Child(input.Clone()) and subscribe to ChangedEvent, SubmittedEvent and
+// CancelledEvent.
 type TextInput struct {
 	gpui.EntityInputHandlerDefaults[TextInput]
-	model       Model
-	focus       gpui.FocusHandle
-	id          gpui.ElementID
-	placeholder string
-	label       string
-	style       Style
-	intercept   KeyInterceptor
+	model         Model
+	focus         gpui.FocusHandle
+	id            gpui.ElementID
+	placeholder   string
+	label         string
+	style         Style
+	intercept     KeyInterceptor
+	noTabStop     bool
+	multiline     bool
+	noSoftWrap    bool
+	mask          rune
+	preferredMask rune
+	readOnly      bool
+	disabled      bool
 
-	line       gpui.ShapedLine
-	lineText   string
-	hasLayout  bool
-	textBounds gpui.Bounds[gpui.Pixels]
-	scroll     gpui.Pixels
-	selecting  bool
+	line          gpui.ShapedLine
+	wrappedLines  []gpui.WrappedLine
+	visLines      []visualLine
+	dmap          displayMap
+	lineText      string
+	hasLayout     bool
+	textBounds    gpui.Bounds[gpui.Pixels]
+	lineHeight    gpui.Pixels
+	scroll        gpui.Pixels
+	scrollY       gpui.Pixels
+	contentW      gpui.Pixels
+	contentH      gpui.Pixels
+	scrollToCaret bool
+	targetX       gpui.Option[gpui.Pixels]
+	a11yRuns      []a11yRunEntry
+
+	selecting   bool
+	selectMode  selectMode
+	anchorStart int
+	anchorEnd   int
 
 	caretOn    bool
 	imeStale   bool
@@ -105,7 +154,7 @@ var _ gpui.EntityInputHandler[TextInput] = (*TextInput)(nil)
 // New builds a TextInput; call it from cx.New. Release the entity as usual; Drop releases the
 // focus handle and stops the caret blink.
 func New(cx *gpui.Context[TextInput], opts Options) *TextInput {
-	focus := cx.FocusHandle().WithTabStop(!opts.NoTabStop)
+	focus := cx.FocusHandle().WithTabStop(!opts.NoTabStop && !opts.Disabled)
 	if opts.TabIndex != 0 {
 		focus = focus.WithTabIndex(opts.TabIndex)
 	}
@@ -113,15 +162,33 @@ func New(cx *gpui.Context[TextInput], opts Options) *TextInput {
 	if !ok {
 		id = gpui.NewElementID(&focus)
 	}
+	var model Model
+	if opts.Multiline {
+		model = NewMultilineModel(opts.Text, opts.MaxRunes)
+	} else {
+		model = NewModel(opts.Text, opts.MaxRunes)
+	}
+	mask := opts.Mask
+	if opts.Password && mask == 0 {
+		mask = defaultMask
+	}
 	t := &TextInput{
-		model:       NewModel(opts.Text, opts.MaxRunes),
-		focus:       focus,
-		id:          id,
-		placeholder: opts.Placeholder,
-		label:       opts.AriaLabel,
-		style:       opts.Style,
-		caretOn:     true,
-		blinkTask:   scheduler.ReadyTask(struct{}{}),
+		model:         model,
+		focus:         focus,
+		id:            id,
+		placeholder:   opts.Placeholder,
+		label:         opts.AriaLabel,
+		style:         opts.Style,
+		noTabStop:     opts.NoTabStop,
+		multiline:     opts.Multiline,
+		noSoftWrap:    opts.NoSoftWrap,
+		mask:          mask,
+		preferredMask: mask,
+		readOnly:      opts.ReadOnly,
+		disabled:      opts.Disabled,
+		scrollToCaret: true,
+		caretOn:       true,
+		blinkTask:     scheduler.ReadyTask(struct{}{}),
 	}
 	gpui.BindEntityInputHandlerDefaults(&t.EntityInputHandlerDefaults, t)
 	return t
@@ -136,13 +203,20 @@ func (t *TextInput) Drop(_ *gpui.App) {
 // FocusHandle returns a clone of the input's focus handle; the caller releases it.
 func (t *TextInput) FocusHandle(_ *gpui.App) gpui.FocusHandle { return t.focus.Clone() }
 
-// Focus focuses the input.
-func (t *TextInput) Focus(window *gpui.Window, cx *gpui.App) { window.Focus(t.focus, cx) }
+// Focus focuses the input unless it is disabled.
+func (t *TextInput) Focus(window *gpui.Window, cx *gpui.App) {
+	if t.disabled {
+		return
+	}
+	window.Focus(t.focus, cx)
+}
 
 // IsFocused reports whether the input has focus.
-func (t *TextInput) IsFocused(window *gpui.Window) bool { return t.focus.IsFocused(window) }
+func (t *TextInput) IsFocused(window *gpui.Window) bool {
+	return !t.disabled && t.focus.IsFocused(window)
+}
 
-// Text returns the text, including any IME preedit text.
+// Text returns the raw text, including any IME preedit text.
 func (t *TextInput) Text() string { return t.model.Text() }
 
 // Model returns the editing model for reading; change it through TextInput methods.
@@ -153,6 +227,8 @@ func (t *TextInput) Model() Model { return t.model }
 func (t *TextInput) SetText(text string, cx *gpui.Context[TextInput]) {
 	t.model.SetText(text)
 	t.imeStale = true
+	t.scrollToCaret = true
+	t.targetX = gpui.None[gpui.Pixels]()
 	t.touch()
 	cx.Notify()
 }
@@ -181,18 +257,124 @@ func (t *TextInput) SetAriaLabel(label string, cx *gpui.Context[TextInput]) {
 	cx.Notify()
 }
 
+// SetMask sets the masking rune; 0 disables masking.
+func (t *TextInput) SetMask(mask rune, cx *gpui.Context[TextInput]) {
+	t.mask = mask
+	if mask != 0 {
+		t.preferredMask = mask
+	}
+	cx.Notify()
+}
+
+// SetPassword enables or disables password masking.
+func (t *TextInput) SetPassword(password bool, cx *gpui.Context[TextInput]) {
+	if password {
+		if t.mask == 0 {
+			if t.preferredMask != 0 {
+				t.mask = t.preferredMask
+			} else {
+				t.mask = defaultMask
+			}
+		}
+	} else {
+		t.mask = 0
+	}
+	cx.Notify()
+}
+
+// IsMasked reports whether rendered text is masked.
+func (t *TextInput) IsMasked() bool { return t.mask != 0 }
+
+// SetReadOnly toggles read-only mode.
+func (t *TextInput) SetReadOnly(readOnly bool, cx *gpui.Context[TextInput]) {
+	t.readOnly = readOnly
+	if readOnly {
+		t.model.Unmark()
+	}
+	cx.Notify()
+}
+
+// ReadOnly reports whether the input is read-only.
+func (t *TextInput) ReadOnly() bool { return t.readOnly }
+
+// SetDisabled toggles disabled mode.
+func (t *TextInput) SetDisabled(disabled bool, cx *gpui.Context[TextInput]) {
+	t.disabled = disabled
+	t.focus = t.focus.WithTabStop(!t.noTabStop && !disabled)
+	if disabled {
+		t.selecting = false
+		t.model.Unmark()
+		t.blinkTask.Cancel()
+		t.blinking = false
+	}
+	cx.Notify()
+}
+
+// Disabled reports whether the input is disabled.
+func (t *TextInput) Disabled() bool { return t.disabled }
+
+// Undo reverts the last edit group when editable and reports whether the state changed.
+func (t *TextInput) Undo(cx *gpui.Context[TextInput]) bool {
+	if t.readOnly || t.disabled {
+		return false
+	}
+	before := t.model.Text()
+	if !t.model.Undo() {
+		return false
+	}
+	t.imeStale = true
+	t.scrollToCaret = true
+	t.targetX = gpui.None[gpui.Pixels]()
+	if t.model.Text() != before {
+		cx.Emit(ChangedEvent{Text: t.model.Text()})
+	}
+	t.touch()
+	cx.Notify()
+	return true
+}
+
+// Redo reapplies the last undone edit group when editable and reports whether the state changed.
+func (t *TextInput) Redo(cx *gpui.Context[TextInput]) bool {
+	if t.readOnly || t.disabled {
+		return false
+	}
+	before := t.model.Text()
+	if !t.model.Redo() {
+		return false
+	}
+	t.imeStale = true
+	t.scrollToCaret = true
+	t.targetX = gpui.None[gpui.Pixels]()
+	if t.model.Text() != before {
+		cx.Emit(ChangedEvent{Text: t.model.Text()})
+	}
+	t.touch()
+	cx.Notify()
+	return true
+}
+
+// CanUndo reports whether an edit can be undone.
+func (t *TextInput) CanUndo() bool { return !t.readOnly && !t.disabled && t.model.CanUndo() }
+
+// CanRedo reports whether an undone edit can be redone.
+func (t *TextInput) CanRedo() bool { return !t.readOnly && !t.disabled && t.model.CanRedo() }
+
 // SetKeyInterceptor installs f to see key presses first; nil removes it.
 func (t *TextInput) SetKeyInterceptor(f KeyInterceptor) { t.intercept = f }
 
 // SelectAll selects the whole text.
 func (t *TextInput) SelectAll(window *gpui.Window, cx *gpui.Context[TextInput]) {
 	t.model.SelectAll()
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
 	t.edited(t.model.Text(), window, cx)
 }
 
 // SetSelection sets the selection in byte offsets.
 func (t *TextInput) SetSelection(anchor, head int, window *gpui.Window, cx *gpui.Context[TextInput]) {
 	t.model.SetSelection(anchor, head)
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
 	t.edited(t.model.Text(), window, cx)
 }
 
@@ -213,7 +395,13 @@ func (t *TextInput) edited(before string, window *gpui.Window, cx *gpui.Context[
 }
 
 func (t *TextInput) state(window *gpui.Window) State {
-	return State{Focused: t.focus.IsFocused(window), Empty: t.model.Text() == ""}
+	return State{
+		Focused:  !t.disabled && t.focus.IsFocused(window),
+		Empty:    t.model.Text() == "",
+		ReadOnly: t.readOnly,
+		Disabled: t.disabled,
+		Masked:   t.IsMasked(),
+	}
 }
 
 // Render renders the input.
@@ -221,7 +409,9 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	state := t.state(window)
 	if t.imeStale {
 		t.imeStale = false
-		window.NotifyTextInputChanged(t.focus)
+		if !t.disabled && !t.readOnly {
+			window.NotifyTextInputChanged(t.focus)
+		}
 	}
 	if state.Focused && !t.wasFocused {
 		t.touch()
@@ -231,29 +421,92 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 		t.ensureBlink(window, cx)
 	}
 	weak := cx.WeakEntity()
+	snap := &frameSnapshot{}
+	role := a11y.RoleTextInput
+	switch {
+	case t.IsMasked():
+		role = a11y.RolePasswordInput
+	case t.multiline:
+		role = a11y.RoleMultilineTextInput
+	}
+	ariaVal := t.model.Text()
+	if t.IsMasked() {
+		ariaVal, _ = buildDisplay(ariaVal, t.mask)
+	}
 	el := gpui.NewDiv().
 		ID(t.id).
-		Role(a11y.RoleTextInput).
-		AriaValue(gpui.SharedString(t.model.Text())).
+		Role(role).
+		AriaValue(gpui.SharedString(ariaVal)).
 		KeyContext(KeyContext).
-		TrackFocus(t.focus).
-		Cursor(gpui.CursorStyleIBeam).
 		Flex().
-		FlexRow().
-		ItemsCenter().
-		OnKeyDown(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) { onKeyDown(weak, ev, window, cx) }).
-		OnMouseDown(gpui.MouseButtonLeft, cx.Listener((*TextInput).onMouseDown)).
-		OnA11yAction(a11y.ActionSetValue, func(data a11y.ActionData, window *gpui.Window, cx *gpui.App) {
-			value, ok := data.(a11y.ActionDataValue)
-			if !ok {
-				return
-			}
-			_ = weak.Update(cx, func(t *TextInput, cx *gpui.Context[TextInput]) {
-				before := t.model.Text()
-				t.model.SetText(string(value))
-				t.edited(before, window, cx)
+		FlexRow()
+	if t.multiline {
+		el = el.ItemsStretch()
+	} else {
+		el = el.ItemsCenter()
+	}
+	if t.readOnly {
+		el = el.AriaReadOnly(true)
+	}
+	if t.disabled {
+		el = el.AriaDisabled(true)
+	} else {
+		el = el.
+			TrackFocus(t.focus).
+			Cursor(gpui.CursorStyleIBeam).
+			OnKeyDown(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) { onKeyDown(weak, ev, window, cx) }).
+			OnMouseDown(gpui.MouseButtonLeft, cx.Listener((*TextInput).onMouseDown)).
+			OnA11yAction(a11y.ActionSetTextSelection, func(data a11y.ActionData, window *gpui.Window, cx *gpui.App) {
+				sel, ok := data.(a11y.ActionDataSetTextSelection)
+				if !ok {
+					return
+				}
+				_ = weak.Update(cx, func(t *TextInput, cx *gpui.Context[TextInput]) {
+					t.applyA11ySelection(a11y.TextSelection(sel), window, cx)
+				})
 			})
-		})
+		if t.multiline {
+			el = el.OnScroll(cx.Listener((*TextInput).onScroll))
+		}
+		if !t.readOnly {
+			el = el.
+				OnA11yAction(a11y.ActionSetValue, func(data a11y.ActionData, window *gpui.Window, cx *gpui.App) {
+					value, ok := data.(a11y.ActionDataValue)
+					if !ok {
+						return
+					}
+					_ = weak.Update(cx, func(t *TextInput, cx *gpui.Context[TextInput]) {
+						if t.readOnly || t.disabled {
+							return
+						}
+						before := t.model.Text()
+						t.model.SetText(string(value))
+						t.scrollToCaret = true
+						t.targetX = gpui.None[gpui.Pixels]()
+						t.edited(before, window, cx)
+					})
+				}).
+				OnA11yAction(a11y.ActionReplaceSelectedText, func(data a11y.ActionData, window *gpui.Window, cx *gpui.App) {
+					value, ok := data.(a11y.ActionDataValue)
+					if !ok {
+						return
+					}
+					_ = weak.Update(cx, func(t *TextInput, cx *gpui.Context[TextInput]) {
+						if t.readOnly || t.disabled {
+							return
+						}
+						before := t.model.Text()
+						t.model.Insert(string(value))
+						t.scrollToCaret = true
+						t.targetX = gpui.None[gpui.Pixels]()
+						t.edited(before, window, cx)
+					})
+				})
+		}
+	}
+	el = el.A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {
+		buildA11yTextRuns(snap, builder)
+	})
 	if t.placeholder != "" {
 		el = el.AriaPlaceholder(gpui.SharedString(t.placeholder))
 	}
@@ -268,7 +521,7 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 			el = el.Child(child)
 		}
 	}
-	el = el.Child(&textElement{input: weak})
+	el = el.Child(&textElement{input: weak, snap: snap})
 	if t.style.Suffix != nil {
 		if child := t.style.Suffix(state, window, cx.App); child != nil {
 			el = el.Child(child)
@@ -277,8 +530,23 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	return el
 }
 
+func (t *TextInput) applyA11ySelection(sel a11y.TextSelection, window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.disabled || len(t.a11yRuns) == 0 {
+		return
+	}
+	anchorOff, okA := rawOffsetForA11yPos(t.a11yRuns, sel.Anchor)
+	focusOff, okF := rawOffsetForA11yPos(t.a11yRuns, sel.Focus)
+	if !okA || !okF {
+		return
+	}
+	t.model.SetSelection(anchorOff, focusOff)
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
+	t.edited(t.model.Text(), window, cx)
+}
+
 func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]) {
-	if t.blinking || cx.ReduceMotion() {
+	if t.blinking || cx.ReduceMotion() || t.disabled {
 		if cx.ReduceMotion() {
 			t.caretOn = true
 		}
@@ -297,7 +565,7 @@ func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]
 			}
 			keep, err := cx.UpdateR(func(window *gpui.Window, cx *gpui.App) bool {
 				keep, err := this.UpdateR(cx, func(t *TextInput, cx *gpui.Context[TextInput]) bool {
-					if !t.focus.IsFocused(window) || cx.ReduceMotion() {
+					if t.disabled || !t.focus.IsFocused(window) || cx.ReduceMotion() {
 						t.blinking = false
 						t.caretOn = true
 						return false
@@ -319,9 +587,15 @@ func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]
 
 func onKeyDown(weak gpui.WeakEntity[TextInput], ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) {
 	var intercept KeyInterceptor
+	var disabled bool
 	if input, ok := weak.Upgrade(); ok {
-		intercept = input.Read(cx).intercept
+		r := input.Read(cx)
+		intercept = r.intercept
+		disabled = r.disabled
 		input.Release()
+	}
+	if disabled {
+		return
 	}
 	if intercept != nil && intercept(ev, window, cx) {
 		cx.StopPropagation()
@@ -334,6 +608,9 @@ func onKeyDown(weak gpui.WeakEntity[TextInput], ev *gpui.KeyDownEvent, window *g
 }
 
 func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.Context[TextInput]) bool {
+	if t.disabled {
+		return false
+	}
 	k := ev.Keystroke
 	m := k.Modifiers
 	if _, _, ok := t.model.Marked(); ok {
@@ -349,12 +626,15 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 	}
 	plain := !m.Control && !m.Alt && !m.Platform
 	before := t.model.Text()
+	keepTargetX := false
 	switch k.Key {
 	case "left", "right":
 		if !plain && !word && !line {
 			return false
 		}
 		switch {
+		case line && t.multiline:
+			t.moveLineEdge(k.Key == "left", m.Shift)
 		case line && k.Key == "left":
 			t.model.MoveHome(m.Shift)
 		case line:
@@ -364,20 +644,63 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 		default:
 			t.model.MoveRight(word, m.Shift)
 		}
-	case "home", "end":
-		if !plain {
+	case "up", "down":
+		if !t.multiline {
 			return false
 		}
-		if k.Key == "home" {
+		switch {
+		case mac && line && k.Key == "up":
 			t.model.MoveHome(m.Shift)
-		} else {
+		case mac && line:
+			t.model.MoveEnd(m.Shift)
+		case plain:
+			delta := -1
+			if k.Key == "down" {
+				delta = 1
+			}
+			t.moveVertical(delta, m.Shift)
+			keepTargetX = true
+		default:
+			return false
+		}
+	case "pageup", "pagedown":
+		if !t.multiline || !plain {
+			return false
+		}
+		delta := -t.pageLines()
+		if k.Key == "pagedown" {
+			delta = t.pageLines()
+		}
+		t.moveVertical(delta, m.Shift)
+		keepTargetX = true
+	case "home", "end":
+		docEdge := !mac && m.Control && !m.Alt && !m.Platform
+		if !plain && !docEdge {
+			return false
+		}
+		switch {
+		case t.multiline && !docEdge:
+			t.moveLineEdge(k.Key == "home", m.Shift)
+		case k.Key == "home":
+			t.model.MoveHome(m.Shift)
+		default:
 			t.model.MoveEnd(m.Shift)
 		}
 	case "backspace":
 		switch {
 		case line:
-			t.model.DeleteToStart()
+			if t.readOnly {
+				return true
+			}
+			if t.multiline {
+				t.model.DeleteToLineStart()
+			} else {
+				t.model.DeleteToStart()
+			}
 		case plain || word:
+			if t.readOnly {
+				return true
+			}
 			t.model.DeleteBackward(word)
 		default:
 			return false
@@ -385,8 +708,14 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 	case "delete":
 		switch {
 		case !mac && plain && m.Shift:
+			if t.readOnly {
+				return true
+			}
 			t.cut(cx)
 		case plain || word:
+			if t.readOnly {
+				return true
+			}
 			t.model.DeleteForward(word)
 		default:
 			return false
@@ -398,6 +727,9 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 		case m.Control && !m.Shift && !m.Alt:
 			t.copy(cx)
 		case plain && m.Shift:
+			if t.readOnly {
+				return true
+			}
 			t.paste(cx)
 		default:
 			return false
@@ -412,22 +744,64 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 		case "c":
 			t.copy(cx)
 		case "x":
+			if t.readOnly {
+				return true
+			}
 			t.cut(cx)
 		default:
+			if t.readOnly {
+				return true
+			}
 			t.paste(cx)
 		}
+	case "z":
+		if !secondary || m.Alt {
+			return false
+		}
+		if t.readOnly {
+			return true
+		}
+		if m.Shift {
+			t.model.Redo()
+		} else {
+			t.model.Undo()
+		}
+	case "y":
+		if mac || !m.Control || m.Alt || m.Shift || m.Platform {
+			return false
+		}
+		if t.readOnly {
+			return true
+		}
+		t.model.Redo()
 	case "space":
 		if !mac || !m.Control || !m.Platform {
 			return false
 		}
-		window.ShowCharacterPalette()
+		if !t.readOnly {
+			window.ShowCharacterPalette()
+		}
 		return true
 	case "enter":
-		if !plain || m.Shift {
-			return false
+		if t.multiline {
+			if secondary && !m.Alt && !m.Shift {
+				cx.Emit(SubmittedEvent{Text: t.model.Text()})
+				return true
+			}
+			if !plain {
+				return false
+			}
+			if t.readOnly {
+				return true
+			}
+			t.model.Insert("\n")
+		} else {
+			if !plain || m.Shift {
+				return false
+			}
+			cx.Emit(SubmittedEvent{Text: t.model.Text()})
+			return true
 		}
-		cx.Emit(SubmittedEvent{Text: t.model.Text()})
-		return true
 	case "escape":
 		if plain && !m.Shift {
 			cx.Emit(CancelledEvent{})
@@ -436,17 +810,115 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 	default:
 		return false
 	}
+	if !keepTargetX {
+		t.targetX = gpui.None[gpui.Pixels]()
+	}
+	t.scrollToCaret = true
 	t.edited(before, window, cx)
 	return true
 }
 
+func (t *TextInput) pageLines() int {
+	if t.hasLayout && t.lineHeight > 0 && t.textBounds.Size.Height > 0 {
+		return max(1, int(t.textBounds.Size.Height/t.lineHeight))
+	}
+	return 10
+}
+
+func (t *TextInput) moveLineEdge(toStart, extend bool) {
+	if t.hasLayout && t.multiline && len(t.visLines) > 0 && t.lineText == t.model.Text() {
+		v, _ := posForDispIndex(t.visLines, t.wrappedLines, t.dmap.rawToDisplay(t.model.Head()))
+		vl := t.visLines[v]
+		if toStart {
+			t.model.MoveTo(t.dmap.displayToRaw(vl.dispStart), extend)
+			return
+		}
+		isParaEnd := vl.hasNewline || v == len(t.visLines)-1 || t.visLines[v+1].paraIdx != vl.paraIdx
+		rawEnd := t.dmap.displayToRaw(vl.dispEnd)
+		if !isParaEnd && rawEnd > t.dmap.displayToRaw(vl.dispStart) {
+			rawEnd = t.model.PrevGrapheme(rawEnd)
+		}
+		t.model.MoveTo(rawEnd, extend)
+		return
+	}
+	if toStart {
+		t.model.MoveLineStart(extend)
+	} else {
+		t.model.MoveLineEnd(extend)
+	}
+}
+
+func (t *TextInput) moveVertical(delta int, extend bool) {
+	if !t.hasLayout || len(t.visLines) == 0 || t.lineText != t.model.Text() {
+		t.model.MoveLine(delta, extend)
+		return
+	}
+	base := t.model.Head()
+	if !extend && t.model.HasSelection() {
+		s, e := t.model.Selection()
+		if delta < 0 {
+			base = s
+		} else {
+			base = e
+		}
+		t.targetX = gpui.None[gpui.Pixels]()
+	}
+	v, curX := posForDispIndex(t.visLines, t.wrappedLines, t.dmap.rawToDisplay(base))
+	x, ok := t.targetX.Get()
+	if !ok {
+		x = curX
+		t.targetX = gpui.Some(curX)
+	}
+	targetV := v + delta
+	switch {
+	case targetV < 0:
+		t.model.MoveTo(0, extend)
+	case targetV >= len(t.visLines):
+		t.model.MoveTo(len(t.model.Text()), extend)
+	default:
+		t.model.MoveTo(t.rawIndexInVisualLine(targetV, x), extend)
+	}
+}
+
+func (t *TextInput) rawIndexInVisualLine(v int, localX gpui.Pixels) int {
+	vl := t.visLines[v]
+	isParaEnd := vl.hasNewline || v == len(t.visLines)-1 || t.visLines[v+1].paraIdx != vl.paraIdx
+	if localX <= 0 {
+		return t.dmap.displayToRaw(vl.dispStart)
+	}
+	var dispIdx int
+	unwrapped := t.wrappedLines[vl.paraIdx].UnwrappedLayout
+	if localX >= vl.width || unwrapped == nil {
+		dispIdx = vl.dispEnd
+	} else {
+		localIdx := unwrapped.ClosestIndexForX(vl.startX + localX)
+		localIdx = max(vl.localStart, min(localIdx, vl.localEnd))
+		dispIdx = vl.dispStart - vl.localStart + localIdx
+	}
+	rawIdx := t.model.SnapGrapheme(t.dmap.displayToRaw(dispIdx))
+	if !isParaEnd {
+		rawEnd := t.dmap.displayToRaw(vl.dispEnd)
+		rawStart := t.dmap.displayToRaw(vl.dispStart)
+		if rawIdx >= rawEnd && rawEnd > rawStart {
+			rawIdx = t.model.PrevGrapheme(rawEnd)
+		}
+	}
+	return rawIdx
+}
+
 func (t *TextInput) copy(cx *gpui.Context[TextInput]) {
+	if t.IsMasked() || t.disabled {
+		return
+	}
 	if t.model.HasSelection() {
 		cx.WriteToClipboard(gpui.NewClipboardItemString(t.model.SelectedText()))
 	}
 }
 
 func (t *TextInput) cut(cx *gpui.Context[TextInput]) {
+	if t.IsMasked() || t.readOnly || t.disabled {
+		return
+	}
 	if t.model.HasSelection() {
 		cx.WriteToClipboard(gpui.NewClipboardItemString(t.model.SelectedText()))
 		t.model.DeleteBackward(false)
@@ -454,6 +926,9 @@ func (t *TextInput) cut(cx *gpui.Context[TextInput]) {
 }
 
 func (t *TextInput) paste(cx *gpui.Context[TextInput]) {
+	if t.readOnly || t.disabled {
+		return
+	}
 	if item, ok := cx.ReadFromClipboard(); ok {
 		if text, ok := item.Text(); ok {
 			t.model.Paste(text)
@@ -469,35 +944,129 @@ func (t *TextInput) indexForX(x gpui.Pixels) int {
 	if local <= 0 {
 		return 0
 	}
-	return t.model.SnapGrapheme(t.line.ClosestIndexForX(local))
+	dispIdx := t.line.ClosestIndexForX(local)
+	return t.model.SnapGrapheme(t.dmap.displayToRaw(dispIdx))
+}
+
+func (t *TextInput) indexForPoint(pos gpui.Point[gpui.Pixels]) int {
+	if !t.multiline {
+		return t.indexForX(pos.X)
+	}
+	if !t.hasLayout || t.lineText != t.model.Text() || len(t.visLines) == 0 {
+		return len(t.model.Text())
+	}
+	lh := t.lineHeight
+	if lh <= 0 {
+		lh = gpui.Px(1)
+	}
+	localY := pos.Y - t.textBounds.Top() + t.scrollY
+	localX := pos.X - t.textBounds.Left() + t.scroll
+	v := int(math.Floor(float64(localY / lh)))
+	v = max(0, min(v, len(t.visLines)-1))
+	return t.rawIndexInVisualLine(v, localX)
 }
 
 func (t *TextInput) onMouseDown(ev *gpui.MouseDownEvent, window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.disabled {
+		return
+	}
 	window.Focus(t.focus, cx.App)
-	window.RequestVirtualKeyboard()
-	i := t.indexForX(ev.Position.X)
+	if !t.readOnly {
+		window.RequestVirtualKeyboard()
+	}
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
+	i := t.indexForPoint(ev.Position)
 	switch {
 	case ev.ClickCount >= 3:
-		t.model.SelectAll()
+		if t.multiline {
+			t.model.SelectLineAt(i)
+			t.selecting = true
+			t.selectMode = selectLine
+			t.anchorStart, t.anchorEnd = t.model.Selection()
+		} else {
+			t.model.SelectAll()
+			t.selecting = false
+		}
 	case ev.ClickCount == 2:
 		t.model.SelectWordAt(i)
+		t.selecting = true
+		t.selectMode = selectWord
+		t.anchorStart, t.anchorEnd = t.model.Selection()
 	default:
 		t.model.MoveTo(i, ev.Modifiers.Shift)
 		t.selecting = true
+		t.selectMode = selectChar
 	}
 	t.edited(t.model.Text(), window, cx)
 }
 
-func (t *TextInput) dragTo(x gpui.Pixels, window *gpui.Window, cx *gpui.Context[TextInput]) {
-	if i := t.indexForX(x); i != t.model.Head() {
-		t.model.MoveTo(i, true)
+func (t *TextInput) dragTo(pos gpui.Point[gpui.Pixels], window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.disabled {
+		return
+	}
+	i := t.indexForPoint(pos)
+	prevA, prevH := t.model.Anchor(), t.model.Head()
+	switch t.selectMode {
+	case selectWord:
+		ws, we := t.model.wordRangeAt(i)
+		t.extendAnchorSpan(i, ws, we)
+	case selectLine:
+		ls, le := t.model.LineStart(i), t.model.LineEnd(i)
+		t.extendAnchorSpan(i, ls, le)
+	default:
+		if i != prevH {
+			t.model.MoveTo(i, true)
+		}
+	}
+	if t.model.Anchor() != prevA || t.model.Head() != prevH {
+		t.targetX = gpui.None[gpui.Pixels]()
+		t.scrollToCaret = true
 		t.edited(t.model.Text(), window, cx)
+	}
+}
+
+func (t *TextInput) extendAnchorSpan(i, spanStart, spanEnd int) {
+	if i < t.anchorStart {
+		t.model.SetSelection(max(t.anchorEnd, spanEnd), min(t.anchorStart, spanStart))
+	} else {
+		t.model.SetSelection(min(t.anchorStart, spanStart), max(t.anchorEnd, spanEnd))
+	}
+}
+
+func (t *TextInput) onScroll(ev *gpui.ScrollEvent, _ *gpui.Window, cx *gpui.Context[TextInput]) {
+	if !t.multiline || t.disabled || !t.hasLayout {
+		return
+	}
+	lh := t.lineHeight
+	if lh <= 0 {
+		lh = gpui.Px(20)
+	}
+	delta := ev.Delta.PixelDelta(lh)
+	maxY := max(0, t.contentH-t.textBounds.Size.Height)
+	nextY := max(0, min(t.scrollY-delta.Y, maxY))
+	nextX := t.scroll
+	if t.noSoftWrap {
+		maxX := max(0, t.contentW-(t.textBounds.Size.Width-t.caretWidth()))
+		nextX = max(0, min(t.scroll-delta.X, maxX))
+	}
+	if nextY != t.scrollY || nextX != t.scroll {
+		t.scrollY = nextY
+		t.scroll = nextX
+		t.scrollToCaret = false
+		cx.Notify()
+		cx.StopPropagation()
 	}
 }
 
 func (t *TextInput) rangeFromUTF16(r gpui.Range) (int, int) {
 	s, e := t.model.FromUTF16(r.Start), t.model.FromUTF16(r.End)
 	return min(s, e), max(s, e)
+}
+
+// AcceptsTextInput implements gpui.EntityInputHandler.
+func (t *TextInput) AcceptsTextInput(_ *gpui.Window, _ *gpui.Context[TextInput]) bool {
+	return !t.readOnly && !t.disabled
 }
 
 // TextForRange implements gpui.EntityInputHandler.
@@ -518,7 +1087,12 @@ func (t *TextInput) SelectedTextRange(_ bool, _ *gpui.Window, _ *gpui.Context[Te
 
 // SetSelectedTextRange implements gpui.EntityInputHandler.
 func (t *TextInput) SetSelectedTextRange(rangeUTF16 gpui.Range, window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.disabled {
+		return
+	}
 	t.model.SetSelection(t.model.FromUTF16(rangeUTF16.Start), t.model.FromUTF16(rangeUTF16.End))
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
 	t.edited(t.model.Text(), window, cx)
 }
 
@@ -538,23 +1112,34 @@ func (t *TextInput) MarkedTextRange(_ *gpui.Window, _ *gpui.Context[TextInput]) 
 
 // UnmarkText implements gpui.EntityInputHandler.
 func (t *TextInput) UnmarkText(window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.readOnly || t.disabled {
+		return
+	}
 	t.model.Unmark()
 	t.edited(t.model.Text(), window, cx)
 }
 
 // ReplaceTextInRange implements gpui.EntityInputHandler.
 func (t *TextInput) ReplaceTextInRange(rangeUTF16 gpui.Option[gpui.Range], text string, window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.readOnly || t.disabled {
+		return
+	}
 	before := t.model.Text()
 	s, e := t.model.MarkedOrSelection()
 	if r, ok := rangeUTF16.Get(); ok {
 		s, e = t.rangeFromUTF16(r)
 	}
 	t.model.Replace(s, e, text)
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
 	t.edited(before, window, cx)
 }
 
 // ReplaceAndMarkTextInRange implements gpui.EntityInputHandler.
 func (t *TextInput) ReplaceAndMarkTextInRange(rangeUTF16 gpui.Option[gpui.Range], text string, selected gpui.Option[gpui.Range], window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.readOnly || t.disabled {
+		return
+	}
 	before := t.model.Text()
 	s, e := t.model.MarkedOrSelection()
 	if r, ok := rangeUTF16.Get(); ok {
@@ -562,6 +1147,8 @@ func (t *TextInput) ReplaceAndMarkTextInRange(rangeUTF16 gpui.Option[gpui.Range]
 	}
 	sel, hasSel := selected.Get()
 	t.model.Compose(s, e, text, sel.Start, sel.End, hasSel)
+	t.targetX = gpui.None[gpui.Pixels]()
+	t.scrollToCaret = true
 	t.edited(before, window, cx)
 }
 
@@ -569,7 +1156,27 @@ func (t *TextInput) xFor(i int) gpui.Pixels {
 	if !t.hasLayout || t.lineText != t.model.Text() {
 		return 0
 	}
-	return t.textBounds.Left() - t.scroll + t.line.XForIndex(i)
+	di := t.dmap.rawToDisplay(i)
+	if t.multiline && len(t.visLines) > 0 {
+		_, x := posForDispIndex(t.visLines, t.wrappedLines, di)
+		return t.textBounds.Left() - t.scroll + x
+	}
+	return t.textBounds.Left() - t.scroll + t.line.XForIndex(di)
+}
+
+func (t *TextInput) pointFor(i int) gpui.Point[gpui.Pixels] {
+	if !t.hasLayout || t.lineText != t.model.Text() {
+		return t.textBounds.Origin
+	}
+	di := t.dmap.rawToDisplay(i)
+	if t.multiline && len(t.visLines) > 0 {
+		vi, x := posForDispIndex(t.visLines, t.wrappedLines, di)
+		return gpui.NewPoint(
+			t.textBounds.Left()-t.scroll+x,
+			t.textBounds.Top()-t.scrollY+t.visLines[vi].y,
+		)
+	}
+	return gpui.NewPoint(t.textBounds.Left()-t.scroll+t.line.XForIndex(di), t.textBounds.Top())
 }
 
 // BoundsForRange implements gpui.EntityInputHandler.
@@ -578,6 +1185,17 @@ func (t *TextInput) BoundsForRange(rangeUTF16 gpui.Range, bounds gpui.Bounds[gpu
 		return gpui.Bounds[gpui.Pixels]{}, false
 	}
 	s, e := t.rangeFromUTF16(rangeUTF16)
+	if t.multiline && len(t.visLines) > 0 {
+		p0 := t.pointFor(s)
+		p1 := t.pointFor(e)
+		if p0.Y == p1.Y {
+			return gpui.BoundsFromCorners(p0, gpui.NewPoint(p1.X, p1.Y+t.lineHeight)), true
+		}
+		return gpui.BoundsFromCorners(
+			gpui.NewPoint(t.textBounds.Left(), p0.Y),
+			gpui.NewPoint(t.textBounds.Right(), p1.Y+t.lineHeight),
+		), true
+	}
 	return gpui.BoundsFromCorners(
 		gpui.NewPoint(t.xFor(s), bounds.Top()),
 		gpui.NewPoint(t.xFor(e), bounds.Bottom()),
@@ -592,5 +1210,5 @@ func (t *TextInput) CharacterIndexForPoint(point gpui.Point[gpui.Pixels], _ *gpu
 	if _, ok := t.textBounds.Localize(point); !ok {
 		return 0, false
 	}
-	return t.model.ToUTF16(t.indexForX(point.X)), true
+	return t.model.ToUTF16(t.indexForPoint(point)), true
 }

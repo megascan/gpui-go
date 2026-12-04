@@ -25,3 +25,24 @@ func TestAriaDisabledLiveHasPopup(t *testing.T) {
 		t.Fatal("disabled false wrote the flag")
 	}
 }
+
+func TestDiv_AriaReadOnly(t *testing.T) {
+	d := NewDiv().ID("ro").AriaReadOnly(true)
+	node := a11y.NewNode(a11y.RoleTextInput)
+	d.Interactivity().writeA11yInfo(&node)
+	if !node.IsReadOnly() {
+		t.Fatal("readOnly not written")
+	}
+	off := a11y.NewNode(a11y.RoleTextInput)
+	NewDiv().ID("rw").AriaReadOnly(false).Interactivity().writeA11yInfo(&off)
+	if off.IsReadOnly() {
+		t.Fatal("readOnly false wrote the flag")
+	}
+	direct := a11y.NewNode(a11y.RoleTextInput)
+	inter := NewInteractivity()
+	inter.AriaReadOnly(true)
+	inter.writeA11yInfo(&direct)
+	if !direct.IsReadOnly() {
+		t.Fatal("Interactivity.AriaReadOnly not written")
+	}
+}

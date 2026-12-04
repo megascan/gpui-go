@@ -1346,6 +1346,9 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if disabled, ok := i.aria.disabled.Get(); ok && disabled {
 		node.SetDisabled()
 	}
+	if readOnly, ok := i.aria.readOnly.Get(); ok && readOnly {
+		node.SetReadOnly()
+	}
 	if live, ok := i.aria.live.Get(); ok {
 		node.SetLive(live)
 	}

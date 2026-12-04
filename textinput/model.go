@@ -9,29 +9,85 @@ import (
 	"github.com/go-text/typesetting/segmenter"
 )
 
-// Model is the editing state of a single-line text field: the text, a selection made of an
-// anchor and a head (the caret), an optional marked (IME preedit) range and an optional rune cap.
-// All offsets are UTF-8 byte offsets into Text. Model has no gpui dependency; TextInput wraps it.
-type Model struct {
-	text      string
-	anchor    int
-	head      int
-	markStart int
-	markEnd   int
-	marked    bool
-	maxRunes  int
+const defaultMaxHistory = 200
+
+type editKind uint8
+
+const (
+	editNone editKind = iota
+	editInsert
+	editDeleteBackward
+	editDeleteForward
+)
+
+type historyEntry struct {
+	text   string
+	anchor int
+	head   int
 }
 
-// NewModel returns a model holding text (sanitized and capped) with the caret at the end. A
-// maxRunes of 0 means no cap.
+// Model is the editing state of a single-line or multi-line text field: the text, a selection
+// made of an anchor and a head (the caret), an optional marked (IME preedit) range, an optional
+// rune cap and bounded undo/redo history. All offsets are UTF-8 byte offsets into Text. Model
+// has no gpui dependency; TextInput wraps it.
+type Model struct {
+	text          string
+	anchor        int
+	head          int
+	markStart     int
+	markEnd       int
+	marked        bool
+	maxRunes      int
+	multiline     bool
+	undo          []historyEntry
+	redo          []historyEntry
+	maxHistory    int
+	lastEdit      editKind
+	lastHead      int
+	preCompose    historyEntry
+	hasPreCompose bool
+	goalCol       int
+	hasGoalCol    bool
+}
+
+// NewModel returns a single-line model holding text (sanitized and capped) with the caret at
+// the end. A maxRunes of 0 means no cap.
 func NewModel(text string, maxRunes int) Model {
-	m := Model{maxRunes: max(0, maxRunes)}
+	m := Model{maxRunes: max(0, maxRunes), maxHistory: defaultMaxHistory}
 	m.SetText(text)
+	m.ClearHistory()
+	return m
+}
+
+// NewMultilineModel returns a multi-line model holding text (newlines normalized to \n and
+// capped) with the caret at the end. A maxRunes of 0 means no cap.
+func NewMultilineModel(text string, maxRunes int) Model {
+	m := Model{maxRunes: max(0, maxRunes), multiline: true, maxHistory: defaultMaxHistory}
+	m.SetText(text)
+	m.ClearHistory()
 	return m
 }
 
 // Text returns the current text, including any marked preedit text.
 func (m *Model) Text() string { return m.text }
+
+// Multiline reports whether the model preserves line breaks.
+func (m *Model) Multiline() bool { return m.multiline }
+
+// SetMultiline enables or disables multi-line mode. Disabling multi-line mode removes existing
+// line breaks.
+func (m *Model) SetMultiline(multiline bool) {
+	if m.multiline == multiline {
+		return
+	}
+	m.multiline = multiline
+	m.hasGoalCol = false
+	if !multiline && strings.ContainsRune(m.text, '\n') {
+		m.SetText(m.text)
+		return
+	}
+	m.Checkpoint()
+}
 
 // MaxRunes returns the rune cap, or 0 when there is none.
 func (m *Model) MaxRunes() int { return m.maxRunes }
@@ -45,14 +101,88 @@ func (m *Model) SetMaxRunes(n int) {
 }
 
 // SetText replaces the whole text, as pasted text is sanitized, truncates it to the cap, clears
-// the marked range and puts the caret at the end. It reports whether the text changed.
+// the marked range, breaks edit coalescing and puts the caret at the end. It reports whether
+// the text changed.
 func (m *Model) SetText(text string) bool {
-	clean := capGraphemes(sanitizePaste(text), m.maxRunes)
+	m.clamp()
+	clean := capGraphemes(sanitizePaste(text, m.multiline), m.maxRunes)
 	changed := clean != m.text
+	if changed {
+		if m.hasPreCompose {
+			if clean != m.preCompose.text {
+				m.pushUndo(m.preCompose)
+			}
+			m.hasPreCompose = false
+		} else {
+			m.pushUndo(historyEntry{text: m.text, anchor: m.anchor, head: m.head})
+		}
+		m.redo = nil
+	} else {
+		m.hasPreCompose = false
+	}
 	m.text = clean
 	m.anchor, m.head = len(clean), len(clean)
 	m.marked = false
+	m.lastEdit = editNone
+	m.hasGoalCol = false
 	return changed
+}
+
+// Undo reverts the last edit group and reports whether the state changed.
+func (m *Model) Undo() bool {
+	if len(m.undo) == 0 {
+		return false
+	}
+	m.clamp()
+	m.pushRedo(historyEntry{text: m.text, anchor: m.anchor, head: m.head})
+	e := m.undo[len(m.undo)-1]
+	m.undo = m.undo[:len(m.undo)-1]
+	m.text = e.text
+	m.anchor = e.anchor
+	m.head = e.head
+	m.marked = false
+	m.hasPreCompose = false
+	m.lastEdit = editNone
+	m.hasGoalCol = false
+	m.clamp()
+	return true
+}
+
+// Redo reapplies the last undone edit group and reports whether the state changed.
+func (m *Model) Redo() bool {
+	if len(m.redo) == 0 {
+		return false
+	}
+	m.clamp()
+	m.pushUndo(historyEntry{text: m.text, anchor: m.anchor, head: m.head})
+	e := m.redo[len(m.redo)-1]
+	m.redo = m.redo[:len(m.redo)-1]
+	m.text = e.text
+	m.anchor = e.anchor
+	m.head = e.head
+	m.marked = false
+	m.hasPreCompose = false
+	m.lastEdit = editNone
+	m.hasGoalCol = false
+	m.clamp()
+	return true
+}
+
+// CanUndo reports whether there is an undo entry available.
+func (m *Model) CanUndo() bool { return len(m.undo) > 0 }
+
+// CanRedo reports whether there is a redo entry available.
+func (m *Model) CanRedo() bool { return len(m.redo) > 0 }
+
+// Checkpoint ends the current edit coalescing group so the next edit starts a new undo entry.
+func (m *Model) Checkpoint() { m.lastEdit = editNone }
+
+// ClearHistory discards all undo and redo entries.
+func (m *Model) ClearHistory() {
+	m.undo = nil
+	m.redo = nil
+	m.lastEdit = editNone
+	m.hasPreCompose = false
 }
 
 // Anchor returns the fixed end of the selection.
@@ -89,12 +219,24 @@ func (m *Model) Marked() (start, end int, ok bool) {
 }
 
 // Unmark clears the marked range, keeping its text.
-func (m *Model) Unmark() { m.marked = false }
+func (m *Model) Unmark() {
+	if m.hasPreCompose {
+		if m.text != m.preCompose.text {
+			m.pushUndo(m.preCompose)
+			m.redo = nil
+		}
+		m.hasPreCompose = false
+		m.lastEdit = editNone
+	}
+	m.marked = false
+}
 
 // SetSelection sets the anchor and head, snapped to rune boundaries.
 func (m *Model) SetSelection(anchor, head int) {
 	m.anchor, m.head = anchor, head
 	m.clamp()
+	m.Checkpoint()
+	m.hasGoalCol = false
 }
 
 // MoveTo moves the caret to i; extend keeps the anchor so the selection grows.
@@ -104,6 +246,8 @@ func (m *Model) MoveTo(i int, extend bool) {
 		m.anchor = m.head
 	}
 	m.clamp()
+	m.Checkpoint()
+	m.hasGoalCol = false
 }
 
 // MoveLeft moves the caret one grapheme (or one word) left. Without extend, a selection
@@ -142,28 +286,141 @@ func (m *Model) MoveHome(extend bool) { m.MoveTo(0, extend) }
 // MoveEnd moves the caret to the end of the text.
 func (m *Model) MoveEnd(extend bool) { m.MoveTo(len(m.text), extend) }
 
+// LineStart returns the start byte offset of the logical line containing offset.
+func (m *Model) LineStart(offset int) int {
+	offset = snapRune(m.text, offset)
+	if idx := strings.LastIndexByte(m.text[:offset], '\n'); idx >= 0 {
+		return idx + 1
+	}
+	return 0
+}
+
+// LineEnd returns the end byte offset (before any newline) of the logical line containing offset.
+func (m *Model) LineEnd(offset int) int {
+	offset = snapRune(m.text, offset)
+	if rel := strings.IndexByte(m.text[offset:], '\n'); rel >= 0 {
+		return offset + rel
+	}
+	return len(m.text)
+}
+
+// MoveLineStart moves the caret to the start of the current logical line.
+func (m *Model) MoveLineStart(extend bool) { m.MoveTo(m.LineStart(m.head), extend) }
+
+// MoveLineEnd moves the caret to the end of the current logical line.
+func (m *Model) MoveLineEnd(extend bool) { m.MoveTo(m.LineEnd(m.head), extend) }
+
+// LineCol returns the 0-based logical line index and grapheme column for byte offset.
+func (m *Model) LineCol(offset int) (line, col int) {
+	offset = snapRune(m.text, offset)
+	line = strings.Count(m.text[:offset], "\n")
+	start := m.LineStart(offset)
+	col = len(graphemes(m.text[start:offset]))
+	return line, col
+}
+
+// OffsetAtLineCol returns the byte offset for the 0-based logical line and grapheme column.
+func (m *Model) OffsetAtLineCol(line, col int) int {
+	if line <= 0 {
+		line = 0
+	}
+	curLine := 0
+	start := 0
+	for curLine < line {
+		rel := strings.IndexByte(m.text[start:], '\n')
+		if rel < 0 {
+			break
+		}
+		start += rel + 1
+		curLine++
+	}
+	end := m.LineEnd(start)
+	if col <= 0 {
+		return start
+	}
+	gs := graphemes(m.text[start:end])
+	if col >= len(gs) {
+		return end
+	}
+	return start + gs[col]
+}
+
+// MoveLine moves the caret vertically by delta logical lines, preserving a sticky column across
+// consecutive vertical moves.
+func (m *Model) MoveLine(delta int, extend bool) {
+	m.clamp()
+	m.Checkpoint()
+	if delta == 0 {
+		return
+	}
+	base := m.head
+	if !extend && m.HasSelection() {
+		s, e := m.Selection()
+		if delta < 0 {
+			base = s
+		} else {
+			base = e
+		}
+		m.hasGoalCol = false
+	}
+	line, col := m.LineCol(base)
+	if !m.hasGoalCol {
+		m.goalCol = col
+		m.hasGoalCol = true
+	}
+	totalLines := strings.Count(m.text, "\n") + 1
+	target := line + delta
+	var dst int
+	switch {
+	case target < 0:
+		dst = 0
+	case target >= totalLines:
+		dst = len(m.text)
+	default:
+		dst = m.OffsetAtLineCol(target, m.goalCol)
+	}
+	m.head = dst
+	if !extend {
+		m.anchor = dst
+	}
+}
+
 // SelectAll selects the whole text with the caret at the end.
-func (m *Model) SelectAll() { m.anchor, m.head = 0, len(m.text) }
+func (m *Model) SelectAll() {
+	m.anchor, m.head = 0, len(m.text)
+	m.Checkpoint()
+	m.hasGoalCol = false
+}
+
+// SelectLineAt selects the logical line containing byte offset i.
+func (m *Model) SelectLineAt(i int) {
+	m.anchor, m.head = m.LineStart(i), m.LineEnd(i)
+	m.Checkpoint()
+	m.hasGoalCol = false
+}
 
 // SelectWordAt selects the word around byte offset i. Off a word it selects the run of
 // non-word characters (spaces or punctuation) around i instead.
 func (m *Model) SelectWordAt(i int) {
+	m.anchor, m.head = m.wordRangeAt(i)
+	m.Checkpoint()
+	m.hasGoalCol = false
+}
+
+func (m *Model) wordRangeAt(i int) (int, int) {
 	i = snapRune(m.text, i)
 	if m.text == "" {
-		m.anchor, m.head = 0, 0
-		return
+		return 0, 0
 	}
 	ws := words(m.text)
 	for _, w := range ws {
 		if i >= w.start && i < w.end {
-			m.anchor, m.head = w.start, w.end
-			return
+			return w.start, w.end
 		}
 	}
 	for _, w := range ws {
 		if i == w.end {
-			m.anchor, m.head = w.start, w.end
-			return
+			return w.start, w.end
 		}
 	}
 	start, end := 0, len(m.text)
@@ -176,33 +433,45 @@ func (m *Model) SelectWordAt(i int) {
 			break
 		}
 	}
-	m.anchor, m.head = start, end
+	return start, end
 }
 
-// Insert replaces the marked range, or else the selection, with typed or committed text. Line
-// breaks and control characters are dropped and the result is cut to the rune cap. It reports
-// whether the text changed.
+// Insert replaces the marked range, or else the selection, with typed or committed text. Control
+// characters (and line breaks in single-line mode) are dropped and the result is cut to the rune
+// cap. It reports whether the text changed.
 func (m *Model) Insert(text string) bool {
+	clean := sanitizeTyped(text, m.multiline)
 	s, e := m.target()
-	return m.replace(s, e, sanitizeTyped(text))
+	kind := editNone
+	if !m.marked && s == e && isSingleGraphemeInsert(clean) {
+		kind = editInsert
+	}
+	return m.replaceWith(s, e, clean, kind)
 }
 
-// Paste is Insert for clipboard text: tabs become spaces and line breaks are removed.
+// Paste is Insert for clipboard text: tabs become spaces, and line breaks are removed in
+// single-line mode or normalized to \n in multi-line mode. Paste never coalesces into the
+// preceding undo entry.
 func (m *Model) Paste(text string) bool {
 	s, e := m.target()
-	return m.replace(s, e, sanitizePaste(text))
+	return m.replaceWith(s, e, sanitizePaste(text, m.multiline), editNone)
 }
 
 // Replace replaces the byte range [start, end) with text as Insert does.
 func (m *Model) Replace(start, end int, text string) bool {
-	return m.replace(start, end, sanitizeTyped(text))
+	clean := sanitizeTyped(text, m.multiline)
+	kind := editNone
+	if !m.marked && start == end && isSingleGraphemeInsert(clean) {
+		kind = editInsert
+	}
+	return m.replaceWith(start, end, clean, kind)
 }
 
 // DeleteBackward deletes the selection, or else the grapheme (or word) before the caret.
 func (m *Model) DeleteBackward(word bool) bool {
 	if m.HasSelection() {
 		s, e := m.Selection()
-		return m.replace(s, e, "")
+		return m.replaceWith(s, e, "", editNone)
 	}
 	if m.head == 0 {
 		return false
@@ -211,14 +480,14 @@ func (m *Model) DeleteBackward(word bool) bool {
 	if word {
 		from = m.PrevWordStart(m.head)
 	}
-	return m.replace(from, m.head, "")
+	return m.replaceWith(from, m.head, "", editDeleteBackward)
 }
 
 // DeleteForward deletes the selection, or else the grapheme (or word) after the caret.
 func (m *Model) DeleteForward(word bool) bool {
 	if m.HasSelection() {
 		s, e := m.Selection()
-		return m.replace(s, e, "")
+		return m.replaceWith(s, e, "", editNone)
 	}
 	if m.head == len(m.text) {
 		return false
@@ -227,16 +496,26 @@ func (m *Model) DeleteForward(word bool) bool {
 	if word {
 		to = m.NextWordEnd(m.head)
 	}
-	return m.replace(m.head, to, "")
+	return m.replaceWith(m.head, to, "", editDeleteForward)
 }
 
 // DeleteToStart deletes from the start of the text to the caret, or the selection if any.
 func (m *Model) DeleteToStart() bool {
 	if m.HasSelection() {
 		s, e := m.Selection()
-		return m.replace(s, e, "")
+		return m.replaceWith(s, e, "", editNone)
 	}
-	return m.replace(0, m.head, "")
+	return m.replaceWith(0, m.head, "", editNone)
+}
+
+// DeleteToLineStart deletes from the start of the current logical line to the caret, or the
+// selection if any.
+func (m *Model) DeleteToLineStart() bool {
+	if m.HasSelection() {
+		s, e := m.Selection()
+		return m.replaceWith(s, e, "", editNone)
+	}
+	return m.replaceWith(m.LineStart(m.head), m.head, "", editNone)
 }
 
 // Compose replaces [start, end) with preedit text and marks it. The rune cap is not applied to
@@ -245,8 +524,12 @@ func (m *Model) DeleteToStart() bool {
 // otherwise the caret goes to the end of the preedit. An empty text removes the marked range.
 func (m *Model) Compose(start, end int, text string, selStart, selEnd int, hasSel bool) {
 	m.clamp()
+	if !m.marked && !m.hasPreCompose {
+		m.preCompose = historyEntry{text: m.text, anchor: m.anchor, head: m.head}
+		m.hasPreCompose = true
+	}
 	start, end = snapRune(m.text, min(start, end)), snapRune(m.text, max(start, end))
-	clean := sanitizeTyped(text)
+	clean := sanitizeTyped(text, m.multiline)
 	m.text = m.text[:start] + clean + m.text[end:]
 	m.marked = clean != ""
 	m.markStart, m.markEnd = start, start+len(clean)
@@ -255,6 +538,10 @@ func (m *Model) Compose(start, end int, text string, selStart, selEnd int, hasSe
 		m.anchor = start + OffsetFromUTF16(clean, selStart)
 		m.head = start + OffsetFromUTF16(clean, selEnd)
 	}
+	if !m.marked && m.hasPreCompose && m.text == m.preCompose.text {
+		m.hasPreCompose = false
+	}
+	m.hasGoalCol = false
 }
 
 // MarkedOrSelection returns the marked range if there is one, else the selection.
@@ -322,6 +609,33 @@ func (m *Model) FromUTF16(u int) int { return OffsetFromUTF16(m.text, u) }
 // LenUTF16 returns the length of Text in UTF-16 code units.
 func (m *Model) LenUTF16() int { return utf16Len(m.text) }
 
+func (m *Model) historyLimit() int {
+	if m.maxHistory > 0 {
+		return m.maxHistory
+	}
+	return defaultMaxHistory
+}
+
+func (m *Model) pushUndo(e historyEntry) {
+	limit := m.historyLimit()
+	if len(m.undo) >= limit {
+		copy(m.undo, m.undo[1:])
+		m.undo[len(m.undo)-1] = e
+		return
+	}
+	m.undo = append(m.undo, e)
+}
+
+func (m *Model) pushRedo(e historyEntry) {
+	limit := m.historyLimit()
+	if len(m.redo) >= limit {
+		copy(m.redo, m.redo[1:])
+		m.redo[len(m.redo)-1] = e
+		return
+	}
+	m.redo = append(m.redo, e)
+}
+
 func (m *Model) target() (int, int) {
 	if s, e, ok := m.Marked(); ok {
 		return s, e
@@ -341,7 +655,7 @@ func (m *Model) clamp() {
 	}
 }
 
-func (m *Model) replace(start, end int, clean string) bool {
+func (m *Model) replaceWith(start, end int, clean string, kind editKind) bool {
 	m.clamp()
 	start, end = snapRune(m.text, min(start, end)), snapRune(m.text, max(start, end))
 	if m.maxRunes > 0 {
@@ -352,15 +666,57 @@ func (m *Model) replace(start, end int, clean string) bool {
 			clean = capGraphemes(clean, room)
 		}
 	}
+	wasMarked := m.marked
 	m.marked = false
+	m.hasGoalCol = false
 	if clean == "" && start == end {
+		m.hasPreCompose = false
 		return false
 	}
 	before := m.text
-	m.text = m.text[:start] + clean + m.text[end:]
+	nextText := m.text[:start] + clean + m.text[end:]
+	if nextText == before {
+		m.anchor = start + len(clean)
+		m.head = m.anchor
+		m.hasPreCompose = false
+		return false
+	}
+	if m.hasPreCompose {
+		if nextText != m.preCompose.text {
+			m.pushUndo(m.preCompose)
+		}
+		m.hasPreCompose = false
+		m.lastEdit = editNone
+	} else {
+		coalesce := false
+		if !wasMarked && kind != editNone && kind == m.lastEdit {
+			switch kind {
+			case editInsert:
+				coalesce = start == end && start == m.lastHead
+			case editDeleteBackward:
+				coalesce = end == m.lastHead
+			case editDeleteForward:
+				coalesce = start == m.lastHead
+			}
+		}
+		if !coalesce {
+			m.pushUndo(historyEntry{text: m.text, anchor: m.anchor, head: m.head})
+		}
+		m.lastEdit = kind
+	}
+	m.redo = nil
+	m.text = nextText
 	m.anchor = start + len(clean)
 	m.head = m.anchor
-	return m.text != before
+	m.lastHead = m.head
+	return true
+}
+
+func isSingleGraphemeInsert(s string) bool {
+	if s == "" || strings.ContainsRune(s, '\n') {
+		return false
+	}
+	return len(graphemes(s)) == 1
 }
 
 type span struct{ start, end int }
@@ -422,17 +778,38 @@ func capGraphemes(s string, maxRunes int) string {
 	return s[:cut]
 }
 
-func sanitizeTyped(s string) string {
+var crReplacer = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+func sanitizeTyped(s string, multiline bool) string {
+	s = strings.ToValidUTF8(s, "")
+	if multiline {
+		s = crReplacer.Replace(s)
+	}
 	return strings.Map(func(r rune) rune {
-		if r == utf8.RuneError || unicode.IsControl(r) || r == ' ' || r == ' ' {
+		if r == utf8.RuneError {
+			return -1
+		}
+		if multiline {
+			if r == '\n' {
+				return '\n'
+			}
+			if r == '\u2028' || r == '\u2029' {
+				return '\n'
+			}
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return -1
 		}
 		return r
-	}, strings.ToValidUTF8(s, ""))
+	}, s)
 }
 
-func sanitizePaste(s string) string {
-	return sanitizeTyped(strings.ReplaceAll(s, "\t", " "))
+func sanitizePaste(s string, multiline bool) string {
+	return sanitizeTyped(strings.ReplaceAll(s, "\t", " "), multiline)
 }
 
 func snapRune(s string, i int) int {

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 	"weak"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/scheduler"
 )
 
@@ -1040,6 +1041,23 @@ func (cx *VisualTestContext) SimulateVisibilityChange(visibility WindowVisibilit
 // factor.
 func (cx *VisualTestContext) SimulateScaleFactorChange(scaleFactor float32) {
 	cx.SimulateWindowScaleFactorChange(cx.window, scaleFactor)
+}
+
+// ActivateA11y activates accessibility on this test window and runs until the tree is updated.
+func (cx *VisualTestContext) ActivateA11y() {
+	cx.testWindow(cx.window).ActivateA11y()
+	cx.RunUntilParked()
+}
+
+// LastA11yTreeUpdate returns the latest accessibility tree update emitted by this test window.
+func (cx *VisualTestContext) LastA11yTreeUpdate() (a11y.TreeUpdate, bool) {
+	return cx.testWindow(cx.window).LastA11yTreeUpdate()
+}
+
+// SimulateA11yAction delivers an accessibility action to this test window and runs until parked.
+func (cx *VisualTestContext) SimulateA11yAction(request a11y.ActionRequest) {
+	cx.testWindow(cx.window).SimulateA11yAction(request)
+	cx.RunUntilParked()
 }
 
 // DebugBounds returns the bounds of the element with the given debug selector.

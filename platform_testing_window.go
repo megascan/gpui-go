@@ -7,6 +7,7 @@ import (
 	"sync"
 	"weak"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -60,6 +61,8 @@ type testWindowState struct {
 	decorations                     Decorations
 	externalDragFiles               []FileDragPath
 	startExternalDragResult         bool
+	a11yCallbacks                   A11yCallbacks
+	a11yTreeUpdate                  Option[a11y.TreeUpdate]
 }
 
 // TestWindow is the test platform's window. Copies made with Clone share one window.
@@ -873,4 +876,55 @@ func (w *TestWindow) GPUSpecs() (GPUSpecs, bool) {
 func (w *TestWindow) WindowDecorations() Decorations {
 	defer w.unlock()
 	return w.lock().decorations
+}
+
+// A11yInit stores the accessibility callbacks for simulated screen-reader interactions.
+func (w *TestWindow) A11yInit(callbacks A11yCallbacks) {
+	w.lock().a11yCallbacks = callbacks
+	w.unlock()
+}
+
+// A11yTreeUpdate records the latest accessibility tree update pushed by the window.
+func (w *TestWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
+	w.lock().a11yTreeUpdate = Some(cloneTreeUpdate(treeUpdate))
+	w.unlock()
+}
+
+// ActivateA11y simulates an assistive technology connecting to the window.
+func (w *TestWindow) ActivateA11y() (a11y.TreeUpdate, bool) {
+	cb := w.lock().a11yCallbacks.Activation
+	w.unlock()
+	if cb == nil {
+		return a11y.TreeUpdate{}, false
+	}
+	return cb()
+}
+
+// DeactivateA11y simulates an assistive technology disconnecting from the window.
+func (w *TestWindow) DeactivateA11y() {
+	cb := w.lock().a11yCallbacks.Deactivation
+	w.unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+// SimulateA11yAction delivers an accessibility action request to the window.
+func (w *TestWindow) SimulateA11yAction(request a11y.ActionRequest) {
+	cb := w.lock().a11yCallbacks.Action
+	w.unlock()
+	if cb != nil {
+		cb(request)
+	}
+}
+
+// LastA11yTreeUpdate returns a copy of the most recent accessibility tree update, if any.
+func (w *TestWindow) LastA11yTreeUpdate() (a11y.TreeUpdate, bool) {
+	s := w.lock()
+	defer w.unlock()
+	update, ok := s.a11yTreeUpdate.Get()
+	if !ok {
+		return a11y.TreeUpdate{}, false
+	}
+	return cloneTreeUpdate(update), true
 }
