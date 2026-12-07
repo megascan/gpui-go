@@ -765,7 +765,7 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 ### M3-root-capture
 
 - `scapDefaultTargetCaptureSource.Release()` stands in for upstream dropping the source (ends a capture whose stream was never requested). `ScreenCaptureSource` has no drop method in Go, so callers must reach it through an `interface{ Release() }` assertion; a forgotten source keeps the capture goroutine and capturer alive. Consider adding `Release` to the `ScreenCaptureSource` interface (contract change, exit stage).
-- `StyledReflectionMethods` embeds styled.go and styled_gen.go and parses them once at run time to recover godoc (Go has no run-time doc strings); adds the source text to binaries that link the root package.
+- `StyledReflectionMethods` embeds styled.go and styled_gen.go and parses them once at run time to recover godoc (Go has no run-time doc strings). Gated behind `!release && !quiet` with lazy `sync.Once` inside `styledMethodDocs()` so binaries built with `-tags release` / `-tags quiet`, or that never call `StyledReflectionMethods` / `StyledReflectionFindMethod`, omit the embedded sources.
 
 ### M4-web-example
 
