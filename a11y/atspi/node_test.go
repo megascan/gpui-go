@@ -139,6 +139,101 @@ func TestNode_PlatformNodeAccessible(t *testing.T) {
 	}
 }
 
+func TestNode_StateEnabledAndReadOnly(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	enabledButton := a11y.NewNode(a11y.RoleButton)
+	disabledButton := a11y.NewNode(a11y.RoleButton)
+	disabledButton.SetDisabled()
+
+	editableInput := a11y.NewNode(a11y.RoleTextInput)
+	readOnlyInput := a11y.NewNode(a11y.RoleTextInput)
+	readOnlyInput.SetReadOnly()
+
+	disabledInput := a11y.NewNode(a11y.RoleTextInput)
+	disabledInput.SetDisabled()
+
+	disabledCheckbox := a11y.NewNode(a11y.RoleCheckBox)
+	disabledCheckbox.SetDisabled()
+
+	appContext := NewAppContext(gpuiutil.Some("app"))
+	defer runtime.KeepAlive(appContext)
+	context := newContext(appContext, consumer.NewTree(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: enabledButton},
+			{ID: 2, Node: disabledButton},
+			{ID: 3, Node: editableInput},
+			{ID: 4, Node: readOnlyInput},
+			{ID: 5, Node: disabledInput},
+			{ID: 6, Node: disabledCheckbox},
+		},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, true), &recordingHandler{}, WindowBounds{})
+	appContext.pushAdapter(7, context)
+
+	cases := []struct {
+		name string
+		id   a11y.NodeID
+		want StateSet
+		omit StateSet
+	}{
+		{
+			name: "enabled button",
+			id:   1,
+			want: NewStateSet(StateEnabled, StateSensitive),
+			omit: NewStateSet(StateReadOnly),
+		},
+		{
+			name: "disabled button",
+			id:   2,
+			omit: NewStateSet(StateEnabled, StateSensitive, StateReadOnly),
+		},
+		{
+			name: "editable text input",
+			id:   3,
+			want: NewStateSet(StateEnabled, StateSensitive, StateEditable),
+			omit: NewStateSet(StateReadOnly),
+		},
+		{
+			name: "enabled read-only text input",
+			id:   4,
+			want: NewStateSet(StateEnabled, StateSensitive, StateReadOnly),
+			omit: NewStateSet(StateEditable),
+		},
+		{
+			name: "disabled text input",
+			id:   5,
+			want: NewStateSet(StateReadOnly),
+			omit: NewStateSet(StateEnabled, StateSensitive),
+		},
+		{
+			name: "disabled checkbox",
+			id:   6,
+			want: NewStateSet(StateReadOnly),
+			omit: NewStateSet(StateEnabled, StateSensitive),
+		},
+	}
+
+	for _, tc := range cases {
+		node := newPlatformNode(context, 7, nodeID(context, tc.id))
+		state := node.State()
+		for st := range tc.want.Iter() {
+			if !state.Contains(st) {
+				t.Errorf("%s: missing state %v (state=%x)", tc.name, st, state.Bits())
+			}
+		}
+		for st := range tc.omit.Iter() {
+			if state.Contains(st) {
+				t.Errorf("%s: unexpected state %v (state=%x)", tc.name, st, state.Bits())
+			}
+		}
+	}
+}
+
 func TestNode_PlatformNodeComponentAndAction(t *testing.T) {
 	appContext, context, handler := testContext(t)
 	defer runtime.KeepAlive(appContext)
