@@ -648,3 +648,140 @@ func TestFocusTrap_SurvivesCachedViewReplay(t *testing.T) {
 		}
 	})
 }
+
+type hiddenFocusAndTrapView struct {
+	outside1    FocusHandle
+	hiddenStop  FocusHandle
+	invisStop   FocusHandle
+	outside2    FocusHandle
+	modal1      FocusHandle
+	modal2      FocusHandle
+	trapHidden  bool
+	trapMounted bool
+}
+
+func (v *hiddenFocusAndTrapView) Drop(*App) {
+	v.outside1.Release()
+	v.hiddenStop.Release()
+	v.invisStop.Release()
+	v.outside2.Release()
+	v.modal1.Release()
+	v.modal2.Release()
+}
+
+func (v *hiddenFocusAndTrapView) Render(*Window, *Context[hiddenFocusAndTrapView]) IntoElement {
+	root := NewDiv().SizeFull().
+		Child(NewDiv().ID("outside1").H(Px(20)).TrackFocus(v.outside1)).
+		Child(NewDiv().ID("hidden-stop").H(Px(20)).Hidden().TrackFocus(v.hiddenStop)).
+		Child(NewDiv().ID("invis-stop").H(Px(20)).Invisible().TrackFocus(v.invisStop)).
+		Child(NewDiv().ID("outside2").H(Px(20)).TrackFocus(v.outside2))
+
+	if v.trapMounted {
+		trap := NewDiv().
+			ID("display-none-trap").
+			FocusTrapOptions(FocusTrapOptions{
+				Active:       true,
+				AutoFocus:    true,
+				RestoreFocus: true,
+			}).
+			Child(NewDiv().ID("modal1").H(Px(20)).TrackFocus(v.modal1)).
+			Child(NewDiv().ID("modal2").H(Px(20)).TrackFocus(v.modal2))
+		if v.trapHidden {
+			trap = trap.Hidden()
+		}
+		root = root.Child(trap)
+	}
+	return root
+}
+
+func TestFocusTrap_DisplayNoneSkipsTabStopsAutoFocusAndRestoresFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[hiddenFocusAndTrapView]) *hiddenFocusAndTrapView {
+			return &hiddenFocusAndTrapView{
+				outside1:    cx.FocusHandle().WithTabStop(true),
+				hiddenStop:  cx.FocusHandle().WithTabStop(true),
+				invisStop:   cx.FocusHandle().WithTabStop(true),
+				outside2:    cx.FocusHandle().WithTabStop(true),
+				modal1:      cx.FocusHandle().WithTabStop(true),
+				modal2:      cx.FocusHandle().WithTabStop(true),
+				trapMounted: true,
+				trapHidden:  true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		focused := func() FocusID {
+			return cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			})
+		}
+
+		ids := cx.UpdateR(func(_ *Window, cx *App) struct{ o1, hidden, invis, o2, m1, m2 FocusID } {
+			r := view.Read(cx)
+			return struct{ o1, hidden, invis, o2, m1, m2 FocusID }{
+				r.outside1.id, r.hiddenStop.id, r.invisStop.id, r.outside2.id, r.modal1.id, r.modal2.id,
+			}
+		})
+
+		if got := focused(); got == ids.m1 || got == ids.m2 {
+			t.Fatalf("DisplayNone focus trap triggered auto-focus: focused = %v", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			if _, ok := window.renderedFrame.tabStops.byID[ids.hidden]; ok {
+				t.Fatalf("DisplayNone div present in tabStops")
+			}
+			if _, ok := window.renderedFrame.tabStops.byID[ids.invis]; ok {
+				t.Fatalf("VisibilityHidden div present in tabStops")
+			}
+			window.Focus(view.Read(cx).outside1, cx)
+		})
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.o2 {
+			t.Fatalf("tab from outside1 = %v, want outside2 %v", got, ids.o2)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *hiddenFocusAndTrapView, cx *Context[hiddenFocusAndTrapView]) {
+				v.trapHidden = false
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+		if got := focused(); got != ids.m1 {
+			t.Fatalf("after showing trap focus = %v, want modal1 %v", got, ids.m1)
+		}
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.m2 {
+			t.Fatalf("tab inside visible trap = %v, want modal2 %v", got, ids.m2)
+		}
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.m1 {
+			t.Fatalf("tab wrap inside visible trap = %v, want modal1 %v", got, ids.m1)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *hiddenFocusAndTrapView, cx *Context[hiddenFocusAndTrapView]) {
+				v.trapHidden = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+		if got := focused(); got != ids.o2 {
+			t.Fatalf("after hiding trap with DisplayNone focus = %v, want restored outside2 %v", got, ids.o2)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.o1 {
+			t.Fatalf("tab after hiding trap = %v, want outside1 %v", got, ids.o1)
+		}
+	})
+}

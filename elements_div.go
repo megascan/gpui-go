@@ -1438,6 +1438,7 @@ type Interactivity struct {
 	a11yActionListeners         []a11yActionEntry
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)
 	reportActiveDescendantFocus bool
+	hidden                      bool
 	overrideRole                Option[a11y.Role]
 	aria                        ariaProperties
 	sourceLocation              *SourceLocation
