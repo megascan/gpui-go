@@ -95,7 +95,12 @@ func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stat
 		Flex().
 		FlexRow().
 		ItemsCenter().
+		MinW(gpui.Px(24)).
+		MinH(gpui.Px(24)).
 		Gap(gpui.Px(8))
+	if opts.LabelEl == nil && opts.Label == "" {
+		el = el.JustifyCenter()
+	}
 	if label := firstNonEmpty(opts.AriaLabel, opts.Label); label != "" {
 		el = el.AriaLabel(gpui.SharedString(label))
 	}

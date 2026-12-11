@@ -72,7 +72,7 @@ type State struct {
 // placement box spans the slider's height and centres its child vertically. A nil hook or a nil
 // result draws nothing.
 type Style struct {
-	// Height is the slider's height; defaults to 20px.
+	// Height is the slider's height; defaults to 24px.
 	Height gpui.Pixels
 	// ThumbSize is the square hit area of a thumb; defaults to Height.
 	ThumbSize gpui.Pixels
@@ -490,7 +490,7 @@ func New(h Handle, opts Options, window *gpui.Window, cx *gpui.App) *gpui.Statef
 	}
 	height := opts.Style.Height
 	if height <= 0 {
-		height = gpui.Px(20)
+		height = gpui.Px(24)
 	}
 	size := opts.Style.ThumbSize
 	if size <= 0 {

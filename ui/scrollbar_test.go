@@ -362,3 +362,84 @@ func TestScrollbar_UniformListAdapter(t *testing.T) {
 		}
 	})
 }
+
+func TestScrollbar_MinHitTargetAndContrast(t *testing.T) {
+	for _, tcAxis := range []struct {
+		name string
+		axis gpui.Axis
+	}{
+		{name: "vertical", axis: gpui.AxisVertical},
+		{name: "horizontal", axis: gpui.AxisHorizontal},
+	} {
+		t.Run(tcAxis.name, func(t *testing.T) {
+			gpui.RunTest(t, func(tc *gpui.TestRun) {
+				view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[scrollDivHost]) *scrollDivHost {
+					return &scrollDivHost{
+						scroll:      gpui.NewScrollHandle(),
+						bar:         NewScrollbarHandle(),
+						axis:        tcAxis.axis,
+						contentSize: gpui.Px(800),
+					}
+				})
+				defer view.Release()
+				cx.RunUntilParked()
+
+				cx.ActivateA11y()
+				update, ok := cx.LastA11yTreeUpdate()
+				if !ok {
+					t.Fatal("missing a11y update")
+				}
+				_, sbNode, ok := findA11yNodeByRole(update, a11y.RoleScrollBar)
+				if !ok {
+					t.Fatal("scrollbar missing from a11y tree")
+				}
+				var scale float32
+				cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+				bounds, ok := sbNode.Bounds()
+				if !ok {
+					t.Fatal("scrollbar missing a11y bounds")
+				}
+				x0, y0 := bounds.X0/float64(scale), bounds.Y0/float64(scale)
+				x1, y1 := bounds.X1/float64(scale), bounds.Y1/float64(scale)
+				w := x1 - x0
+				h := y1 - y0
+				if w < 24 || h < 24 {
+					t.Fatalf("%s scrollbar a11y bounds = %.1fx%.1f logical px, want >= 24x24", tcAxis.name, w, h)
+				}
+
+				var clickPt gpui.Point[gpui.Pixels]
+				if tcAxis.axis == gpui.AxisVertical {
+					clickPt = gpui.NewPoint(gpui.Px(float32(x0+1)), gpui.Px(float32(y1-10)))
+				} else {
+					clickPt = gpui.NewPoint(gpui.Px(float32(x1-10)), gpui.Px(float32(y0+1)))
+				}
+				cx.SimulateMouseDown(clickPt, gpui.MouseButtonLeft, gpui.Modifiers{})
+				cx.SimulateMouseUp(clickPt, gpui.MouseButtonLeft, gpui.Modifiers{})
+				cx.RunUntilParked()
+
+				var off gpui.Point[gpui.Pixels]
+				cx.Update(func(_ *gpui.Window, app *gpui.App) {
+					off = view.Read(app).scroll.Offset()
+				})
+				if tcAxis.axis == gpui.AxisVertical && off.Y >= 0 {
+					t.Fatalf("vertical scrollbar outer-edge click did not scroll: offset.Y = %v", off.Y)
+				}
+				if tcAxis.axis == gpui.AxisHorizontal && off.X >= 0 {
+					t.Fatalf("horizontal scrollbar outer-edge click did not scroll: offset.X = %v", off.X)
+				}
+			})
+		})
+	}
+
+	darkBg := gpui.Rgb(0x1b1e24)
+	lightBg := gpui.Rgb(0xffffff)
+	for _, st := range []ScrollbarState{{Dragging: false}, {Dragging: true}} {
+		thumbBg := divSolidBg(t, defaultScrollbarThumb(st, defaultScrollbarThickness))
+		if r := wcagContrast(thumbBg, darkBg); r < 3.0 {
+			t.Fatalf("defaultScrollbarThumb(dragging=%v) on #1b1e24 contrast = %.2f:1, want >= 3.0:1", st.Dragging, r)
+		}
+		if r := wcagContrast(thumbBg, lightBg); r < 3.0 {
+			t.Fatalf("defaultScrollbarThumb(dragging=%v) on #ffffff contrast = %.2f:1, want >= 3.0:1", st.Dragging, r)
+		}
+	}
+}

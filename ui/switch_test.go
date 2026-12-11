@@ -147,3 +147,78 @@ func TestSwitch_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type standaloneSwitchHost struct {
+	trackHeight gpui.Pixels
+}
+
+func (h *standaloneSwitchHost) Render(window *gpui.Window, cx *gpui.Context[standaloneSwitchHost]) gpui.IntoElement {
+	sw := Switch(SwitchOptions{
+		ID:        gpui.ElementIDName("standalone-sw"),
+		Checked:   true,
+		AriaLabel: "Standalone switch",
+		Style: SwitchStyle{
+			TrackHeight: h.trackHeight,
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().Flex().FlexRow().ItemsStart().Child(sw)
+}
+
+func TestSwitch_DefaultTargetSizeAndContrast(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[standaloneSwitchHost]) *standaloneSwitchHost {
+			return &standaloneSwitchHost{}
+		})
+		defer view.Release()
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { app.SetReduceMotion(true) })
+		cx.RunUntilParked()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		_, swNode, ok := findA11yNodeByLabel(update, "Standalone switch")
+		if !ok {
+			t.Fatal("standalone switch missing from a11y tree")
+		}
+		var scale float32
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		bounds, ok := swNode.Bounds()
+		if !ok {
+			t.Fatal("standalone switch missing a11y bounds")
+		}
+		w := (bounds.X1 - bounds.X0) / float64(scale)
+		h := (bounds.Y1 - bounds.Y0) / float64(scale)
+		if w < 44 || h < 24 {
+			t.Fatalf("default standalone switch a11y bounds = %.1fx%.1f logical px, want >= 44x24", w, h)
+		}
+
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			view.Update(app, func(h *standaloneSwitchHost, cx *gpui.Context[standaloneSwitchHost]) {
+				h.trackHeight = gpui.Px(16)
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, swNode, ok = findA11yNodeByLabel(update, "Standalone switch")
+		if !ok {
+			t.Fatal("custom switch missing from a11y tree")
+		}
+		bounds, ok = swNode.Bounds()
+		if !ok {
+			t.Fatal("custom switch missing a11y bounds")
+		}
+		if (bounds.Y1-bounds.Y0)/float64(scale) < 24 {
+			t.Fatalf("custom short switch root height = %.1f logical px, want >= 24", (bounds.Y1-bounds.Y0)/float64(scale))
+		}
+	})
+
+	trackBg := divSolidBg(t, defaultSwitchTrack(SwitchState{Checked: true}, defaultSwitchTrackHeight))
+	thumbBg := divSolidBg(t, defaultSwitchThumb(SwitchState{Checked: true}, gpui.Px(20)))
+	ratio := wcagContrast(thumbBg, trackBg)
+	if ratio < 3.0 {
+		t.Fatalf("defaultSwitchTrack checked vs defaultSwitchThumb contrast = %.2f:1, want >= 3.0:1", ratio)
+	}
+}

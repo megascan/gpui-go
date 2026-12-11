@@ -195,3 +195,68 @@ func TestCheckbox_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type standaloneCheckboxHost struct {
+	state   CheckState
+	changes int
+}
+
+func (h *standaloneCheckboxHost) Render(window *gpui.Window, cx *gpui.Context[standaloneCheckboxHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	cb := Checkbox(CheckboxOptions{
+		ID:        gpui.ElementIDName("standalone-cb"),
+		State:     h.state,
+		AriaLabel: "Standalone check",
+		OnChange: func(next CheckState, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *standaloneCheckboxHost, cx *gpui.Context[standaloneCheckboxHost]) {
+				h.state = next
+				h.changes++
+				cx.Notify()
+			})
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().Flex().FlexRow().ItemsStart().Child(cb)
+}
+
+func TestCheckbox_DefaultMinTargetSizeAndHitArea(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[standaloneCheckboxHost]) *standaloneCheckboxHost {
+			return &standaloneCheckboxHost{state: Unchecked}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		_, cbNode, ok := findA11yNodeByLabel(update, "Standalone check")
+		if !ok {
+			t.Fatal("standalone checkbox missing from a11y tree")
+		}
+		var scale float32
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		bounds, ok := cbNode.Bounds()
+		if !ok {
+			t.Fatal("standalone checkbox missing a11y bounds")
+		}
+		x0, y0 := bounds.X0/float64(scale), bounds.Y0/float64(scale)
+		w := (bounds.X1 - bounds.X0) / float64(scale)
+		h := (bounds.Y1 - bounds.Y0) / float64(scale)
+		if w < 24 || h < 24 {
+			t.Fatalf("standalone checkbox a11y bounds = %.1fx%.1f logical px, want >= 24x24", w, h)
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(float32(x0+1)), gpui.Px(float32(y0+1))), gpui.Modifiers{})
+		var state CheckState
+		var changes int
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			host := view.Read(app)
+			state, changes = host.state, host.changes
+		})
+		if state != Checked || changes != 1 {
+			t.Fatalf("outer-edge hit target click failed: state=%v changes=%d, want Checked/1", state, changes)
+		}
+	})
+}
