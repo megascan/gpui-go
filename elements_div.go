@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -1040,6 +1041,12 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaControls sets the author IDs of accessibility nodes controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(authorIDs ...SharedString) S {
+	m.self.Interactivity().aria.controls = slices.Clone(authorIDs)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1370,6 +1377,7 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	controls         []SharedString
 }
 
 // Interactivity powers the general-purpose interactivity of the Div element.

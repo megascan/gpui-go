@@ -182,6 +182,7 @@ type a11yNodeBuilder struct {
 	nodesStack       []a11y.Node
 	allNodes         []a11y.NodeEntry
 	seenIDs          map[a11y.NodeID]struct{}
+	pendingControls  map[a11y.NodeID][]SharedString
 	focus            Option[a11y.NodeID]
 	activeDescendant Option[a11y.NodeID]
 	nodeInfo         map[a11y.NodeID]nodeDebugInfo
@@ -189,9 +190,20 @@ type a11yNodeBuilder struct {
 
 func newA11yNodeBuilder() a11yNodeBuilder {
 	return a11yNodeBuilder{
-		seenIDs:  make(map[a11y.NodeID]struct{}),
-		nodeInfo: make(map[a11y.NodeID]nodeDebugInfo),
+		seenIDs:         make(map[a11y.NodeID]struct{}),
+		pendingControls: make(map[a11y.NodeID][]SharedString),
+		nodeInfo:        make(map[a11y.NodeID]nodeDebugInfo),
 	}
+}
+
+func (b *a11yNodeBuilder) setControls(id a11y.NodeID, authorIDs []SharedString) {
+	if len(authorIDs) == 0 || !b.hasNode(id) {
+		return
+	}
+	if b.pendingControls == nil {
+		b.pendingControls = make(map[a11y.NodeID][]SharedString)
+	}
+	b.pendingControls[id] = slices.Clone(authorIDs)
 }
 
 func (b *a11yNodeBuilder) recordNodeInfo(id a11y.NodeID, info nodeDebugInfo) {
@@ -274,6 +286,10 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
 	clear(b.seenIDs)
+	if b.pendingControls == nil {
+		b.pendingControls = make(map[a11y.NodeID][]SharedString)
+	}
+	clear(b.pendingControls)
 	if b.nodeInfo == nil {
 		b.nodeInfo = make(map[a11y.NodeID]nodeDebugInfo)
 	}
@@ -350,6 +366,36 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		b.popAny()
 	}
 
+	if len(b.pendingControls) > 0 {
+		authorIDs := make(map[string]a11y.NodeID, len(b.allNodes))
+		for i := range b.allNodes {
+			if authorID, ok := b.allNodes[i].Node.AuthorID(); ok && authorID != "" {
+				if _, exists := authorIDs[authorID]; !exists {
+					authorIDs[authorID] = b.allNodes[i].ID
+				}
+			}
+		}
+		for i := range b.allNodes {
+			pending, ok := b.pendingControls[b.allNodes[i].ID]
+			if !ok {
+				continue
+			}
+			resolved := make([]a11y.NodeID, 0, len(pending))
+			for _, authorID := range pending {
+				if authorID == "" {
+					continue
+				}
+				if targetID, found := authorIDs[string(authorID)]; found && !slices.Contains(resolved, targetID) {
+					resolved = append(resolved, targetID)
+				}
+			}
+			if len(resolved) > 0 {
+				b.allNodes[i].Node.SetControls(resolved)
+			}
+		}
+		clear(b.pendingControls)
+	}
+
 	var focus a11y.NodeID
 	if id, ok := b.activeDescendant.Get(); ok {
 		if b.hasNode(id) {
@@ -408,6 +454,28 @@ func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
 				}
 			}
 			node.SetChildren(valid)
+		}
+		controls := node.Controls()
+		if len(controls) > 0 {
+			invalidControls := 0
+			for _, target := range controls {
+				if !contains(target) {
+					invalidControls++
+				}
+			}
+			if invalidControls > 0 {
+				valid := make([]a11y.NodeID, 0, len(controls)-invalidControls)
+				for _, target := range controls {
+					if contains(target) {
+						valid = append(valid, target)
+					}
+				}
+				if len(valid) > 0 {
+					node.SetControls(valid)
+				} else {
+					node.ClearControls()
+				}
+			}
 		}
 	}
 	return update
