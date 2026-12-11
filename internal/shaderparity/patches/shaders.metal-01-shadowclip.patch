@@ -1,0 +1,41 @@
+diff --git a/platform/apple/shaders.metal b/platform/apple/shaders.metal
+index 0575768..428fdbb 100644
+--- a/platform/apple/shaders.metal
++++ b/platform/apple/shaders.metal
+@@ -559,8 +559,16 @@ vertex ShadowFragmentInput shadow_vertex(
+   float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+   Shadow shadow = shadows[shadow_id];
+ 
++  Bounds_ScaledPixels paint_bounds = shadow.bounds;
++  if (shadow.inset == 2u) {
++    float extent = 3. * shadow.blur_radius;
++    paint_bounds.origin.x = shadow.shape_bounds.origin.x - extent;
++    paint_bounds.origin.y = shadow.shape_bounds.origin.y - extent;
++    paint_bounds.size.width = shadow.shape_bounds.size.width + 2. * extent;
++    paint_bounds.size.height = shadow.shape_bounds.size.height + 2. * extent;
++  }
+   ClippedVertex clipped =
+-      clip_to_mask(unit_vertex, shadow.bounds, shadow.content_mask.bounds);
++      clip_to_mask(unit_vertex, paint_bounds, shadow.content_mask.bounds);
+   float4 device_position =
+       to_device_position_impl(clipped.position, viewport_size);
+   float4 color = hsla_to_rgba(shadow.color);
+@@ -597,13 +605,17 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
+     alpha = blurred_rounded_rect(input.position.xy - center, blur);
+   }
+ 
+-  if (shadow.inset != 0u) {
++  if (shadow.inset == 1u) {
+     // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
+     // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
+     alpha = 1. - alpha;
+     float element_distance =
+         quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
+     alpha *= saturate(0.5 - element_distance);
++  } else if (shadow.inset == 2u) {
++    float element_distance =
++        quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
++    alpha *= saturate(0.5 + element_distance);
+   }
+ 
+   return input.color * float4(1., 1., 1., alpha);
