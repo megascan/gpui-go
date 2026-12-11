@@ -495,3 +495,127 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 		t.Fatalf("state after deactivation = %v", kind)
 	}
 }
+
+func sendUnicastSignal(t *testing.T, conn *dbus.Conn, dest string, path dbus.ObjectPath, iface, member string, body ...any) {
+	t.Helper()
+	msg := &dbus.Message{
+		Type: dbus.TypeSignal,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldDestination: dbus.MakeVariant(dest),
+			dbus.FieldPath:        dbus.MakeVariant(path),
+			dbus.FieldInterface:   dbus.MakeVariant(iface),
+			dbus.FieldMember:      dbus.MakeVariant(member),
+			dbus.FieldSignature:   dbus.MakeVariant(dbus.SignatureOf(body...)),
+		},
+		Body: body,
+	}
+	if err := conn.Send(msg, nil).Err; err != nil {
+		t.Fatalf("send unicast %s.%s to %s: %v", iface, member, dest, err)
+	}
+}
+
+func peerUniqueNames(t *testing.T, conn *dbus.Conn, exclude ...string) []string {
+	t.Helper()
+	var names []string
+	if err := conn.BusObject().Call(busDriverName+".ListNames", 0).Store(&names); err != nil {
+		t.Fatalf("ListNames: %v", err)
+	}
+	excluded := make(map[string]struct{}, len(exclude))
+	for _, name := range exclude {
+		excluded[name] = struct{}{}
+	}
+	var peers []string
+	for _, name := range names {
+		if !strings.HasPrefix(name, ":") {
+			continue
+		}
+		if _, skip := excluded[name]; skip {
+			continue
+		}
+		peers = append(peers, name)
+	}
+	return peers
+}
+
+func TestBus_StatusStreamIgnoresSpoofedUnicastSignals(t *testing.T) {
+	if privateBusAddress == "" {
+		t.Skip("dbus-daemon is not available")
+	}
+	status, _ := startFakeServices(t)
+
+	attacker, err := dbus.Connect(privateBusAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attacker.Close()
+
+	activation := &testActivation{activated: make(chan struct{}, 4)}
+	action := &testAction{requests: make(chan a11y.ActionRequest, 4)}
+	deactivation := &testDeactivation{deactivated: make(chan struct{}, 4)}
+	adapter := NewAdapter(activation, action, deactivation)
+	defer adapter.Release()
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "initial activation")
+
+	targets := peerUniqueNames(t, attacker, attacker.Names()[0], status.conn.Names()[0])
+	if len(targets) == 0 {
+		t.Fatal("no adapter bus connection found on private bus")
+	}
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, "/org/freedesktop/DBus", busDriverName, "NameOwnerChanged", statusService, status.conn.Names()[0], "")
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(false)}, []string{})
+	}
+	select {
+	case <-deactivation.deactivated:
+		t.Fatal("spoofed unicast signal deactivated the adapter")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := status.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "authentic deactivation")
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(true)}, []string{})
+	}
+	select {
+	case <-activation.activated:
+		t.Fatal("spoofed unicast PropertiesChanged activated the adapter")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "authentic activation after spoof")
+
+	if err := status.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "deactivation on org.a11y.Bus disconnect")
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(true)}, []string{})
+	}
+	select {
+	case <-activation.activated:
+		t.Fatal("spoofed unicast PropertiesChanged activated the adapter while org.a11y.Bus had no owner")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	restarted, _ := startFakeServices(t)
+	if err := restarted.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "activation after org.a11y.Bus restart")
+
+	if err := restarted.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "final deactivation")
+}
