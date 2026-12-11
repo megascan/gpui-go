@@ -180,7 +180,7 @@ Sources: HTTP responses (status, headers, body, redirects).
 Sinks: `elements_img.go:599-625` (unbounded ReadAll, error body first line into `ImageCacheError` and logs), `examples/internal/support/http_client.go:27-47` (`http.Client{Timeout:60s}` default redirect policy incl. cross-host, ReadAll unbounded before status check), `platform/web/http_client.go`.
 
 ### S17 Supply chain & host integration (P3, read-only)
-Sinks: go.sum pins for purego, okage, go-text, godbus, xgb, x/image, webgpu + `libs-linux` prebuilt wgpu-native (provenance/hash of `.a`), `gen2brain/avif` (wazero, unused at runtime?), `.github/workflows/ci.yml` (`actions/checkout@v4`, `setup-go@v5`, `setup-node@v4` tags not SHAs; `permissions:` block at L8), `internal/deps/deps.go`, NOTICE/LICENSE attribution for ported upstream (gpui Apache-2.0, taffy MIT, lyon MIT/Apache, etagere MIT/Apache, swash/zeno Apache/MIT, resvg MPL-2.0? via okage).
+Sinks: go.sum pins for purego, okage, go-text, godbus, xgb, x/image, webgpu + `libs-linux` prebuilt wgpu-native (provenance/hash of `.a`), `gen2brain/avif` (resolved: removed along with `tetratelabs/wazero` and `jezek/xgbutil`), `.github/workflows/ci.yml` (`actions/checkout@v4`, `setup-go@v5`, `setup-node@v4` tags not SHAs; `permissions:` block at L8), `internal/deps/deps.go` (resolved: retired), NOTICE/LICENSE attribution for ported upstream (gpui Apache-2.0, taffy MIT, lyon MIT/Apache, etagere MIT/Apache, swash/zeno Apache/MIT, resvg MPL-2.0? via okage).
 
 ### S18 Dev tools (P4, runnable)
 Sources: CLI args (same user), `hyprctl clients -j` JSON (compositor), repo files.

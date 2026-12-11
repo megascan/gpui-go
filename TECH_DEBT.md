@@ -200,7 +200,7 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M0-elements-media
 
-- `ImageAssetLoader` recognises all 22 magic-byte signatures of image 0.25.10's `guess_format`, but decodes only formats that `newImageDecoder` (platform.go) supports: PNG, JPEG, GIF, WebP, BMP, TIFF, ICO and PNM. AVIF, DDS, HDR, OpenEXR, QOI and farbfeld fail with "The image format X is not supported". `ImgExtensions` still lists them, as upstream does. gen2brain/avif is a pinned dependency, but nothing wires it in yet.
+- `ImageAssetLoader` recognises all 22 magic-byte signatures of image 0.25.10's `guess_format`, but decodes only formats that `newImageDecoder` (platform.go) supports: PNG, JPEG, GIF, WebP, BMP, TIFF, ICO and PNM. AVIF, DDS, HDR, OpenEXR, QOI and farbfeld fail with "The image format X is not supported". `ImgExtensions` still lists them, as upstream does. AVIF decoding remains unsupported without a pinned module.
 - `isURI` approximates `url::Url::from_str`. It accepts a WHATWG scheme (`[A-Za-z][A-Za-z0-9+.-]*:`), and for http, https, ws, wss and ftp it also needs `net/url` to parse a host. Inputs where the url crate's full host and path validation disagree with this can end up on the other branch (URI vs embedded).
 - `RetainAllImageCacheProvider` stores the cache `Entity` in window element state. The element-state map (window.go `elementStateMap.clear`) never releases dropped states, so under strict leak detection a `RetainAll` cache outlives its element (handoff).
 - `AnyImageCache` is weak (D-WEAKIMAGECACHE). An `Img`/`ImageCacheElement` whose cache entity was released panics on load, where upstream kept the entity alive.

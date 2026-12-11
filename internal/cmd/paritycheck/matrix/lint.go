@@ -81,6 +81,11 @@ func Lint(root string) ([]Problem, error) {
 		probs = append(probs, lintDirConstraint(root, d, byDir[d])...)
 		probs = append(probs, lintMixins(d, byDir[d], mixinMethods)...)
 	}
+	depProbs, err := lintDirectRequires(root, byDir)
+	if err != nil {
+		return nil, err
+	}
+	probs = append(probs, depProbs...)
 	sort.SliceStable(probs, func(i, j int) bool {
 		if probs[i].File != probs[j].File {
 			return probs[i].File < probs[j].File
@@ -481,4 +486,152 @@ func lintMixins(dir string, files []*goFile, methods map[string]bool) []Problem 
 		}
 	}
 	return probs
+}
+
+type modRequire struct {
+	path     string
+	line     int
+	indirect bool
+}
+
+var supportedDepTargets = []struct {
+	goos   string
+	goarch string
+	cgo    bool
+}{
+	{"linux", "amd64", true},
+	{"linux", "amd64", false},
+	{"darwin", "arm64", true},
+	{"darwin", "arm64", false},
+	{"windows", "amd64", false},
+	{"windows", "arm64", false},
+	{"js", "wasm", false},
+}
+
+func parseGoModRequires(root string) ([]modRequire, error) {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, err
+	}
+	var reqs []modRequire
+	inBlock := false
+	for i, raw := range strings.Split(string(data), "\n") {
+		lineNum := i + 1
+		code, comment, hasComment := strings.Cut(raw, "//")
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		if inBlock {
+			if code == ")" {
+				inBlock = false
+				continue
+			}
+			fields := strings.Fields(code)
+			if len(fields) >= 2 {
+				reqs = append(reqs, modRequire{
+					path:     unquoteModPath(fields[0]),
+					line:     lineNum,
+					indirect: hasComment && isIndirectComment(comment),
+				})
+			}
+			continue
+		}
+		fields := strings.Fields(code)
+		if len(fields) == 0 || fields[0] != "require" {
+			continue
+		}
+		if len(fields) == 2 && fields[1] == "(" {
+			inBlock = true
+			continue
+		}
+		if len(fields) >= 3 {
+			reqs = append(reqs, modRequire{
+				path:     unquoteModPath(fields[1]),
+				line:     lineNum,
+				indirect: hasComment && isIndirectComment(comment),
+			})
+		}
+	}
+	return reqs, nil
+}
+
+func unquoteModPath(s string) string {
+	if u, err := strconv.Unquote(s); err == nil {
+		return u
+	}
+	return s
+}
+
+func isIndirectComment(comment string) bool {
+	for _, f := range strings.Fields(comment) {
+		if f == "indirect" {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesSupportedTarget(f *goFile) bool {
+	dir := filepath.Dir(f.abs)
+	for _, t := range supportedDepTargets {
+		ctx := build.Default
+		ctx.GOOS = t.goos
+		ctx.GOARCH = t.goarch
+		ctx.CgoEnabled = t.cgo
+		ok, err := ctx.MatchFile(dir, f.name)
+		if err == nil && ok {
+			return true
+		}
+	}
+	return false
+}
+
+func lintDirectRequires(root string, byDir map[string][]*goFile) ([]Problem, error) {
+	reqs, err := parseGoModRequires(root)
+	if err != nil {
+		return nil, err
+	}
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	used := map[string]bool{}
+	for _, files := range byDir {
+		for _, f := range files {
+			if !matchesSupportedTarget(f) {
+				continue
+			}
+			for _, imp := range f.ast.Imports {
+				p, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					continue
+				}
+				best := ""
+				for _, r := range reqs {
+					if p == r.path || strings.HasPrefix(p, r.path+"/") {
+						if len(r.path) > len(best) {
+							best = r.path
+						}
+					}
+				}
+				if best != "" {
+					used[best] = true
+				}
+			}
+		}
+	}
+	var probs []Problem
+	for _, r := range reqs {
+		if r.indirect {
+			continue
+		}
+		if !used[r.path] {
+			probs = append(probs, Problem{
+				File: "go.mod",
+				Line: r.line,
+				Msg:  fmt.Sprintf("direct require %s is not imported by any package on supported OS targets (linux, darwin, windows, js/wasm)", r.path),
+			})
+		}
+	}
+	return probs, nil
 }
