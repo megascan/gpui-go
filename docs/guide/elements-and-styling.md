@@ -88,7 +88,7 @@ func colors() *gpui.Div {
 
 `gpui.Rgb(0xRRGGBB)` and `gpui.NewRgba(0xRRGGBBAA)` take hex values. `gpui.NewHsla(h, s, l, a)` takes values from 0 to 1. `Bg` also accepts gradients and patterns; see [examples/gradient](../../examples/gradient/main.go) and [examples/pattern](../../examples/pattern/main.go). `PatternSlash(color, width, interval)` draws 45° stripes rising to the right (CSS `repeating-linear-gradient(135deg, color 0 a, transparent a b)` is `PatternSlash(color, a·√2, (b−a)·√2)`); stack it over a solid div for a tinted hatch.
 
-Accessibility setters (`Role`, `AriaLabel`, `AriaExpanded`, `AriaDisabled`, `AriaLive`, `AriaHasPopup` and the rest) need an element ID.
+Accessibility setters (`Role`, `AriaLabel`, `AriaExpanded`, `AriaDisabled`, `AriaLive`, `AriaHasPopup`, `AriaModal` and the rest) need an element ID. Use `AriaModal(true)` on modal containers (typically paired with `Role(a11y.RoleDialog)` and `FocusTrapOptions`).
 
 ### Anti-aliasing
 
@@ -196,6 +196,29 @@ func statefulRow(ix int, selected bool) *gpui.Stateful[*gpui.Div] {
 
 `ID` accepts strings, integers and `gpui.ElementID` values. For ids built from a name and a number, use `gpui.ElementIDNamedInteger("item", uint64(ix))`. GPUI combines an element's id with the ids of its ancestors, so an id only has to be unique under its nearest ancestor with an id. Keep ids stable across frames: state such as hover, click and scroll position is stored under them.
 
+## Observing layout bounds
+
+Stateful elements (after `ID`) can observe their laid-out bounds and size during prepaint (see [snippets/elements/bounds_image.go](snippets/elements/bounds_image.go)):
+
+- `OnBoundsChanged(func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, cx *gpui.App))` runs on first layout and whenever the element's origin or size changes.
+- `OnSizeChanged(func(size gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App))` runs on first layout and whenever the element's size changes, ignoring origin shifts.
+
+```go
+gpui.NewDiv().
+	ID("pane").
+	Role(a11y.RoleDialog).
+	AriaModal(true).
+	W(p.width).
+	H(p.height).
+	OnBoundsChanged(cx.ListenerValue(func(this *ResponsivePane, bounds gpui.Bounds[gpui.Pixels], _ *gpui.Window, _ *gpui.Context[ResponsivePane]) {
+		this.lastBounds = bounds
+	})).
+	OnSizeChanged(cx.ListenerValue(func(this *ResponsivePane, size gpui.Size[gpui.Pixels], _ *gpui.Window, _ *gpui.Context[ResponsivePane]) {
+		this.lastSize = size
+		this.sizeEvents++
+	}))
+```
+
 ## Reusable components
 
 A view is an entity with state. For a stateless piece of UI, write a *component*: a value type with a `Render(window, cx *gpui.App)` method, plus an `IntoAnyElement` method that wraps it with `gpui.NewComponent`:
@@ -299,6 +322,32 @@ func media() *gpui.Div {
 - `ImageSourceFromString` treats a value with a URL scheme (`https:`, `file:`, ...) as a URL and everything else as an asset path.
 
 On an `Img`, call the image methods (`ObjectFit`, `Grayscale`, `WithLoading`, `WithFallback`) before `ID`. See [examples/image_example](../../examples/image_example/main.go) and [examples/image_loading](../../examples/image_loading/main.go) for loading states and fallbacks.
+
+### Updating dynamic images
+
+When rendering procedural or streaming frames through a `*gpui.RenderImage` (created with `gpui.NewRenderImage` and passed to `gpui.ImageSourceFromRenderImage`), you can update pixels in place without allocating a new image ID (see [snippets/elements/bounds_image.go](snippets/elements/bounds_image.go)):
+
+- `(*gpui.RenderImage).SetFrame(frameIndex int, frame gpui.ImageFrame)` replaces frame `frameIndex` in place (panics if `frameIndex` is out of range). `ImageFrame.Buffer` holds BGRA8 pixels.
+- `(*gpui.Window).UpdateImageFrame(data *gpui.RenderImage, frameIndex int) error` uploads new pixels for one cached frame into that window's sprite atlas, updating the GPU tile in place when dimensions are unchanged.
+- `(*gpui.Window).UpdateImage(data *gpui.RenderImage) error` uploads new pixels for every cached frame of `data` in that window.
+- `(*gpui.App).UpdateImage(image *gpui.RenderImage, currentWindow *gpui.Window)` updates cached frames across all windows. Pass the currently updating window as `currentWindow` (since it is not in the app's window map during its update), or `nil` outside a window update.
+
+```go
+func (t *DynamicTexture) ReplaceFrame(window *gpui.Window, b, g, r, a uint8) error {
+	t.image.SetFrame(0, solidBGRAFrame(4, 4, b, g, r, a))
+	return window.UpdateImageFrame(t.image, 0)
+}
+
+func (t *DynamicTexture) ReplaceAllFrames(window *gpui.Window, cx *gpui.App, b, g, r, a uint8) error {
+	t.image.SetFrame(0, solidBGRAFrame(4, 4, b, g, r, a))
+	t.image.SetFrame(1, solidBGRAFrame(4, 4, r, g, b, a))
+	if err := window.UpdateImage(t.image); err != nil {
+		return err
+	}
+	cx.UpdateImage(t.image, window)
+	return nil
+}
+```
 
 ## Animation
 

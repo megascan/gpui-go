@@ -49,7 +49,7 @@ When focus moves while the last input was the keyboard (Tab, or `window.Focus` f
 - `ScrollPadding(gpui.Edges[gpui.Pixels]{Bottom: gpui.Px(24)})` on the scroll container keeps revealed elements clear of a fade or sticky footer over that edge.
 - `window.ScrollIntoView(handle)` does the same on demand for the element that tracks `handle` (`TrackFocus`), focused or not. An element not painted yet is revealed after the next frame.
 - `window.SetScrollFocusIntoView(false)` turns the automatic reveal off for a window.
-- `OverflowScroll` divs and `UniformList` are adjusted. A list row that is not rendered has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`). `List` (variable-height) is not adjusted.
+- `OverflowScroll` divs, `UniformList`, and variable-height `List` elements are all adjusted. For `UniformList`, a row that is not rendered has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`). For variable-height `List`, register focusable rows with `SpliceFocusable` so off-screen focused rows participate in focus reveal as well.
 
 ## Uniform lists
 
@@ -139,8 +139,35 @@ func (l *Log) Append(line string, cx *gpui.Context[Log]) {
 ```
 
 - `NewListState(count, alignment, overdraw)`: `ListAlignmentTop` for normal lists, `ListAlignmentBottom` for chat logs and terminals that stick to the end. `overdraw` is how far past the viewport to render, in pixels.
-- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
-- `ScrollToEnd`, `ScrollToRevealItem(ix)` and `MeasureAll()` (measure every row up front, for accurate scrollbars) cover most needs.
+- `WithEstimatedHeight(fn func(ix int) gpui.Pixels) gpui.ListState` sets a height estimator consulted for unmeasured items on creation, `Splice`, `Reset`, and width-change invalidation.
+- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `SyncCount(count)` to append or truncate at the end while preserving measured heights of surviving prefix items, and `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
+- `ScrollToItem(ix, strategy)` and `ScrollToItemWithOffset(ix, strategy, offset)` scroll item `ix` into view using a `gpui.ScrollStrategy` (`ScrollStrategyTop`, `ScrollStrategyCenter`, `ScrollStrategyBottom`, `ScrollStrategyNearest`), optionally insetting the viewport edge by `offset` pixels. `ScrollToEnd`, `ScrollToRevealItem(ix)` and `MeasureAll()` (measure every row up front, for accurate scrollbars) are also available.
+- `Release()` releases all focus handles held by the `ListState` (for example, handles registered with `SpliceFocusable`) and clears its items. It is idempotent and safe on a zero `ListState`; call it in your view's `Drop` method when the list owns focus handles.
+
+```go
+func NewFeed(count int, cx *gpui.Context[Feed]) *Feed {
+	state := gpui.NewListState(0, gpui.ListAlignmentTop, gpui.Px(0)).
+		WithEstimatedHeight(func(_ int) gpui.Pixels { return gpui.Px(40) })
+	// ...
+}
+
+func (f *Feed) Drop(_ *gpui.App) {
+	f.state.Release()
+	for _, h := range f.handles {
+		h.Release()
+	}
+}
+
+func (f *Feed) JumpTo(ix int, strategy gpui.ScrollStrategy, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItem(ix, strategy)
+	cx.Notify()
+}
+
+func (f *Feed) JumpToWithInset(ix int, strategy gpui.ScrollStrategy, offset gpui.Pixels, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItemWithOffset(ix, strategy, offset)
+	cx.Notify()
+}
+```
 
 Render it with a callback that returns one row as a `gpui.AnyElement`:
 
