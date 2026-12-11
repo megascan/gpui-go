@@ -35,7 +35,7 @@ import (
 const webKitPath = "/System/Library/Frameworks/WebKit.framework/WebKit"
 
 var loadWebKit = sync.OnceValue(func() error {
-	if _, err := purego.Dlopen(webKitPath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+	if _, err := purego.Dlopen(webKitPath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 		return fmt.Errorf("loading WebKit: %w", err)
 	}
 	return nil

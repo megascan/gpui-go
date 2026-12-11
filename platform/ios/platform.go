@@ -513,7 +513,7 @@ var (
 
 func safariViewControllerClass() (objc.Class, bool) {
 	safariOnce.Do(func() {
-		if _, err := purego.Dlopen(safariServicesPath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		if _, err := purego.Dlopen(safariServicesPath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 			slog.Error("GPUI iOS: " + err.Error())
 			return
 		}

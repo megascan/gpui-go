@@ -30,7 +30,7 @@ func Load() error {
 			loadErr = err
 			return
 		}
-		lib, err := purego.Dlopen(AppKitPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(AppKitPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("appkit: open %s: %w", AppKitPath, err)
 			return

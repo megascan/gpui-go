@@ -23,7 +23,7 @@ func loadQuartzCore() error {
 			quartzCoreErr = err
 			return
 		}
-		if _, err := purego.Dlopen(quartzCorePath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		if _, err := purego.Dlopen(quartzCorePath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 			quartzCoreErr = fmt.Errorf("apple: open %s: %w", quartzCorePath, err)
 		}
 	})
