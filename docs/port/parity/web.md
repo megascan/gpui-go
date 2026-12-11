@@ -71,7 +71,7 @@ Go target: `platform/web/http_client.go` (package `web`)
 
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
-| `FetchHttpClient` | struct | 19 |  | `FetchHTTPClient` | dev:WEB-REDIRECT |
+| `FetchHttpClient` | struct | 19 |  | `FetchHTTPClient` | dev:D-WEB-REDIRECT |
 | `FetchCredentials` | enum | 27 |  | `FetchCredentials` | done |
 | `FetchHttpClient::new` | assoc-fn | 39 |  | `NewFetchHTTPClient` | done |
 | `FetchHttpClient::with_user_agent` | assoc-fn | 48 |  | `FetchHTTPClientWithUserAgent` | done |
@@ -129,7 +129,7 @@ Go target: `platform/web/window.go` (package `web`)
 
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
-| `WebWindow` | struct | 93 |  | `WebWindow` | dev:WEB-CANVASID |
+| `WebWindow` | struct | 93 |  | `WebWindow` | dev:D-WEB-CANVASID |
 
 
 ## gpui_web/examples/hello_web/main.rs
@@ -165,8 +165,8 @@ Go target: `examples/web_hello_web/main.go` (package `main`, `js && wasm`)
 | `ACCENT_MAUVE` | const | 196 |  | `AccentMauve` | done |
 | `HelloWeb::render` (`Render` impl) | method | 199 |  | `(HelloWeb).Render` | done |
 | `requested_backend` | fn | 411 |  | `RequestedBackend` | done |
-| `APPLICATION` | thread-local-static | 433 |  | `application` | dev:WEB-EXAMPLE-DISPATCH |
-| `main` | fn | 436 |  | `main` | dev:WEB-EXAMPLE-DISPATCH |
+| `APPLICATION` | thread-local-static | 433 |  | `application` | dev:D-WEB-EXAMPLE-DISPATCH |
+| `main` | fn | 436 |  | `main` | dev:D-WEB-EXAMPLE-DISPATCH |
 
 ## gpui_web/examples/hello_web/dynamic_fonts.rs
 
@@ -180,7 +180,7 @@ Go target: `examples/web_hello_web/dynamic_fonts.go` (package `main`)
 | `DynamicFonts::new` | assoc-fn | 22 |  | `NewDynamicFonts` | done |
 | `DynamicFonts::load_font` | method | 41 |  | `(DynamicFonts).LoadFont` | done |
 | `DynamicFonts::render` (`Render` impl) | method | 80 |  | `(DynamicFonts).Render` | done |
-| `main` | fn | 106 |  | `RunDynamicFonts` | dev:WEB-EXAMPLE-DISPATCH |
+| `main` | fn | 106 |  | `RunDynamicFonts` | dev:D-WEB-EXAMPLE-DISPATCH |
 
 ## gpui_web/examples/hello_web/font_fallback_test.rs
 
@@ -190,8 +190,8 @@ Go target: `examples/web_hello_web/font_fallback_testing.go` (package `main`)
 |---|---|---|---|---|---|
 | `Reports` | struct | 11 |  | `Reports` | done |
 | `MissingGlyphSink::report` for `Reports` | method | 14 |  | `(Reports).Report` | done |
-| `test_missing_glyph_notifications` | wasm_bindgen fn | 20 |  | `testMissingGlyphNotifications` | dev:WEB-EXAMPLE-FIXTURE |
-| `main` | fn | 8 |  | `registerFontFallbackTest` | dev:WEB-EXAMPLE-DISPATCH |
+| `test_missing_glyph_notifications` | wasm_bindgen fn | 20 |  | `testMissingGlyphNotifications` | dev:D-WEB-EXAMPLE-FIXTURE |
+| `main` | fn | 8 |  | `registerFontFallbackTest` | dev:D-WEB-EXAMPLE-DISPATCH |
 
 ## gpui_web/examples/hello_web/http_client_test.rs
 
@@ -199,8 +199,8 @@ Go target: `examples/web_hello_web/http_client_testing.go` (package `main`)
 
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
-| `test_worker_fetch` | wasm_bindgen async fn | 16 |  | `registerHTTPClientTest` | dev:WEB-EXAMPLE-FIXTURE |
-| `main` | fn | 13 |  | `registerHTTPClientTest` | dev:WEB-EXAMPLE-DISPATCH |
+| `test_worker_fetch` | wasm_bindgen async fn | 16 |  | `registerHTTPClientTest` | dev:D-WEB-EXAMPLE-FIXTURE |
+| `main` | fn | 13 |  | `registerHTTPClientTest` | dev:D-WEB-EXAMPLE-DISPATCH |
 
 ## gpui_web/examples/hello_web/queue_test.rs
 
@@ -217,7 +217,7 @@ Go target: `examples/web_hello_web/queue_testing.go` (package `main`)
 | `QueueStress::stopped` | method | 102 |  | `(QueueStress).Stopped` | done |
 | `priority` | fn | 107 |  | `Priority` | done |
 | `forbidden_main_thread_wait` | wasm_bindgen fn | 117 |  | `-` | n/a:L-WEBTHREADS |
-| `main` | fn | 10 |  | `registerQueueTest` | dev:WEB-EXAMPLE-DISPATCH |
+| `main` | fn | 10 |  | `registerQueueTest` | dev:D-WEB-EXAMPLE-DISPATCH |
 
 ## Notes (M4-web-platform)
 
@@ -242,9 +242,9 @@ Go target: `examples/web_hello_web/queue_testing.go` (package `main`)
 
 ## Notes (M4-web-example)
 
-- One wasm binary serves the example's five upstream bins. The loader (gallery.js, the drivers) sets `go.argv` to the bin's module name and `main` dispatches on `os.Args[1]`; the default is the prime sieve. Each bin's `fn main` therefore has a dispatch row (WEB-EXAMPLE-DISPATCH).
+- One wasm binary serves the example's five upstream bins. The loader (gallery.js, the drivers) sets `go.argv` to the bin's module name and `main` dispatches on `os.Args[1]`; the default is the prime sieve. Each bin's `fn main` therefore has a dispatch row (D-WEB-EXAMPLE-DISPATCH).
 - The three `*_test.rs` fixtures are wasm_bindgen exports, not `#[test]`s: they are registered on `globalThis.gpuiWebTests` by their `register*` functions, so the drivers call them from JS.
-- Response bodies in dynamic_fonts are read on a goroutine and handed back through `scheduler.Oneshot`, not inside a task (WEB-REDIRECT).
+- Response bodies in dynamic_fonts are read on a goroutine and handed back through `scheduler.Oneshot`, not inside a task (D-WEB-REDIRECT).
 - queue_test's workers are goroutines on the single Go wasm thread (L-WEBTHREADS). The queue contention driver runs in node (`test_queue.mjs`, 524288 items, 8 workers: PASS). The browser-only checks run in the owner-check drivers.
 - Fonts: `fonts/IBMPlexSans-Regular.ttf` and `fonts/Lilex-Regular.ttf` are copies of `text/gotext/testdata/fonts` (go:embed cannot reach outside the package); the upstream `assets/fonts` tree is not in `_ref`.
 - The Rust gallery's other links (hello-world, text, text-layout, text-wrapper, input) are built by their own example packages as `<module>.wasm`; this package builds `gpui-web-examples.wasm` for `hello-web` and `dynamic-fonts`.
@@ -254,7 +254,7 @@ Go target: `examples/web_hello_web/queue_testing.go` (package `main`)
 
 | Id | Item | Difference |
 |---|---|---|
-| WEB-CANVASID | `WebWindow::prepare_canvas`, `HasWindowHandle` | The canvas gets a unique `id` (`gpui-canvas-N`) because gpui.RawWindowHandle names a web canvas by id (render/wgpu surface recovery looks it up). |
-| WEB-REDIRECT | `FetchHttpClient::send` | gpui.HTTPClient (D-HTTP) takes a net/http request with no `RedirectPolicy` extension, so fetch always uses the browser default (follow). Request bodies are read synchronously inside the send task; response bodies must be read from a goroutine, not a task or browser callback. |
-| WEB-EXAMPLE-DISPATCH | each bin's `fn main` | One wasm binary serves the five bins; `main` dispatches on `os.Args[1]` (set by gallery.js and the drivers) to the bin's run or register function. The dispatch rows name the function each bin's `main` maps to. |
-| WEB-EXAMPLE-FIXTURE | `test_missing_glyph_notifications`, `test_worker_fetch` | Exported to JS as members of `globalThis.gpuiWebTests`, not Go test names; the Go symbols are the helpers that implement them. |
+| D-WEB-CANVASID | `WebWindow::prepare_canvas`, `HasWindowHandle` | The canvas gets a unique `id` (`gpui-canvas-N`) because gpui.RawWindowHandle names a web canvas by id (render/wgpu surface recovery looks it up). |
+| D-WEB-REDIRECT | `FetchHttpClient::send` | gpui.HTTPClient (D-HTTP) takes a net/http request with no `RedirectPolicy` extension, so fetch always uses the browser default (follow). Request bodies are read synchronously inside the send task; response bodies must be read from a goroutine, not a task or browser callback. |
+| D-WEB-EXAMPLE-DISPATCH | each bin's `fn main` | One wasm binary serves the five bins; `main` dispatches on `os.Args[1]` (set by gallery.js and the drivers) to the bin's run or register function. The dispatch rows name the function each bin's `main` maps to. |
+| D-WEB-EXAMPLE-FIXTURE | `test_missing_glyph_notifications`, `test_worker_fetch` | Exported to JS as members of `globalThis.gpuiWebTests`, not Go test names; the Go symbols are the helpers that implement them. |

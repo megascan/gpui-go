@@ -114,4 +114,4 @@ jobs:
 
       - name: paritycheck
         if: runner.os == 'Linux'
-        run: go run ./internal/cmd/paritycheck -lint
+        run: go run ./internal/cmd/paritycheck -all-done -lint

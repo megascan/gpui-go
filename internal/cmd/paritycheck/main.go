@@ -15,9 +15,9 @@ import (
 	"github.com/megascan/gpui-go/internal/cmd/paritycheck/matrix"
 )
 
-const usage = `usage: paritycheck [-root dir] [-area a,b] [-done prefix,...] [-all-done [-allow-blocked]] [-lint] [-rescan]
+const usage = `usage: paritycheck [-root dir] [-area a,b] [-done prefix,...] [-all-done [-allow-blocked]] [-lint] [-rescan] [-sync]
 
-With no flags, every area file is checked. -lint alone runs only the import and comment lint.`
+With no flags, every area file is checked. -lint alone runs only the import and comment lint. -sync alone updates derived tables in docs/port/PARITY.md.`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -33,6 +33,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	allowBlocked := fs.Bool("allow-blocked", false, "with -all-done, tolerate blocked:<stage> while docs/port/status/<stage>.done is absent")
 	lint := fs.Bool("lint", false, "check DESIGN section 4 import rules, cgo confinement, comments and mixin shadowing")
 	rescan := fs.Bool("rescan", false, "compare the matrix with a fresh scan of _ref/")
+	syncFlag := fs.Bool("sync", false, "rewrite derived section 2 counts and section 5 folded deviations in docs/port/PARITY.md")
 	fs.Usage = func() { fmt.Fprintln(stderr, usage); fs.PrintDefaults() }
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -41,6 +42,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
+	}
+	if *syncFlag {
+		if err := matrix.Sync(absRoot); err != nil {
+			fmt.Fprintln(stderr, "paritycheck: sync:", err)
+			return 1
+		}
+		fmt.Fprintln(stdout, "paritycheck: synced", matrix.ParityFile)
+		if !*lint && *area == "" && *done == "" && !*allDone && !*rescan {
+			return 0
+		}
 	}
 	onlyLint := *lint && *area == "" && *done == "" && !*allDone && !*rescan
 	exit := 0
