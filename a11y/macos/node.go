@@ -1288,7 +1288,7 @@ func platformNodeSetSelected(this objc.ID, _ objc.SEL, selected bool) {
 }
 
 func platformNodeAccessibilityAttributeValue(this objc.ID, _ objc.SEL, attr objc.ID) objc.ID {
-	return flatten(resolve(this, func(node *consumer.Node) objc.ID {
+	value, ok := resolve(this, func(node *consumer.Node) objc.ID {
 		if nsStringEqual(attr, nsString("AXBrailleLabel")) && node.HasBrailleLabel() {
 			label, _ := node.BrailleLabel()
 			return nsStringAutoreleased(label)
@@ -1297,7 +1297,11 @@ func platformNodeAccessibilityAttributeValue(this objc.ID, _ objc.SEL, attr objc
 			return nsStringAutoreleased(description)
 		}
 		return objc.Nil
-	}))
+	})
+	if ok && value != objc.Nil {
+		return value
+	}
+	return objc.SendSuper[objc.ID](this, objc.Sel("accessibilityAttributeValue:"), attr)
 }
 
 func platformNodeRows(this objc.ID, _ objc.SEL) objc.ID {
@@ -1358,23 +1362,33 @@ func platformNodeIsModal(this objc.ID, _ objc.SEL) bool {
 }
 
 func platformNodeActionNames(this objc.ID, _ objc.SEL) objc.ID {
-	var result []objc.ID
-	resolve(this, func(node *consumer.Node) struct{} {
-		if node.SupportsAction(a11y.ActionScrollIntoView, filter) {
-			result = append(result, nsString(scrollToVisibleAction))
-		}
-		return struct{}{}
+	superNames := objc.SendSuper[objc.ID](this, objc.Sel("accessibilityActionNames"))
+	supportsScrollIntoView := resolveBool(this, func(node *consumer.Node) bool {
+		return node.SupportsAction(a11y.ActionScrollIntoView, filter)
 	})
-	return nsArrayAutoreleased(result)
+	if !supportsScrollIntoView {
+		return superNames
+	}
+	names := objc.NSArrayToIDs(superNames)
+	scrollAction := nsString(scrollToVisibleAction)
+	for _, name := range names {
+		if nsStringEqual(name, scrollAction) {
+			return superNames
+		}
+	}
+	names = append(names, scrollAction)
+	return nsArrayAutoreleased(names)
 }
 
 func platformNodePerformAction(this objc.ID, _ objc.SEL, action objc.ID) {
-	resolveWithContext(this, func(node *consumer.Node, tree *consumer.Tree, context *Context) struct{} {
-		if nsStringEqual(action, nsString(scrollToVisibleAction)) {
+	if nsStringEqual(action, nsString(scrollToVisibleAction)) {
+		resolveWithContext(this, func(node *consumer.Node, tree *consumer.Tree, context *Context) struct{} {
 			doActionOn(node, tree, context, a11y.ActionScrollIntoView, nil)
-		}
-		return struct{}{}
-	})
+			return struct{}{}
+		})
+		return
+	}
+	objc.SendSuper[objc.ID](this, objc.Sel("accessibilityPerformAction:"), action)
 }
 
 func platformNodeIsSelectorAllowed(this objc.ID, _ objc.SEL, selector objc.SEL) bool {
