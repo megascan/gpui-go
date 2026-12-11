@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | Linux | Wayland or X11 | wgpu (Vulkan, or GL) | required | runs; the examples are checked by screenshot |
 | macOS | AppKit | Metal | no | compiles and passes `go vet` and `go test -c`; not run on a Mac yet |
-| Windows | Win32 | Direct3D 11 + DirectComposition | no | tested on Windows 11; full test suite passes and examples run |
+| Windows | Win32 | Direct3D 11 + DirectComposition | no | tested on Windows 11; full test suite passes and examples run (clipboard, Narrator spoken output, per-monitor DPI scaling, IME composition and toast banners unconfirmed) |
 | Web | browser canvas | WebGPU, WebGL2 fallback | no | compiles; not checked in a browser yet |
 | iOS | UIKit | Metal | required | compiles; not run on a simulator or device yet |
 
@@ -81,7 +81,7 @@ Status: not yet run on a Mac. The code is checked by cross-compiling, `go vet` a
 - No cgo. Win32, COM, Direct3D 11, DirectComposition and DirectWrite are called through `golang.org/x/sys/windows`.
 - HLSL shaders are compiled when the app starts, with `D3DCompile` from `d3dcompiler_47.dll`.
 - Set `GPUI_DISABLE_DIRECT_COMPOSITION=1` (or `true`) to render without DirectComposition.
-- Headless rendering uses `DirectXHeadlessRenderer` (`platform.CurrentHeadlessRenderer`), which renders offscreen with Direct3D 11 and falls back to WARP when hardware DXGI device creation fails.
+- `platform.CurrentHeadlessRenderer` uses `DirectXHeadlessRenderer`, rendering offscreen with Direct3D 11 and falling back to WARP when hardware DXGI device creation fails.
 - Importing `platform/windows` links upstream gpui's application manifest into your binary: per-monitor-v2 DPI awareness, common controls v6 and the segment heap. A binary holds only one manifest, so if you need your own, build with `-tags gpui_no_manifest` and copy those settings into it. Without per-monitor-v2 awareness Windows bitmap-scales the window on displays above 100%. To regenerate the `.syso` files, run `platform/windows/winmanifest/gen.sh` (needs `llvm-windres`).
 - System notifications need `cx.SetAppIdentity(id, name)` at startup. Unpackaged apps get an AppUserModelID registered under `HKCU\Software\Classes\AppUserModelId\<id>` with a `DisplayName`, the same as upstream gpui. Nothing else is registered: no Start-menu shortcut and no COM activator. Whether Windows shows a banner for an app registered this way is unconfirmed (see TECH_DEBT WIN-REAL).
 
