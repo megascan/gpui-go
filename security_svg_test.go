@@ -105,3 +105,38 @@ func TestSecurity_SEC006_SvgFilterWorkLimit(t *testing.T) {
 		t.Fatalf("small filtered icon: %v", err)
 	}
 }
+
+func TestSecurity_SvgThinEmbeddedImageNoPanic(t *testing.T) {
+	thinPNG := securityPNGWithDims(100000, 1)
+	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(thinPNG)
+	markup := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><image href="%s" width="1" height="1000"/></svg>`, inline)
+
+	renderer := NewSvgRenderer(nil)
+
+	parsed, err := renderer.ParseSvg([]byte(markup))
+	if err != nil {
+		t.Fatalf("ParseSvg: %v", err)
+	}
+	if n := securitySvgImageCount(parsed.tree.Root()); n != 0 {
+		t.Fatalf("thin 100000x1 data: PNG kept as %d image nodes", n)
+	}
+
+	if _, err := renderer.RenderSingleFrame([]byte(markup), 1); err != nil {
+		t.Fatalf("RenderSingleFrame: %v", err)
+	}
+
+	size, alpha, ok, err := renderer.renderAlphaMask(RenderSvgParams{
+		Size: NewSize(DevicePixels(16), DevicePixels(16)),
+	}, []byte(markup))
+	if err != nil {
+		t.Fatalf("renderAlphaMask: %v", err)
+	}
+	if !ok || size.Width != 16 || size.Height != 16 || len(alpha) != 16*16 {
+		t.Fatalf("renderAlphaMask: got size=%v len=%d ok=%v, want 16x16 ok=true", size, len(alpha), ok)
+	}
+
+	withSibling := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><image href="%s" width="1" height="1000"/><rect width="16" height="16" fill="red"/></svg>`, inline)
+	if n := securitySvgRedPixels(t, withSibling); n == 0 {
+		t.Fatal("SVG with skipped thin <image> did not render sibling <rect>")
+	}
+}
