@@ -1493,6 +1493,12 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	}
 }
 
+func (i *Interactivity) recordA11yRelations(nodeID a11y.NodeID, a11yState *windowA11y) {
+	if len(i.aria.describedBy) != 0 {
+		a11yState.nodes.recordDescribedBy(nodeID, i.aria.describedBy)
+	}
+}
+
 // InteractiveElementState is the per-frame state of an interactive element, used for tracking
 // stateful interactions like clicks and scroll offsets.
 type InteractiveElementState struct {
