@@ -24,6 +24,9 @@ func (d *Div) SourceLocation() *SourceLocation {
 
 // A11yRole returns the div's accessible role; GenericContainer is never reported.
 func (d *Div) A11yRole() (a11y.Role, bool) {
+	if d.interactivity.hidden {
+		return 0, false
+	}
 	role, ok := d.interactivity.overrideRole.Get()
 	if !ok || role == a11y.RoleGenericContainer {
 		return 0, false
@@ -264,6 +267,7 @@ func (i *Interactivity) RequestLayout(globalID *GlobalElementID, inspectorID *In
 		}
 
 		style := i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+		i.hidden = style.Display == DisplayNone || style.Visibility == VisibilityHidden
 		layoutID := f(style, window, cx)
 		return layoutID, elementState
 	})
@@ -285,40 +289,46 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		})
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
-		window.SetFocusHandle(focusHandle, cx)
-
-		if window.a11y.isActive() {
-			if globalID != nil {
-				nodeID := globalID.accesskitNodeID()
-				window.a11y.setFocusable(nodeID, focusHandle.id)
-				if focusHandle.IsFocused(window) {
-					window.a11y.setFocus(nodeID)
-				}
-			} else if focusHandle.IsFocused(window) {
-				window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
-			}
-		}
-	}
-
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && len(window.revealScrollers) != 0 {
-		window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
-			id:        focusHandle.id,
-			bounds:    bounds,
-			scrollers: slices.Clone(window.revealScrollers),
-		})
-	}
-
-	if i.reportActiveDescendantFocus && window.a11y.isActive() {
-		if globalID != nil {
-			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
-		}
-	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 		style := window.acquireStyleScratch()
 		defer window.releaseStyleScratch(style)
 		*style = i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+
+		hidden := style.Display == DisplayNone || style.Visibility == VisibilityHidden
+		interactive := !window.IsInert() && !hidden
+
+		if interactive {
+			if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+				window.SetFocusHandle(focusHandle, cx)
+
+				if window.a11y.isActive() {
+					if globalID != nil {
+						nodeID := globalID.accesskitNodeID()
+						window.a11y.setFocusable(nodeID, focusHandle.id)
+						if focusHandle.IsFocused(window) {
+							window.a11y.setFocus(nodeID)
+						}
+					} else if focusHandle.IsFocused(window) {
+						window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
+					}
+				}
+
+				if len(window.revealScrollers) != 0 {
+					window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
+						id:        focusHandle.id,
+						bounds:    bounds,
+						scrollers: slices.Clone(window.revealScrollers),
+					})
+				}
+			}
+
+			if i.reportActiveDescendantFocus && window.a11y.isActive() {
+				if globalID != nil {
+					window.a11y.setActiveDescendant(globalID.accesskitNodeID())
+				}
+			}
+		}
 
 		if elementState.IsSome() {
 			es := elementState.AsMut()
@@ -346,7 +356,7 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
-					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
+					if interactive && i.shouldInsertHitbox(style, window, cx) {
 						hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
 					}
 
@@ -364,7 +374,9 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 					}
 					return window.withElementOpacity(style.Opacity, func(window *Window) R {
 						return window.withElementAntialias(style.Antialias, func(window *Window) R {
-							return f(style, scrollOffset, hitbox, window, cx)
+							return window.withInert(hidden, func(window *Window) R {
+								return f(style, scrollOffset, hitbox, window, cx)
+							})
 						})
 					})
 				})
@@ -501,7 +513,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 		if elementState.IsSome() {
 			es := elementState.AsMut()
 			cfg, hasCfg := i.focusTrapOptions.Get()
-			optsActive := hasCfg && cfg.active && !window.IsInert() && style.Visibility != VisibilityHidden
+			optsActive := hasCfg && cfg.active && !window.IsInert() && style.Visibility != VisibilityHidden && style.Display != DisplayNone
 			if optsActive {
 				if es.focusTrap == nil || !es.focusTrap.active {
 					if es.focusTrap == nil {
@@ -539,7 +551,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 			}
 		}
 
-		if style.Visibility == VisibilityHidden {
+		if style.Visibility == VisibilityHidden || style.Display == DisplayNone {
 			return struct{}{}, elementState
 		}
 

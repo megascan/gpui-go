@@ -236,3 +236,136 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 		t.Fatal("no debug tree captured")
 	}
 }
+
+type a11yHiddenDivView struct {
+	hiddenMode      string
+	parentFocus     FocusHandle
+	childFocus      FocusHandle
+	syntheticCalled int
+	siblingBounds   Bounds[Pixels]
+}
+
+func (v *a11yHiddenDivView) Drop(*App) {
+	v.parentFocus.Release()
+	v.childFocus.Release()
+}
+
+func (v *a11yHiddenDivView) Render(_ *Window, _ *Context[a11yHiddenDivView]) IntoElement {
+	hiddenDiv := NewDiv().
+		ID("hidden-parent").
+		H(Px(50)).
+		Role(a11y.RoleGroup).
+		AriaLabel("hidden-parent").
+		TrackFocus(v.parentFocus).
+		OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}).
+		A11ySyntheticChildren(func(builder *A11ySubtreeBuilder) {
+			v.syntheticCalled++
+			node := a11y.NewNode(a11y.RoleLabel)
+			node.SetLabel("synthetic-hidden")
+			builder.PushChild(builder.SyntheticNodeID("syn"), node)
+		}).
+		Child(
+			NewDiv().
+				ID("hidden-child").
+				H(Px(20)).
+				Role(a11y.RoleButton).
+				AriaLabel("hidden-child").
+				TrackFocus(v.childFocus).
+				OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}),
+		).
+		Child(
+			NewDeferred(
+				NewDiv().
+					ID("hidden-deferred").
+					H(Px(20)).
+					Role(a11y.RoleButton).
+					AriaLabel("hidden-deferred"),
+			),
+		).
+		ChildText("hidden-text")
+
+	switch v.hiddenMode {
+	case "display_none":
+		hiddenDiv = hiddenDiv.Hidden()
+	case "visibility_hidden":
+		hiddenDiv = hiddenDiv.Invisible()
+	}
+
+	sibling := NewDiv().
+		ID("visible-sibling").
+		H(Px(20)).
+		Role(a11y.RoleButton).
+		AriaLabel("visible-sibling").
+		OnBoundsChanged(func(bounds Bounds[Pixels], _ *Window, _ *App) {
+			v.siblingBounds = bounds
+		})
+
+	return NewDiv().Flex().FlexCol().SizeFull().Child(hiddenDiv).Child(sibling)
+}
+
+func TestA11y_HiddenAndInvisibleDivsExcludedFromTreeAndFocus(t *testing.T) {
+	for _, mode := range []string{"display_none", "visibility_hidden"} {
+		t.Run(mode, func(t *testing.T) {
+			cx := TestAppContextSingle()
+			defer cx.Close()
+
+			var view *a11yHiddenDivView
+			winHandle := cx.AddWindow(func(_ *Window, cx *Context[a11yHiddenDivView]) *a11yHiddenDivView {
+				view = &a11yHiddenDivView{
+					hiddenMode:  mode,
+					parentFocus: cx.FocusHandle().WithTabStop(true),
+					childFocus:  cx.FocusHandle().WithTabStop(true),
+				}
+				return view
+			})
+			win := winHandle.AnyWindowHandle
+
+			var tw *TestWindow
+			divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+				tw = window.platformWindow.(*TestWindow)
+				tw.ActivateA11y()
+				window.Focus(view.parentFocus, cx)
+			})
+			divTestDraw(cx, win)
+
+			update, ok := tw.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatal("expected a11y tree update")
+			}
+
+			var labels []string
+			for _, entry := range update.Nodes {
+				if entry.ID == rootNodeID {
+					continue
+				}
+				if label, ok := entry.Node.Label(); ok {
+					labels = append(labels, label)
+				} else {
+					labels = append(labels, entry.Node.Role().String())
+				}
+			}
+			if len(labels) != 1 || labels[0] != "visible-sibling" {
+				t.Fatalf("mode=%s: a11y nodes = %v, want only [visible-sibling]", mode, labels)
+			}
+			if view.syntheticCalled != 0 {
+				t.Fatalf("mode=%s: synthetic children called %d times for hidden div, want 0", mode, view.syntheticCalled)
+			}
+
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				if len(window.a11y.focusIDs) != 0 {
+					t.Fatalf("mode=%s: focusIDs = %v, want empty", mode, window.a11y.focusIDs)
+				}
+				if len(window.a11y.actionListeners) != 0 {
+					t.Fatalf("mode=%s: actionListeners = %v, want empty", mode, window.a11y.actionListeners)
+				}
+			})
+
+			if mode == "visibility_hidden" && view.siblingBounds.Origin.Y < Px(50) {
+				t.Fatalf("visibility_hidden did not preserve layout space: sibling Y = %v, want >= 50", view.siblingBounds.Origin.Y)
+			}
+			if mode == "display_none" && view.siblingBounds.Origin.Y != Px(0) {
+				t.Fatalf("display_none occupied layout space: sibling Y = %v, want 0", view.siblingBounds.Origin.Y)
+			}
+		})
+	}
+}
