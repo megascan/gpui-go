@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xo/okage/svg"
 )
@@ -92,6 +93,105 @@ func TestSecurity_SEC005_SvgDataImageBudget(t *testing.T) {
 	}
 	if n := securitySvgImageCount(parsed.tree.Root()); n != 0 {
 		t.Fatalf("data: PNG 30000x30000 kept as %d image nodes", n)
+	}
+}
+
+func TestSecurity_SEC005_SvgDataImageSemaphore(t *testing.T) {
+	renderer := NewSvgRenderer(nil)
+	inline := "data:image/png;base64," + base64.StdEncoding.EncodeToString(securityRedPNG(t))
+	rasterMarkup := []byte(securitySvgImage(inline))
+	vectorMarkup := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>`)
+
+	parsedRaster, err := renderer.ParseSvg(rasterMarkup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedRaster.rasterDecodeBytes == 0 {
+		t.Fatalf("expected non-zero rasterDecodeBytes for SVG with embedded PNG")
+	}
+	parsedVector, err := renderer.ParseSvg(vectorMarkup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsedVector.rasterDecodeBytes != 0 {
+		t.Fatalf("expected zero rasterDecodeBytes for pure vector SVG, got %d", parsedVector.rasterDecodeBytes)
+	}
+
+	hold := imageDecodeMemory.acquire(imageDecodeMaxInFlightBytes)
+	defer hold()
+
+	type renderResult struct {
+		img *RenderImage
+		err error
+	}
+	rasterDone := make(chan renderResult, 1)
+	go func() {
+		img, err := renderer.RenderParsed(parsedRaster, SvgSizeScaleFactor(1))
+		rasterDone <- renderResult{img: img, err: err}
+	}()
+
+	select {
+	case res := <-rasterDone:
+		t.Fatalf("SVG with embedded raster rendered while imageDecodeMemory was held (err=%v)", res.err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	vectorDone := make(chan renderResult, 1)
+	go func() {
+		img, err := renderer.RenderParsed(parsedVector, SvgSizeScaleFactor(1))
+		vectorDone <- renderResult{img: img, err: err}
+	}()
+
+	select {
+	case res := <-vectorDone:
+		if res.err != nil {
+			t.Fatalf("pure vector SVG render failed: %v", res.err)
+		}
+		if res.img == nil {
+			t.Fatal("pure vector SVG render returned nil image")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pure vector SVG blocked while imageDecodeMemory was held")
+	}
+
+	hold()
+
+	select {
+	case res := <-rasterDone:
+		if res.err != nil {
+			t.Fatalf("SVG with embedded raster failed after release: %v", res.err)
+		}
+		if res.img == nil {
+			t.Fatal("SVG with embedded raster returned nil image")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("SVG with embedded raster did not unblock after imageDecodeMemory release")
+	}
+
+	hold2 := imageDecodeMemory.acquire(imageDecodeMaxInFlightBytes)
+	defer hold2()
+
+	pixmapDone := make(chan error, 1)
+	go func() {
+		_, err := renderer.renderPixmap(rasterMarkup, SvgSizeScaleFactor(1))
+		pixmapDone <- err
+	}()
+
+	select {
+	case err := <-pixmapDone:
+		t.Fatalf("renderPixmap with embedded raster completed while imageDecodeMemory was held (err=%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	hold2()
+
+	select {
+	case err := <-pixmapDone:
+		if err != nil {
+			t.Fatalf("renderPixmap failed after release: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("renderPixmap did not unblock after imageDecodeMemory release")
 	}
 }
 
