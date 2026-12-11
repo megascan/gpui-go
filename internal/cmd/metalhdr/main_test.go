@@ -353,3 +353,197 @@ func TestMetalhdr_SceneHeaderMatchesGoLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestMetalhdr_ApplyFieldOverrides(t *testing.T) {
+	raw := `#ifndef SCENE_H
+#define SCENE_H
+
+typedef struct PathCurve {
+  float sign;
+  uint32_t pad;
+} PathCurve;
+
+typedef struct Background {
+  /**
+   * Padding for alignment for repr(C) layout.
+   */
+  uint32_t pad;
+} Background;
+
+typedef struct PathPaint {
+  PaddedBool32 even_odd;
+  uint32_t pad;
+} PathPaint;
+
+typedef struct Shadow {
+  PaddedBool32 inset;
+  uint32_t pad;
+} Shadow;
+
+typedef struct Underline {
+  DrawOrder order;
+  uint32_t pad;
+  PaddedBool32 wavy;
+} Underline;
+
+typedef struct PolychromeSprite {
+  DrawOrder order;
+  uint32_t pad;
+  float opacity;
+} PolychromeSprite;
+
+#endif  /* SCENE_H */
+`
+	got, err := applyFieldOverrides(raw, fieldOverrides)
+	if err != nil {
+		t.Fatalf("applyFieldOverrides: %v", err)
+	}
+	h := parseHeader(t, got)
+
+	checkField := func(structName, wantType, wantName string) {
+		t.Helper()
+		fields, ok := h.structs[structName]
+		if !ok {
+			t.Fatalf("struct %s missing", structName)
+		}
+		for _, f := range fields {
+			if f.name == wantName {
+				if f.typ != wantType {
+					t.Errorf("%s.%s has type %s, want %s", structName, wantName, f.typ, wantType)
+				}
+				return
+			}
+		}
+		t.Errorf("struct %s missing field %s (fields: %+v)", structName, wantName, fields)
+	}
+
+	checkField("PathPaint", "PaddedBool32", "aliased")
+	checkField("Shadow", "PaddedBool32", "aliased")
+	checkField("Underline", "PaddedBool32", "aliased")
+	checkField("PolychromeSprite", "PaddedBool32", "aliased")
+	checkField("Background", "uint32_t", "pad")
+	checkField("PathCurve", "uint32_t", "pad")
+}
+
+func TestMetalhdr_ApplyFieldOverridesMatchesCommittedHeader(t *testing.T) {
+	committed := committedHeader(t)
+	reverseOverrides := make([]fieldOverride, len(fieldOverrides))
+	for i, ov := range fieldOverrides {
+		reverseOverrides[i] = fieldOverride{
+			structName:   ov.structName,
+			oldType:      ov.newType,
+			oldFieldName: ov.newFieldName,
+			newType:      ov.oldType,
+			newFieldName: ov.oldFieldName,
+		}
+	}
+	raw, err := applyFieldOverrides(committed, reverseOverrides)
+	if err != nil {
+		t.Fatalf("reversing overrides on committed header: %v", err)
+	}
+	if raw == committed {
+		t.Fatal("reversed header unexpectedly identical to committed header")
+	}
+	got, err := applyFieldOverrides(raw, fieldOverrides)
+	if err != nil {
+		t.Fatalf("applyFieldOverrides: %v", err)
+	}
+	if got != committed {
+		t.Fatal("applyFieldOverrides did not reproduce committed sceneHeader byte-for-byte")
+	}
+	rendered, err := render(got)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	onDisk, err := os.ReadFile(genFile)
+	if err != nil {
+		t.Fatalf("reading %s: %v", genFile, err)
+	}
+	if !bytes.Equal(rendered, onDisk) {
+		t.Fatalf("rendered output differs from %s", genFile)
+	}
+}
+
+func TestMetalhdr_ApplyFieldOverridesErrors(t *testing.T) {
+	tests := []struct {
+		name      string
+		header    string
+		overrides []fieldOverride
+		wantParts []string
+	}{
+		{
+			name: "missing struct",
+			header: `typedef struct Background {
+  uint32_t pad;
+} Background;
+`,
+			overrides: []fieldOverride{
+				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+			},
+			wantParts: []string{"Shadow", "pad", "matched 0 times"},
+		},
+		{
+			name: "duplicate struct",
+			header: `typedef struct Shadow {
+  uint32_t pad;
+} Shadow;
+typedef struct Shadow {
+  uint32_t pad;
+} Shadow;
+`,
+			overrides: []fieldOverride{
+				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+			},
+			wantParts: []string{"Shadow", "pad", "matched 2 times"},
+		},
+		{
+			name: "missing field",
+			header: `typedef struct Shadow {
+  PaddedBool32 inset;
+} Shadow;
+`,
+			overrides: []fieldOverride{
+				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+			},
+			wantParts: []string{"Shadow", "pad", "matched 0 times"},
+		},
+		{
+			name: "wrong field type",
+			header: `typedef struct Shadow {
+  uint16_t pad;
+} Shadow;
+`,
+			overrides: []fieldOverride{
+				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+			},
+			wantParts: []string{"Shadow", "pad", "uint32_t", "matched 0 times"},
+		},
+		{
+			name: "duplicate field",
+			header: `typedef struct Shadow {
+  uint32_t pad;
+  uint32_t pad;
+} Shadow;
+`,
+			overrides: []fieldOverride{
+				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+			},
+			wantParts: []string{"Shadow", "pad", "matched 2 times"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := applyFieldOverrides(tc.header, tc.overrides)
+			if err == nil {
+				t.Fatalf("applyFieldOverrides succeeded, want error")
+			}
+			msg := err.Error()
+			for _, part := range tc.wantParts {
+				if !strings.Contains(msg, part) {
+					t.Errorf("error %q does not contain %q", msg, part)
+				}
+			}
+		})
+	}
+}
