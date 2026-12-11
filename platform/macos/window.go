@@ -926,11 +926,14 @@ func (w *MacWindow) Close() {
 	w.dropped = true
 	this := w.state
 	this.Lock()
-	defer this.Unlock()
-	if adapter := this.a11yAdapter; adapter != nil {
-		this.a11yAdapter = nil
+	adapter := this.a11yAdapter
+	this.a11yAdapter = nil
+	this.Unlock()
+	if adapter != nil {
 		adapter.Close()
 	}
+	this.Lock()
+	defer this.Unlock()
 	this.renderer.Destroy()
 	window := this.nativeWindow
 	sheetParent := this.sheetParent
@@ -2061,8 +2064,9 @@ func (w *MacWindow) A11yInit(callbacks gpui.A11yCallbacks) {
 
 	activationHandler := &a11yActivationHandler{callback: callbacks.Activation}
 	actionHandler := &a11yActionHandler{callback: callbacks.Action}
+	isFocused := gpuiViewIsFocused(&w.state.macWindowState)
 
-	w.state.a11yAdapter = newA11yAdapter(w.state.nativeWindow, activationHandler, actionHandler)
+	w.state.a11yAdapter = newA11yAdapter(w.state.nativeView, isFocused, activationHandler, actionHandler)
 }
 
 // A11yTreeUpdate applies treeUpdate when the adapter is active and raises its events.
@@ -2209,6 +2213,9 @@ func buildWindowClasses() macClasses {
 		{Cmd: objc.Sel("acceptsFirstMouse:"), Fn: acceptsFirstMouse},
 		{Cmd: objc.Sel("_opaqueRectForWindowMoveWhenInTitlebar"), Fn: opaqueRectForWindowMoveWhenInTitlebar},
 		{Cmd: objc.Sel("characterIndexForPoint:"), Fn: characterIndexForPoint},
+		{Cmd: objc.Sel("accessibilityChildren"), Fn: viewAccessibilityChildren},
+		{Cmd: objc.Sel("accessibilityFocusedUIElement"), Fn: viewAccessibilityFocusedUIElement},
+		{Cmd: objc.Sel("accessibilityHitTest:"), Fn: viewAccessibilityHitTest},
 	}
 	viewMethods = append(viewMethods, nativeViewsAddViewMethods()...)
 	c.view = mustRegisterClass("GPUIView", "NSView", []string{"CALayerDelegate", "NSTextInputClient"}, viewMethods)
@@ -2259,6 +2266,7 @@ func buildWindowClass(name string, superclass string) objc.Class {
 		objc.MethodDef{Cmd: objc.Sel("selectNextTab:"), Fn: selectNextTab},
 		objc.MethodDef{Cmd: objc.Sel("selectPreviousTab:"), Fn: selectPreviousTab},
 		objc.MethodDef{Cmd: objc.Sel("toggleTabBar:"), Fn: toggleTabBar},
+		objc.MethodDef{Cmd: objc.Sel("accessibilityFocusedUIElement"), Fn: windowAccessibilityFocusedUIElement},
 	)
 	return mustRegisterClass(name, superclass, []string{"NSDraggingSource"}, methods)
 }
