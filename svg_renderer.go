@@ -639,7 +639,7 @@ func (r SvgRenderer) renderAlphaMask(params RenderSvgParams, bytes []byte) (Size
 	}
 
 	rasterize := func(parsed *ParsedSvg) (Size[DevicePixels], []byte, bool, error) {
-		pixmap, err := rasterizeTree(parsed.tree, SvgSizeSize(params.Size))
+		pixmap, err := rasterizeTree(parsed.tree, SvgSizeSize(params.Size), parsed.rasterDecodeBytes)
 		if err != nil {
 			return Size[DevicePixels]{}, nil, false, err
 		}
@@ -672,11 +672,11 @@ func (r SvgRenderer) renderAlphaMask(params RenderSvgParams, bytes []byte) (Size
 		sourceBytes = loaded
 	}
 
-	tree, err := r.parseTree(sourceBytes)
+	tree, rasterDecodeBytes, err := r.parseTree(sourceBytes)
 	if err != nil {
 		return Size[DevicePixels]{}, nil, false, err
 	}
-	parsed := &ParsedSvg{tree: tree}
+	parsed := &ParsedSvg{tree: tree, rasterDecodeBytes: rasterDecodeBytes}
 	if r.parsedCache != nil && params.Path != "" {
 		r.parsedCache.put(params.Path, parsed)
 	}
