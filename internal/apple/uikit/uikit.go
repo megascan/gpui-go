@@ -23,7 +23,8 @@ var (
 	loadErr  error
 	uikit    uintptr
 
-	uiApplicationMain func(argc int32, argv **byte, principalClassName objc.ID, delegateClassName objc.ID) int32
+	uiApplicationMain                    func(argc int32, argv **byte, principalClassName objc.ID, delegateClassName objc.ID) int32
+	uiAccessibilityIsReduceMotionEnabled func() bool
 )
 
 // Load opens the Objective-C runtime and UIKit. It is safe to call repeatedly and from any
@@ -41,6 +42,7 @@ func Load() error {
 		}
 		uikit = lib
 		purego.RegisterLibFunc(&uiApplicationMain, lib, "UIApplicationMain")
+		purego.RegisterLibFunc(&uiAccessibilityIsReduceMotionEnabled, lib, "UIAccessibilityIsReduceMotionEnabled")
 	})
 	return loadErr
 }
@@ -106,6 +108,12 @@ func UIApplicationMain(principalClassName objc.ID, delegateClassName objc.ID) in
 	return uiApplicationMain(int32(len(os.Args)), unsafe.SliceData(argv), principalClassName, delegateClassName)
 }
 
+// UIAccessibilityIsReduceMotionEnabled reports whether the system Reduce Motion setting is enabled.
+func UIAccessibilityIsReduceMotionEnabled() bool {
+	mustLoad()
+	return uiAccessibilityIsReduceMotionEnabled()
+}
+
 // UIScreenDidConnectNotification returns UIKit's UIScreenDidConnectNotification name.
 func UIScreenDidConnectNotification() objc.ID { return Constant("UIScreenDidConnectNotification") }
 
@@ -117,6 +125,12 @@ func UIScreenDidDisconnectNotification() objc.ID {
 // UIScreenModeDidChangeNotification returns UIKit's UIScreenModeDidChangeNotification name.
 func UIScreenModeDidChangeNotification() objc.ID {
 	return Constant("UIScreenModeDidChangeNotification")
+}
+
+// UIAccessibilityReduceMotionStatusDidChangeNotification returns UIKit's
+// UIAccessibilityReduceMotionStatusDidChangeNotification name.
+func UIAccessibilityReduceMotionStatusDidChangeNotification() objc.ID {
+	return Constant("UIAccessibilityReduceMotionStatusDidChangeNotification")
 }
 
 // UITouchPhase is the phase of a UITouch.
