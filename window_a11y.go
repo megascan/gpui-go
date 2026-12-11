@@ -177,14 +177,20 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 	return node
 }
 
+type pendingDescribedBy struct {
+	nodeID    a11y.NodeID
+	authorIDs []SharedString
+}
+
 type a11yNodeBuilder struct {
-	idsStack         []a11y.NodeID
-	nodesStack       []a11y.Node
-	allNodes         []a11y.NodeEntry
-	seenIDs          map[a11y.NodeID]struct{}
-	focus            Option[a11y.NodeID]
-	activeDescendant Option[a11y.NodeID]
-	nodeInfo         map[a11y.NodeID]nodeDebugInfo
+	idsStack           []a11y.NodeID
+	nodesStack         []a11y.Node
+	allNodes           []a11y.NodeEntry
+	seenIDs            map[a11y.NodeID]struct{}
+	pendingDescribedBy []pendingDescribedBy
+	focus              Option[a11y.NodeID]
+	activeDescendant   Option[a11y.NodeID]
+	nodeInfo           map[a11y.NodeID]nodeDebugInfo
 }
 
 func newA11yNodeBuilder() a11yNodeBuilder {
@@ -196,6 +202,16 @@ func newA11yNodeBuilder() a11yNodeBuilder {
 
 func (b *a11yNodeBuilder) recordNodeInfo(id a11y.NodeID, info nodeDebugInfo) {
 	b.nodeInfo[id] = info
+}
+
+func (b *a11yNodeBuilder) recordDescribedBy(nodeID a11y.NodeID, authorIDs []SharedString) {
+	if len(authorIDs) == 0 {
+		return
+	}
+	b.pendingDescribedBy = append(b.pendingDescribedBy, pendingDescribedBy{
+		nodeID:    nodeID,
+		authorIDs: slices.Clone(authorIDs),
+	})
 }
 
 func (b *a11yNodeBuilder) canPush(id a11y.NodeID) bool {
@@ -270,6 +286,7 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	b.allNodes = b.allNodes[:0]
 	b.idsStack = b.idsStack[:0]
 	b.nodesStack = b.nodesStack[:0]
+	b.pendingDescribedBy = b.pendingDescribedBy[:0]
 	if b.seenIDs == nil {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
@@ -350,6 +367,8 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		b.popAny()
 	}
 
+	b.resolveDescribedBy()
+
 	var focus a11y.NodeID
 	if id, ok := b.activeDescendant.Get(); ok {
 		if b.hasNode(id) {
@@ -373,6 +392,45 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		Focus:  focus,
 	}
 	return repairTreeUpdate(update)
+}
+
+func (b *a11yNodeBuilder) resolveDescribedBy() {
+	if len(b.pendingDescribedBy) == 0 {
+		return
+	}
+	authorToNode := make(map[string]a11y.NodeID, len(b.allNodes))
+	nodeIndex := make(map[a11y.NodeID]int, len(b.allNodes))
+	for idx := range b.allNodes {
+		entry := &b.allNodes[idx]
+		nodeIndex[entry.ID] = idx
+		if authorID, ok := entry.Node.AuthorID(); ok && authorID != "" {
+			if _, exists := authorToNode[authorID]; !exists {
+				authorToNode[authorID] = entry.ID
+			}
+		}
+	}
+	for _, pending := range b.pendingDescribedBy {
+		idx, ok := nodeIndex[pending.nodeID]
+		if !ok {
+			continue
+		}
+		resolved := b.allNodes[idx].Node.DescribedBy()
+		added := false
+		for _, authorID := range pending.authorIDs {
+			if authorID == "" {
+				continue
+			}
+			targetID, found := authorToNode[string(authorID)]
+			if !found || targetID == pending.nodeID || slices.Contains(resolved, targetID) {
+				continue
+			}
+			resolved = append(resolved, targetID)
+			added = true
+		}
+		if added {
+			b.allNodes[idx].Node.SetDescribedBy(resolved)
+		}
+	}
 }
 
 func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
