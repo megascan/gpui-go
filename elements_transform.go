@@ -243,6 +243,9 @@ func (w *Window) withElementTransform[R any](transform Option[ElementTransform],
 	w.transformStack = append(w.transformStack, windowTransform{affine: cumulative, clip: clip})
 	w.contentMaskStack = append(w.contentMaskStack, ContentMask[Pixels]{Bounds: affineBounds(local.inverse(), outerMask.Bounds)})
 	w.syncSceneTransform()
+	if w.a11y.isActive() {
+		w.a11y.applyActiveElementTransform(cumulative, w.ScaleFactor())
+	}
 	defer func() {
 		w.contentMaskStack = w.contentMaskStack[:len(w.contentMaskStack)-1]
 		w.transformStack = w.transformStack[:len(w.transformStack)-1]
