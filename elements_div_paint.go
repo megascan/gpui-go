@@ -24,7 +24,11 @@ func (d *Div) SourceLocation() *SourceLocation {
 
 // A11yRole returns the div's accessible role; GenericContainer is never reported.
 func (d *Div) A11yRole() (a11y.Role, bool) {
-	role, ok := d.interactivity.overrideRole.Get()
+	ex := d.interactivity.extra
+	if ex == nil {
+		return 0, false
+	}
+	role, ok := ex.overrideRole.Get()
 	if !ok || role == a11y.RoleGenericContainer {
 		return 0, false
 	}
@@ -38,8 +42,9 @@ func (d *Div) WriteA11yInfo(node *a11y.Node) {
 
 // ElementA11ySyntheticChildren adds the div's synthetic accessibility children with builder.
 func (d *Div) ElementA11ySyntheticChildren(prepaint *Option[Hitbox], builder *A11ySubtreeBuilder) {
-	if f := d.interactivity.a11ySyntheticChildren; f != nil {
-		d.interactivity.a11ySyntheticChildren = nil
+	if ex := d.interactivity.extra; ex != nil && ex.a11ySyntheticChildren != nil {
+		f := ex.a11ySyntheticChildren
+		ex.a11ySyntheticChildren = nil
 		f(builder)
 	}
 }
@@ -84,13 +89,17 @@ func (d *Div) Prepaint(globalID *GlobalElementID, inspectorID *InspectorElementI
 
 	childMin := NewPoint(PixelsMax, PixelsMax)
 	childMax := Point[Pixels]{}
-	if anchor, ok := d.interactivity.scrollAnchor.Get(); ok {
-		*anchor.lastOrigin = bounds.Origin.Sub(window.ElementOffset())
+	ex := d.interactivity.extra
+	if ex != nil {
+		if anchor, ok := ex.scrollAnchor.Get(); ok {
+			*anchor.lastOrigin = bounds.Origin.Sub(window.ElementOffset())
+		}
 	}
 	var contentSize Size[Pixels]
 	if len(requestLayout.childLayoutIDs) == 0 {
 		contentSize = bounds.Size
-	} else if scrollHandle, ok := d.interactivity.trackedScrollHandle.Get(); ok {
+	} else if ex != nil && ex.trackedScrollHandle.IsSome() {
+		scrollHandle := ex.trackedScrollHandle.Unwrap()
 		state := scrollHandle.state
 		state.childBounds = make([]Bounds[Pixels], 0, len(requestLayout.childLayoutIDs))
 		for _, childLayoutID := range requestLayout.childLayoutIDs {
@@ -230,37 +239,42 @@ func (i *Interactivity) RequestLayout(globalID *GlobalElementID, inspectorID *In
 			}
 		}
 
-		if i.focusable && i.trackedFocusHandle.IsNone() && elementState.IsSome() {
+		ex := i.extra
+		if ex != nil && ex.focusable && ex.trackedFocusHandle.IsNone() && elementState.IsSome() {
 			es := elementState.AsMut()
 			if es.focusHandle.IsNone() {
 				es.focusHandle = Some(cx.FocusHandle())
 			}
-			handle := es.focusHandle.Unwrap().Clone().WithTabStop(i.tabStop)
+			handle := es.focusHandle.Unwrap().Clone().WithTabStop(ex.tabStop)
 
-			if index, ok := i.tabIndex.Get(); ok {
+			if index, ok := ex.tabIndex.Get(); ok {
 				handle = handle.WithTabIndex(index)
 			}
 
-			i.trackedFocusHandle = Some(handle)
+			ex.trackedFocusHandle = Some(handle)
 		}
 
-		if scrollHandle, ok := i.trackedScrollHandle.Get(); ok {
-			i.scrollOffset = scrollHandle.state.offset
-			i.ongoingScroll = scrollHandle.state.ongoingScroll
+		if ex != nil && ex.trackedScrollHandle.IsSome() {
+			scrollHandle := ex.trackedScrollHandle.Unwrap()
+			ex.scrollOffset = scrollHandle.state.offset
+			ex.ongoingScroll = scrollHandle.state.ongoingScroll
 		} else if (i.BaseStyle.Overflow.X == Some(OverflowScroll) || i.BaseStyle.Overflow.Y == Some(OverflowScroll)) && elementState.IsSome() {
 			es := elementState.AsMut()
 			if es.scrollOffset == nil {
 				es.scrollOffset = &Point[Pixels]{}
 			}
-			i.scrollOffset = es.scrollOffset
 			if es.ongoingScroll == nil {
 				es.ongoingScroll = &OngoingScroll{}
 			}
-			i.ongoingScroll = es.ongoingScroll
+			ex = i.ensureExtra()
+			ex.scrollOffset = es.scrollOffset
+			ex.ongoingScroll = es.ongoingScroll
 		}
 
-		if handle, ok := i.trackedFocusHandle.Get(); ok {
-			window.deferArenaDrop(handle.Release)
+		if ex != nil {
+			if handle, ok := ex.trackedFocusHandle.Get(); ok {
+				window.deferArenaDrop(handle.Release)
+			}
 		}
 
 		style := i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
@@ -285,33 +299,36 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 		})
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
-		window.SetFocusHandle(focusHandle, cx)
+	ex := i.extra
+	if ex != nil {
+		if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsInert() {
+			window.SetFocusHandle(focusHandle, cx)
 
-		if window.a11y.isActive() {
-			if globalID != nil {
-				nodeID := globalID.accesskitNodeID()
-				window.a11y.setFocusable(nodeID, focusHandle.id)
-				if focusHandle.IsFocused(window) {
-					window.a11y.setFocus(nodeID)
+			if window.a11y.isActive() {
+				if globalID != nil {
+					nodeID := globalID.accesskitNodeID()
+					window.a11y.setFocusable(nodeID, focusHandle.id)
+					if focusHandle.IsFocused(window) {
+						window.a11y.setFocus(nodeID)
+					}
+				} else if focusHandle.IsFocused(window) {
+					window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
 				}
-			} else if focusHandle.IsFocused(window) {
-				window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
 			}
 		}
-	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && len(window.revealScrollers) != 0 {
-		window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
-			id:        focusHandle.id,
-			bounds:    bounds,
-			scrollers: slices.Clone(window.revealScrollers),
-		})
-	}
+		if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && len(window.revealScrollers) != 0 {
+			window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
+				id:        focusHandle.id,
+				bounds:    bounds,
+				scrollers: slices.Clone(window.revealScrollers),
+			})
+		}
 
-	if i.reportActiveDescendantFocus && window.a11y.isActive() {
-		if globalID != nil {
-			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
+		if ex.reportActiveDescendantFocus && window.a11y.isActive() {
+			if globalID != nil {
+				window.a11y.setActiveDescendant(globalID.accesskitNodeID())
+			}
 		}
 	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
@@ -325,14 +342,14 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			if es.clickedState != nil {
 				i.Active = Some(es.clickedState.Element)
 			}
-			if i.hoverStyle != nil || i.groupHoverStyle != nil {
+			if ex != nil && (ex.hoverStyle != nil || ex.groupHoverStyle != nil) {
 				if es.hoverState == nil {
 					es.hoverState = &ElementHoverState{}
 				}
 			}
 			if es.activeTooltip != nil {
-				if i.tooltipBuilder != nil {
-					i.tooltipID = setTooltipOnWindow(es.activeTooltip, &i.tooltipOptions, bounds, window)
+				if ex != nil && ex.tooltipBuilder != nil {
+					ex.tooltipID = setTooltipOnWindow(es.activeTooltip, &ex.tooltipOptions, bounds, window)
 				} else {
 					if es.longPressTooltipActive != nil {
 						*es.longPressTooltipActive = false
@@ -347,16 +364,20 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
 					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
-						hitbox = Some(window.InsertHitbox(bounds, i.hitboxBehavior))
+						hitboxBehavior := HitboxBehaviorNormal
+						if ex != nil {
+							hitboxBehavior = ex.hitboxBehavior
+						}
+						hitbox = Some(window.InsertHitbox(bounds, hitboxBehavior))
 					}
 
 					scrollOffset, scrollMax := i.clampScrollPosition(bounds, style, window, cx)
-					if i.scrollOffset != nil {
+					if ex != nil && ex.scrollOffset != nil {
 						window.revealScrollers = append(window.revealScrollers, revealScroller{
-							offset:   i.scrollOffset,
+							offset:   ex.scrollOffset,
 							captured: scrollOffset,
 							max:      scrollMax,
-							viewport: bounds.Extend(i.scrollPadding.Map(func(edge Pixels) Pixels { return -edge })),
+							viewport: bounds.Extend(ex.scrollPadding.Map(func(edge Pixels) Pixels { return -edge })),
 							scrollX:  style.Overflow.X == OverflowScroll,
 							scrollY:  style.Overflow.Y == OverflowScroll,
 						})
@@ -370,17 +391,17 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 				})
 			})
 		})
-		if elementState.IsSome() {
+		if elementState.IsSome() && ex != nil {
 			es := elementState.AsMut()
-			if boundsListener := i.boundsChangedListener; boundsListener != nil {
-				i.boundsChangedListener = nil
+			if boundsListener := ex.boundsChangedListener; boundsListener != nil {
+				ex.boundsChangedListener = nil
 				if prev, ok := es.lastBounds.Get(); !ok || prev != bounds {
 					es.lastBounds = Some(bounds)
 					boundsListener(bounds, window, cx)
 				}
 			}
-			if sizeListener := i.sizeChangedListener; sizeListener != nil {
-				i.sizeChangedListener = nil
+			if sizeListener := ex.sizeChangedListener; sizeListener != nil {
+				ex.sizeChangedListener = nil
 				if prev, ok := es.lastSize.Get(); !ok || prev != bounds.Size {
 					es.lastSize = Some(bounds.Size)
 					sizeListener(bounds.Size, window, cx)
@@ -392,30 +413,34 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 }
 
 func (i *Interactivity) shouldInsertHitbox(style *Style, window *Window, cx *App) bool {
-	return i.hitboxBehavior != HitboxBehaviorNormal ||
-		i.windowControl.IsSome() ||
+	ex := i.extra
+	if ex == nil {
+		return style.MouseCursor.IsSome() || window.IsInspectorPicking(cx)
+	}
+	return ex.hitboxBehavior != HitboxBehaviorNormal ||
+		ex.windowControl.IsSome() ||
 		style.MouseCursor.IsSome() ||
-		i.group.IsSome() ||
-		i.scrollOffset != nil ||
-		i.trackedFocusHandle.IsSome() ||
-		i.hoverStyle != nil ||
-		i.groupHoverStyle != nil ||
-		i.hoverListener != nil ||
-		len(i.mouseUpListeners) != 0 ||
-		len(i.mousePressureListeners) != 0 ||
-		len(i.mouseDownListeners) != 0 ||
-		len(i.mouseMoveListeners) != 0 ||
-		len(i.mouseExitListeners) != 0 ||
-		len(i.fileDropExitListeners) != 0 ||
-		len(i.clickListeners) != 0 ||
-		len(i.auxClickListeners) != 0 ||
-		len(i.scrollListeners) != 0 ||
-		i.hasPinchListeners() ||
-		len(i.backGestureListeners) != 0 ||
-		i.dragListener != nil ||
-		len(i.dropListeners) != 0 ||
-		len(i.dragOverStyles) != 0 ||
-		i.tooltipBuilder != nil ||
+		ex.group.IsSome() ||
+		ex.scrollOffset != nil ||
+		ex.trackedFocusHandle.IsSome() ||
+		ex.hoverStyle != nil ||
+		ex.groupHoverStyle != nil ||
+		ex.hoverListener != nil ||
+		len(ex.mouseUpListeners) != 0 ||
+		len(ex.mousePressureListeners) != 0 ||
+		len(ex.mouseDownListeners) != 0 ||
+		len(ex.mouseMoveListeners) != 0 ||
+		len(ex.mouseExitListeners) != 0 ||
+		len(ex.fileDropExitListeners) != 0 ||
+		len(ex.clickListeners) != 0 ||
+		len(ex.auxClickListeners) != 0 ||
+		len(ex.scrollListeners) != 0 ||
+		len(ex.pinchListeners) != 0 ||
+		len(ex.backGestureListeners) != 0 ||
+		ex.dragListener != nil ||
+		len(ex.dropListeners) != 0 ||
+		len(ex.dragOverStyles) != 0 ||
+		ex.tooltipBuilder != nil ||
 		window.IsInspectorPicking(cx)
 }
 
@@ -438,12 +463,13 @@ func clampPixels(value, min, max Pixels) Pixels {
 }
 
 func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style, window *Window, _ *App) (Point[Pixels], Point[Pixels]) {
-	if i.scrollOffset == nil {
+	ex := i.extra
+	if ex == nil || ex.scrollOffset == nil {
 		return Point[Pixels]{}, Point[Pixels]{}
 	}
-	scrollOffset := i.scrollOffset
+	scrollOffset := ex.scrollOffset
 	scrollToBottom := false
-	if scrollHandle, ok := i.trackedScrollHandle.Get(); ok {
+	if scrollHandle, ok := ex.trackedScrollHandle.Get(); ok {
 		state := scrollHandle.state
 		state.overflow = style.Overflow
 		state.bounds = bounds
@@ -467,7 +493,7 @@ func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style,
 		scrollOffset.Y = clampPixels(scrollOffset.Y, -scrollMax.Y, Px(0.))
 	}
 
-	if scrollHandle, ok := i.trackedScrollHandle.Get(); ok {
+	if scrollHandle, ok := ex.trackedScrollHandle.Get(); ok {
 		scrollHandle.state.maxOffset = scrollMax
 		scrollHandle.state.bounds = bounds
 	}
@@ -483,6 +509,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 	} else {
 		i.Hovered = None[bool]()
 	}
+	ex := i.extra
 	window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (struct{}, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 
@@ -490,17 +517,23 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 		defer window.releaseStyleScratch(style)
 		*style = i.computeStyleInternal(hitbox, interactiveElementStateRef(&elementState), window, cx)
 
-		if debugSelector, ok := i.debugSelector.Get(); ok {
-			window.nextFrame.recordDebugBounds(debugSelector, bounds)
-		}
+		if ex != nil {
+			if debugSelector, ok := ex.debugSelector.Get(); ok {
+				window.nextFrame.recordDebugBounds(debugSelector, bounds)
+			}
 
-		i.paintHoverGroupHandler(window, cx)
+			i.paintHoverGroupHandler(window, cx)
+		}
 
 		needsAutoFocus := false
 		autoFocusInitial := None[WeakFocusHandle]()
 		if elementState.IsSome() {
 			es := elementState.AsMut()
-			cfg, hasCfg := i.focusTrapOptions.Get()
+			var cfg focusTrapConfig
+			hasCfg := false
+			if ex != nil {
+				cfg, hasCfg = ex.focusTrapOptions.Get()
+			}
 			optsActive := hasCfg && cfg.active && !window.IsInert() && style.Visibility != VisibilityHidden
 			if optsActive {
 				if es.focusTrap == nil || !es.focusTrap.active {
@@ -544,8 +577,12 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 		}
 
 		tabGroup := None[int]()
-		if i.tabGroup {
-			tabGroup = i.tabIndex
+		focusTrap := false
+		if ex != nil {
+			if ex.tabGroup {
+				tabGroup = ex.tabIndex
+			}
+			focusTrap = ex.focusTrap
 		}
 
 		window.withElementTransform(style.Transform, bounds, func(window *Window) struct{} {
@@ -556,9 +593,11 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 							return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 								return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
 									trapStart := window.nextFrame.tabStops.paintIndex()
-									window.WithFocusTrap(i.focusTrap, func(window *Window) struct{} {
-										if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
-											window.nextFrame.tabStops.insert(&focusHandle)
+									window.WithFocusTrap(focusTrap, func(window *Window) struct{} {
+										if ex != nil {
+											if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsInert() {
+												window.nextFrame.tabStops.insert(&focusHandle)
+											}
 										}
 										if hitbox != nil {
 											if gpuiutil.DebugAssertions {
@@ -573,12 +612,14 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 												window.SetCursorStyle(mouseCursor, *hitbox)
 											}
 
-											if group, ok := i.group.Get(); ok {
-												groupHitboxesPush(group, hitbox.ID, cx)
-											}
+											if ex != nil {
+												if group, ok := ex.group.Get(); ok {
+													groupHitboxesPush(group, hitbox.ID, cx)
+												}
 
-											if area, ok := i.windowControl.Get(); ok {
-												window.InsertWindowControlHitbox(area, *hitbox)
+												if area, ok := ex.windowControl.Get(); ok {
+													window.InsertWindowControlHitbox(area, *hitbox)
+												}
 											}
 
 											i.paintMouseListeners(hitbox, interactiveElementStateRef(&elementState), window, cx)
@@ -589,12 +630,12 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 											i.paintKeyboardListeners(window, cx)
 										}
 
-										if window.a11y.isActive() && !window.IsInert() {
+										if ex != nil && window.a11y.isActive() && !window.IsInert() {
 											if globalID != nil {
-												if len(i.a11yActionListeners) != 0 {
+												if len(ex.a11yActionListeners) != 0 {
 													nodeID := globalID.accesskitNodeID()
-													listeners := i.a11yActionListeners
-													i.a11yActionListeners = nil
+													listeners := ex.a11yActionListeners
+													ex.a11yActionListeners = nil
 													for _, entry := range listeners {
 														window.OnA11yAction(nodeID, entry.action, entry.listener)
 													}
@@ -609,8 +650,10 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 												window.InsertInspectorHitbox(hitbox.ID, inspectorID, cx)
 											}
 
-											if group, ok := i.group.Get(); ok {
-												groupHitboxesPop(group, cx)
+											if ex != nil {
+												if group, ok := ex.group.Get(); ok {
+													groupHitboxesPop(group, cx)
+												}
 											}
 										}
 										return struct{}{}
@@ -706,12 +749,47 @@ func (i *Interactivity) paintDebugInfo(globalID *GlobalElementID, hitbox *Hitbox
 }
 
 func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *InteractiveElementState, window *Window, cx *App) {
+	ex := i.extra
+	if ex == nil {
+		if i.BaseStyle.MouseCursor.IsSome() {
+			hitbox := *hitbox
+			window.OnMouseEvent(func(_ *MouseMoveEvent, phase DispatchPhase, window *Window, _ *App) {
+				_ = hitbox.IsHovered(window)
+			})
+		}
+		if elementState == nil {
+			return
+		}
+		if elementState.clickedState == nil {
+			elementState.clickedState = &ElementClickedState{}
+		}
+		activeState := elementState.clickedState
+		window.OnMouseEvent(func(_ *MouseUpEvent, phase DispatchPhase, window *Window, _ *App) {
+			if phase == DispatchPhaseCapture && activeState.isClicked() {
+				*activeState = ElementClickedState{}
+				window.Refresh()
+			}
+		})
+		hitbox := *hitbox
+		window.OnMouseEvent(func(_ *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
+			if phase == DispatchPhaseBubble && !window.DefaultPrevented() {
+				if hitbox.IsHovered(window) {
+					*activeState = ElementClickedState{
+						Element: true,
+					}
+					window.Refresh()
+				}
+			}
+		})
+		return
+	}
+
 	isFocused := false
-	if handle, ok := i.trackedFocusHandle.Get(); ok {
+	if handle, ok := ex.trackedFocusHandle.Get(); ok {
 		isFocused = handle.IsFocused(window)
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+	if focusHandle, ok := ex.trackedFocusHandle.Get(); ok {
 		weakFocusHandle := focusHandle.Downgrade()
 		hitbox := *hitbox
 		window.OnMouseEvent(func(_ *MouseDownEvent, phase DispatchPhase, window *Window, cx *App) {
@@ -725,47 +803,47 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		})
 	}
 
-	for _, listener := range i.mouseDownListeners {
+	for _, listener := range ex.mouseDownListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *MouseDownEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.mouseDownListeners = nil
+	ex.mouseDownListeners = nil
 
-	for _, listener := range i.mouseUpListeners {
+	for _, listener := range ex.mouseUpListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *MouseUpEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.mouseUpListeners = nil
+	ex.mouseUpListeners = nil
 
-	for _, listener := range i.mousePressureListeners {
+	for _, listener := range ex.mousePressureListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *MousePressureEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.mousePressureListeners = nil
+	ex.mousePressureListeners = nil
 
-	for _, listener := range i.mouseMoveListeners {
+	for _, listener := range ex.mouseMoveListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.mouseMoveListeners = nil
+	ex.mouseMoveListeners = nil
 
-	for _, listener := range i.mouseExitListeners {
+	for _, listener := range ex.mouseExitListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *MouseExitEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.mouseExitListeners = nil
+	ex.mouseExitListeners = nil
 
-	for _, listener := range i.fileDropExitListeners {
+	for _, listener := range ex.fileDropExitListeners {
 		hitbox := *hitbox
 		window.invalidator.debugAssertPaint()
 		window.nextFrame.mouseListeners = append(window.nextFrame.mouseListeners, func(event any, phase DispatchPhase, window *Window, cx *App) {
@@ -774,36 +852,36 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 			}
 		})
 	}
-	i.fileDropExitListeners = nil
+	ex.fileDropExitListeners = nil
 
-	for _, listener := range i.scrollListeners {
+	for _, listener := range ex.scrollListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *ScrollEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.scrollListeners = nil
+	ex.scrollListeners = nil
 
-	for _, listener := range i.pinchListeners {
+	for _, listener := range ex.pinchListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *PinchEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.pinchListeners = nil
+	ex.pinchListeners = nil
 
-	for _, listener := range i.backGestureListeners {
+	for _, listener := range ex.backGestureListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *BackGestureEvent, phase DispatchPhase, window *Window, cx *App) {
 			listener(event, phase, &hitbox, window, cx)
 		})
 	}
-	i.backGestureListeners = nil
+	ex.backGestureListeners = nil
 
-	if i.hoverStyle != nil || i.BaseStyle.MouseCursor.IsSome() || cx.activeDrag.IsSome() && len(i.dragOverStyles) != 0 {
+	if ex.hoverStyle != nil || i.BaseStyle.MouseCursor.IsSome() || cx.activeDrag.IsSome() && len(ex.dragOverStyles) != 0 {
 		hitbox := *hitbox
 		var hoverState *ElementHoverState
-		if i.hoverStyle != nil && elementState != nil {
+		if ex.hoverStyle != nil && elementState != nil {
 			hoverState = elementState.hoverState
 		}
 		currentView := window.CurrentView()
@@ -820,7 +898,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		})
 	}
 
-	if groupHover := i.groupHoverStyle; groupHover != nil {
+	if groupHover := ex.groupHoverStyle; groupHover != nil {
 		if groupHitboxID, ok := GroupHitboxesGet(groupHover.Group, cx); ok {
 			var hoverState *ElementHoverState
 			if elementState != nil {
@@ -843,20 +921,20 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 
 	dragCursorStyle := i.BaseStyle.MouseCursor
 
-	dragListener := i.dragListener
-	i.dragListener = nil
+	dragListener := ex.dragListener
+	ex.dragListener = nil
 	threshold := dragThreshold
-	if i.dragThreshold > 0 {
-		threshold = float64(i.dragThreshold)
+	if ex.dragThreshold > 0 {
+		threshold = float64(ex.dragThreshold)
 	}
-	dropListeners := i.dropListeners
-	i.dropListeners = nil
-	clickListeners := i.clickListeners
-	i.clickListeners = nil
-	auxClickListeners := i.auxClickListeners
-	i.auxClickListeners = nil
-	canDropPredicate := i.canDropPredicate
-	i.canDropPredicate = nil
+	dropListeners := ex.dropListeners
+	ex.dropListeners = nil
+	clickListeners := ex.clickListeners
+	ex.clickListeners = nil
+	auxClickListeners := ex.auxClickListeners
+	ex.auxClickListeners = nil
+	canDropPredicate := ex.canDropPredicate
+	ex.canDropPredicate = nil
 
 	if len(dropListeners) != 0 {
 		hitbox := *hitbox
@@ -1039,8 +1117,8 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		}
 	}
 
-	if hoverListener := i.hoverListener; hoverListener != nil {
-		i.hoverListener = nil
+	if hoverListener := ex.hoverListener; hoverListener != nil {
+		ex.hoverListener = nil
 		if elementState.hoverListenerState == nil {
 			elementState.hoverListenerState = new(bool)
 		}
@@ -1056,7 +1134,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 				hoverListener(isHovered, window, cx)
 			}
 		}
-		hoverListenerMode := i.hoverListenerMode
+		hoverListenerMode := ex.hoverListenerMode
 
 		if hasMouseDown.IsNone() {
 			isHovered := !cx.HasActiveDrag() && hoverListenerMode.isHovered(hitbox, window)
@@ -1084,8 +1162,8 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		})
 	}
 
-	if tooltipBuilder := i.tooltipBuilder; tooltipBuilder != nil {
-		i.tooltipBuilder = nil
+	if tooltipBuilder := ex.tooltipBuilder; tooltipBuilder != nil {
+		ex.tooltipBuilder = nil
 		if elementState.activeTooltip == nil {
 			elementState.activeTooltip = &activeTooltipCell{}
 		}
@@ -1107,9 +1185,9 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 			elementState.tooltipDismissed = new(bool)
 		}
 		dismissed := elementState.tooltipDismissed
-		options := i.tooltipOptions
+		options := ex.tooltipOptions
 		focusID := None[FocusID]()
-		if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
+		if focusHandle, ok := ex.trackedFocusHandle.Get(); ok {
 			focusID = Some(focusHandle.id)
 		}
 		focusShows := func(window *Window) bool {
@@ -1149,13 +1227,13 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 			})
 		}
 		behavior := tooltipBehavior{
-			showDelay:       i.tooltipShowDelay.UnwrapOr(defaultTooltipShowDelay),
+			showDelay:       ex.tooltipShowDelay.UnwrapOr(defaultTooltipShowDelay),
 			grace:           options.Grace,
 			dismissed:       dismissed,
 			hot:             elementState.tooltipHot,
 			dismissOnEscape: options.DismissOnEscape,
 		}
-		registerTooltipMouseHandlers(activeTooltip, i.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, behavior, window)
+		registerTooltipMouseHandlers(activeTooltip, ex.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, behavior, window)
 	}
 
 	if elementState.clickedState == nil {
@@ -1172,7 +1250,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 
 	{
 		activeGroupHitbox := None[HitboxID]()
-		if groupActive := i.groupActiveStyle; groupActive != nil {
+		if groupActive := ex.groupActiveStyle; groupActive != nil {
 			if id, ok := GroupHitboxesGet(groupActive.Group, cx); ok {
 				activeGroupHitbox = Some(id)
 			}
@@ -1196,15 +1274,19 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 }
 
 func (i *Interactivity) paintKeyboardListeners(window *Window, _ *App) {
-	keyDownListeners := i.keyDownListeners
-	i.keyDownListeners = nil
-	keyUpListeners := i.keyUpListeners
-	i.keyUpListeners = nil
-	modifiersChangedListeners := i.modifiersChangedListeners
-	i.modifiersChangedListeners = nil
-	actionListeners := i.actionListeners
-	i.actionListeners = nil
-	if context, ok := i.keyContext.Get(); ok {
+	ex := i.extra
+	if ex == nil {
+		return
+	}
+	keyDownListeners := ex.keyDownListeners
+	ex.keyDownListeners = nil
+	keyUpListeners := ex.keyUpListeners
+	ex.keyUpListeners = nil
+	modifiersChangedListeners := ex.modifiersChangedListeners
+	ex.modifiersChangedListeners = nil
+	actionListeners := ex.actionListeners
+	ex.actionListeners = nil
+	if context, ok := ex.keyContext.Get(); ok {
 		window.SetKeyContext(context)
 	}
 
@@ -1232,10 +1314,11 @@ func (i *Interactivity) paintKeyboardListeners(window *Window, _ *App) {
 }
 
 func (i *Interactivity) paintHoverGroupHandler(window *Window, cx *App) {
-	groupHover := i.groupHoverStyle
-	if groupHover == nil {
+	ex := i.extra
+	if ex == nil || ex.groupHoverStyle == nil {
 		return
 	}
+	groupHover := ex.groupHoverStyle
 	groupHitbox, ok := GroupHitboxesGet(groupHover.Group, cx)
 	if !ok {
 		return
@@ -1251,11 +1334,12 @@ func (i *Interactivity) paintHoverGroupHandler(window *Window, cx *App) {
 }
 
 func (i *Interactivity) paintScrollListener(hitbox *Hitbox, style *Style, window *Window, _ *App) {
-	scrollOffset := i.scrollOffset
-	if scrollOffset == nil {
+	ex := i.extra
+	if ex == nil || ex.scrollOffset == nil {
 		return
 	}
-	ongoingScroll := i.ongoingScroll
+	scrollOffset := ex.scrollOffset
+	ongoingScroll := ex.ongoingScroll
 	overflow := style.Overflow
 	allowConcurrentScroll := style.AllowConcurrentScroll
 	restrictScrollToAxis := style.RestrictScrollToAxis
@@ -1317,22 +1401,35 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 	style := DefaultStyle()
 	style.Refine(&i.BaseStyle)
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok {
-		if i.inFocusStyle != nil && focusHandle.WithinFocused(window, cx) {
-			style.Refine(i.inFocusStyle)
+	ex := i.extra
+	if ex == nil {
+		if hitbox != nil {
+			if drag, ok := cx.activeDrag.Get(); ok {
+				style.MouseCursor = drag.CursorStyle
+			}
+		}
+		if elementState != nil && elementState.clickedState == nil {
+			elementState.clickedState = &ElementClickedState{}
+		}
+		return style
+	}
+
+	if focusHandle, ok := ex.trackedFocusHandle.Get(); ok {
+		if ex.inFocusStyle != nil && focusHandle.WithinFocused(window, cx) {
+			style.Refine(ex.inFocusStyle)
 		}
 
-		if i.focusStyle != nil && focusHandle.IsFocused(window) {
-			style.Refine(i.focusStyle)
+		if ex.focusStyle != nil && focusHandle.IsFocused(window) {
+			style.Refine(ex.focusStyle)
 		}
 
-		if i.focusVisibleStyle != nil && focusHandle.IsFocused(window) && window.LastInputWasKeyboard() {
-			style.Refine(i.focusVisibleStyle)
+		if ex.focusVisibleStyle != nil && focusHandle.IsFocused(window) && window.LastInputWasKeyboard() {
+			style.Refine(ex.focusVisibleStyle)
 		}
 	}
 
 	if !cx.HasActiveDrag() {
-		if groupHover := i.groupHoverStyle; groupHover != nil {
+		if groupHover := ex.groupHoverStyle; groupHover != nil {
 			isGroupHovered := false
 			if groupHitboxID, ok := GroupHitboxesGet(groupHover.Group, cx); ok {
 				isGroupHovered = !window.LastInputWasTouch() && groupHitboxID.IsHovered(window)
@@ -1345,7 +1442,7 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 			}
 		}
 
-		if i.hoverStyle != nil {
+		if ex.hoverStyle != nil {
 			isHovered := false
 			if hitbox != nil {
 				isHovered = !window.LastInputWasTouch() && hitbox.IsHovered(window)
@@ -1354,7 +1451,7 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 			}
 
 			if isHovered {
-				style.Refine(i.hoverStyle)
+				style.Refine(ex.hoverStyle)
 			}
 		}
 	}
@@ -1362,19 +1459,19 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 	if hitbox != nil {
 		if drag, ok := cx.activeDrag.Take().Get(); ok {
 			canDrop := true
-			if i.canDropPredicate != nil {
-				canDrop = i.canDropPredicate(drag.Value, window, cx)
+			if ex.canDropPredicate != nil {
+				canDrop = ex.canDropPredicate(drag.Value, window, cx)
 			}
 
 			if canDrop {
 				dragType := reflect.TypeOf(drag.Value)
-				for _, groupDragStyle := range i.groupDragOverStyles {
+				for _, groupDragStyle := range ex.groupDragOverStyles {
 					if groupHitboxID, ok := GroupHitboxesGet(groupDragStyle.style.Group, cx); ok && groupDragStyle.valueType == dragType && groupHitboxID.IsHovered(window) {
 						style.Refine(groupDragStyle.style.Style)
 					}
 				}
 
-				for _, dragOver := range i.dragOverStyles {
+				for _, dragOver := range ex.dragOverStyles {
 					if dragOver.valueType == dragType && hitbox.IsHovered(window) {
 						style.Refine(dragOver.style(drag.Value, window, cx))
 					}
@@ -1391,12 +1488,12 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 			elementState.clickedState = &ElementClickedState{}
 		}
 		clickedState := *elementState.clickedState
-		if clickedState.Group && i.groupActiveStyle != nil {
-			style.Refine(i.groupActiveStyle.Style)
+		if clickedState.Group && ex.groupActiveStyle != nil {
+			style.Refine(ex.groupActiveStyle.Style)
 		}
 
-		if i.activeStyle != nil && clickedState.Element {
-			style.Refine(i.activeStyle)
+		if ex.activeStyle != nil && clickedState.Element {
+			style.Refine(ex.activeStyle)
 		}
 	}
 
@@ -1404,91 +1501,97 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 }
 
 func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
-	if id, ok := i.aria.authorID.Get(); ok {
-		node.SetAuthorID(string(id))
+	ex := i.extra
+	if ex == nil {
+		return
 	}
-	if label, ok := i.aria.label.Get(); ok {
-		node.SetLabel(string(label))
+	if aria := ex.aria; aria != nil {
+		if id, ok := aria.authorID.Get(); ok {
+			node.SetAuthorID(string(id))
+		}
+		if label, ok := aria.label.Get(); ok {
+			node.SetLabel(string(label))
+		}
+		if description, ok := aria.description.Get(); ok {
+			node.SetDescription(string(description))
+		}
+		if keyshortcuts, ok := aria.keyshortcuts.Get(); ok {
+			node.SetKeyboardShortcut(string(keyshortcuts))
+		}
+		if selected, ok := aria.selected.Get(); ok {
+			node.SetSelected(selected)
+		}
+		if expanded, ok := aria.expanded.Get(); ok {
+			node.SetExpanded(expanded)
+		}
+		if toggled, ok := aria.toggled.Get(); ok {
+			node.SetToggled(toggled)
+		}
+		if disabled, ok := aria.disabled.Get(); ok && disabled {
+			node.SetDisabled()
+		}
+		if readOnly, ok := aria.readOnly.Get(); ok && readOnly {
+			node.SetReadOnly()
+		}
+		if modal, ok := aria.modal.Get(); ok && modal {
+			node.SetModal()
+		}
+		if live, ok := aria.live.Get(); ok {
+			node.SetLive(live)
+		}
+		if popup, ok := aria.hasPopup.Get(); ok {
+			node.SetHasPopup(popup)
+		}
+		if value, ok := aria.numericValue.Get(); ok {
+			node.SetNumericValue(value)
+		}
+		if value, ok := aria.minNumericValue.Get(); ok {
+			node.SetMinNumericValue(value)
+		}
+		if value, ok := aria.maxNumericValue.Get(); ok {
+			node.SetMaxNumericValue(value)
+		}
+		if step, ok := aria.numericValueStep.Get(); ok {
+			node.SetNumericValueStep(step)
+		}
+		if value, ok := aria.value.Get(); ok {
+			node.SetValue(string(value))
+		}
+		if placeholder, ok := aria.placeholder.Get(); ok {
+			node.SetPlaceholder(string(placeholder))
+		}
+		if orientation, ok := aria.orientation.Get(); ok {
+			node.SetOrientation(orientation)
+		}
+		if level, ok := aria.level.Get(); ok {
+			node.SetLevel(level)
+		}
+		if position, ok := aria.positionInSet.Get(); ok {
+			node.SetPositionInSet(position)
+		}
+		if size, ok := aria.sizeOfSet.Get(); ok {
+			node.SetSizeOfSet(size)
+		}
+		if index, ok := aria.rowIndex.Get(); ok {
+			node.SetRowIndex(index)
+		}
+		if index, ok := aria.columnIndex.Get(); ok {
+			node.SetColumnIndex(index)
+		}
+		if count, ok := aria.rowCount.Get(); ok {
+			node.SetRowCount(count)
+		}
+		if count, ok := aria.columnCount.Get(); ok {
+			node.SetColumnCount(count)
+		}
 	}
-	if description, ok := i.aria.description.Get(); ok {
-		node.SetDescription(string(description))
-	}
-	if keyshortcuts, ok := i.aria.keyshortcuts.Get(); ok {
-		node.SetKeyboardShortcut(string(keyshortcuts))
-	}
-	if selected, ok := i.aria.selected.Get(); ok {
-		node.SetSelected(selected)
-	}
-	if expanded, ok := i.aria.expanded.Get(); ok {
-		node.SetExpanded(expanded)
-	}
-	if toggled, ok := i.aria.toggled.Get(); ok {
-		node.SetToggled(toggled)
-	}
-	if disabled, ok := i.aria.disabled.Get(); ok && disabled {
-		node.SetDisabled()
-	}
-	if readOnly, ok := i.aria.readOnly.Get(); ok && readOnly {
-		node.SetReadOnly()
-	}
-	if modal, ok := i.aria.modal.Get(); ok && modal {
-		node.SetModal()
-	}
-	if live, ok := i.aria.live.Get(); ok {
-		node.SetLive(live)
-	}
-	if popup, ok := i.aria.hasPopup.Get(); ok {
-		node.SetHasPopup(popup)
-	}
-	if value, ok := i.aria.numericValue.Get(); ok {
-		node.SetNumericValue(value)
-	}
-	if value, ok := i.aria.minNumericValue.Get(); ok {
-		node.SetMinNumericValue(value)
-	}
-	if value, ok := i.aria.maxNumericValue.Get(); ok {
-		node.SetMaxNumericValue(value)
-	}
-	if step, ok := i.aria.numericValueStep.Get(); ok {
-		node.SetNumericValueStep(step)
-	}
-	if value, ok := i.aria.value.Get(); ok {
-		node.SetValue(string(value))
-	}
-	if placeholder, ok := i.aria.placeholder.Get(); ok {
-		node.SetPlaceholder(string(placeholder))
-	}
-	if orientation, ok := i.aria.orientation.Get(); ok {
-		node.SetOrientation(orientation)
-	}
-	if level, ok := i.aria.level.Get(); ok {
-		node.SetLevel(level)
-	}
-	if position, ok := i.aria.positionInSet.Get(); ok {
-		node.SetPositionInSet(position)
-	}
-	if size, ok := i.aria.sizeOfSet.Get(); ok {
-		node.SetSizeOfSet(size)
-	}
-	if index, ok := i.aria.rowIndex.Get(); ok {
-		node.SetRowIndex(index)
-	}
-	if index, ok := i.aria.columnIndex.Get(); ok {
-		node.SetColumnIndex(index)
-	}
-	if count, ok := i.aria.rowCount.Get(); ok {
-		node.SetRowCount(count)
-	}
-	if count, ok := i.aria.columnCount.Get(); ok {
-		node.SetColumnCount(count)
-	}
-	if len(i.clickListeners) != 0 {
+	if len(ex.clickListeners) != 0 {
 		node.AddAction(a11y.ActionClick)
 	}
-	if i.trackedFocusHandle.IsSome() || i.focusable {
+	if ex.trackedFocusHandle.IsSome() || ex.focusable {
 		node.AddAction(a11y.ActionFocus)
 	}
-	for _, entry := range i.a11yActionListeners {
+	for _, entry := range ex.a11yActionListeners {
 		node.AddAction(entry.action)
 	}
 }
