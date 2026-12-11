@@ -1,0 +1,136 @@
+{
+  "title": "gpui-go Wiki",
+  "repo": "megascan/gpui-go",
+  "repo_blob_base": "https://github.com/megascan/gpui-go/blob/dev",
+  "wiki_remote": "https://github.com/megascan/gpui-go.wiki.git",
+  "ignore": [
+    "docs/guide/README.md"
+  ],
+  "groups": [
+    "Tutorial",
+    "How-to guides",
+    "Explanation",
+    "Reference"
+  ],
+  "pages": [
+    {
+      "source": "docs/guide/getting-started.md",
+      "slug": "Getting-Started",
+      "title": "Getting started",
+      "group": "Tutorial",
+      "summary": "Build a counter app step by step."
+    },
+    {
+      "source": "docs/guide/elements-and-styling.md",
+      "slug": "Elements-and-Styling",
+      "title": "Elements and styling",
+      "group": "How-to guides",
+      "summary": "Layout, lengths, colors, hover styles, components, images, and animation."
+    },
+    {
+      "source": "docs/guide/actions-keymaps-focus.md",
+      "slug": "Actions-Keymaps-and-Focus",
+      "title": "Actions, keymaps and focus",
+      "group": "How-to guides",
+      "summary": "Keyboard input, key bindings, focus, and tab order."
+    },
+    {
+      "source": "docs/guide/async-and-tasks.md",
+      "slug": "Async-Work-and-Tasks",
+      "title": "Async work and tasks",
+      "group": "How-to guides",
+      "summary": "Timers, background work, and cancellation."
+    },
+    {
+      "source": "docs/guide/lists-and-scrolling.md",
+      "slug": "Lists-and-Scrolling",
+      "title": "Lists and scrolling",
+      "group": "How-to guides",
+      "summary": "Scrollable divs, uniform lists, and variable-height lists."
+    },
+    {
+      "source": "docs/guide/text-input.md",
+      "slug": "Text-Input",
+      "title": "Text input",
+      "group": "How-to guides",
+      "summary": "Single- and multi-line textinput.TextInput fields, events, keys, styling, and IME."
+    },
+    {
+      "source": "docs/guide/slider.md",
+      "slug": "Slider",
+      "title": "Slider",
+      "group": "How-to guides",
+      "summary": "Multi-thumb horizontal slider with swap, push, and stop rules."
+    },
+    {
+      "source": "docs/guide/ui-primitives.md",
+      "slug": "UI-Primitives",
+      "title": "UI primitives",
+      "group": "How-to guides",
+      "summary": "Unstyled accessible Button, Checkbox, Switch, Scrollbar, Tooltip, and VirtualGrid primitives."
+    },
+    {
+      "source": "docs/guide/testing.md",
+      "slug": "Testing",
+      "title": "Testing",
+      "group": "How-to guides",
+      "summary": "Test apps, simulated input, fake clock, seeds, and leak detection."
+    },
+    {
+      "source": "docs/guide/platforms.md",
+      "slug": "Platforms",
+      "title": "Platforms",
+      "group": "How-to guides",
+      "summary": "Linux (Wayland and X11), macOS, Windows, web, and iOS requirements and known limits."
+    },
+    {
+      "source": "docs/guide/concepts.md",
+      "slug": "Concepts",
+      "title": "Concepts",
+      "group": "Explanation",
+      "summary": "Entities, contexts, the effect queue, the render cycle, Release, and Drop."
+    },
+    {
+      "source": "docs/guide/from-rust-gpui.md",
+      "slug": "Coming-from-Rust-GPUI",
+      "title": "Coming from Rust GPUI",
+      "group": "Explanation",
+      "summary": "How the Rust GPUI API maps to Go and the numbered deviations."
+    },
+    {
+      "source": "docs/guide/pitfalls.md",
+      "slug": "Pitfalls",
+      "title": "Pitfalls",
+      "group": "Explanation",
+      "summary": "Common mistakes and their fixes."
+    },
+    {
+      "source": "docs/contexts.md",
+      "slug": "Contexts",
+      "title": "Contexts",
+      "group": "Reference",
+      "summary": "Background reference on GPUI contexts."
+    },
+    {
+      "source": "docs/key-dispatch.md",
+      "slug": "Key-Dispatch",
+      "title": "Key dispatch",
+      "group": "Reference",
+      "summary": "Background reference on key event dispatch."
+    },
+    {
+      "source": "docs/ownership-and-data-flow.md",
+      "slug": "Ownership-and-Data-Flow",
+      "title": "Ownership and data flow",
+      "group": "Reference",
+      "summary": "Background reference on entity ownership and data flow."
+    },
+    {
+      "source": "docs/accessibility.md",
+      "slug": "Accessibility",
+      "title": "Accessibility",
+      "group": "Reference",
+      "summary": "Background reference on accessibility in GPUI."
+    }
+  ]
+}

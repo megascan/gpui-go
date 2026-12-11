@@ -102,9 +102,18 @@ go run ./examples/uniform_list
 
 - [Getting started](docs/guide/getting-started.md): build a counter app step by step.
 - [The guide](docs/guide/README.md): styling, actions and focus, async work, lists, testing, platforms, concepts and common pitfalls.
+- [GitHub Wiki](https://github.com/megascan/gpui-go/wiki): generated from `docs/` via `docs/wiki-manifest.json`.
 - [API reference](https://pkg.go.dev/github.com/megascan/gpui-go) on pkg.go.dev.
 
 The code in the guide is compiled and tested as part of the repo.
+
+To validate documentation links and preview or publish wiki updates locally (including while GitHub Actions is blocked by [`CI-BILLING`](TECH_DEBT.md#ci-billing)):
+
+```sh
+go run ./internal/cmd/wikisync -check
+go run ./internal/cmd/wikisync -dry-run
+go run ./internal/cmd/wikisync -push
+```
 
 ## Parity with upstream
 
