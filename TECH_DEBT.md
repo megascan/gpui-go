@@ -813,7 +813,7 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 - internal/cmd/shoot builds on Windows/js only as a stub that exits 1 (main_unsupported.go) so the cross-vets pass.
 
 ## PENDING-REAL-OS-TESTS
-M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
+M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS, iOS and Web (`GOOS=js`) are verified only by cross vet + `go test -c` (not yet run on a Mac, iOS simulator/device, or in a browser). Windows has been run natively on Windows 11 (x64; see [WIN-REAL](#win-real) for confirmed items and remaining gaps) and under Wine (see [WINE-TEST](#wine-test)), while Windows CI runs remain blocked. Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
 
 ## SEC-PLAUSIBLE (security sweep round 1, code fixes landed; needs real Windows/macOS host confirmation)
 SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windows UNC/device/URL blocks + macOS `OpenWithSystem` checks via `internal/urlcheck`), SEC-042 (`LOAD_LIBRARY_SEARCH_SYSTEM32`), SEC-043 (UIA COM `defer recover()`), and SEC-088 (Windows clipboard image decode budget) are implemented and unit/WASM/Wine-verified. Post-fix real-host verification (Procmon/Responder + live UIA client + macOS/iOS OpenURL) remains tracked in `docs/port/OWNER-CHECKS.md`.
