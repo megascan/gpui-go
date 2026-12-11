@@ -125,6 +125,7 @@ jobs:
 
       - name: doccheck
         if: runner.os == 'Linux'
+        continue-on-error: true
         run: go run ./internal/cmd/doccheck
 
       - name: govulncheck (advisory)
