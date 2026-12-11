@@ -5,10 +5,12 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 var (
-	kernel32                      = syscall.NewLazyDLL("kernel32.dll")
+	kernel32                      = windows.NewLazySystemDLL("kernel32.dll")
 	procQueryPerformanceCounter   = kernel32.NewProc("QueryPerformanceCounter")
 	procQueryPerformanceFrequency = kernel32.NewProc("QueryPerformanceFrequency")
 )

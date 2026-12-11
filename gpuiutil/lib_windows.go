@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const createNoWindow uint32 = 0x0800_0000
@@ -120,12 +122,25 @@ func findPwshInDotnetTools() (string, bool) {
 	return pwshExe, isFile(pwshExe)
 }
 
-func findWindowsPowershell() (string, bool) {
+var getSystemDirectory = windows.GetSystemDirectory
+
+func windowsSystemDir() (string, bool) {
+	if systemDir, err := getSystemDirectory(); err == nil && systemDir != "" {
+		return systemDir, true
+	}
 	systemRoot, ok := os.LookupEnv("SystemRoot")
+	if !ok || systemRoot == "" {
+		return "", false
+	}
+	return filepath.Join(systemRoot, "System32"), true
+}
+
+func findWindowsPowershell() (string, bool) {
+	systemDir, ok := windowsSystemDir()
 	if !ok {
 		return "", false
 	}
-	powershell := filepath.Join(systemRoot, "System32\\WindowsPowerShell\\v1.0\\powershell.exe")
+	powershell := filepath.Join(systemDir, "WindowsPowerShell\\v1.0\\powershell.exe")
 	return powershell, isFile(powershell)
 }
 
@@ -139,7 +154,7 @@ func isFile(p string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-var powershell = sync.OnceValues(func() (string, bool) {
+func findPowershell() (string, bool) {
 	locations := []func() (string, bool){
 		func() (string, bool) { return findPwshInProgramfiles(false, false) },
 		func() (string, bool) { return findPwshInProgramfiles(true, false) },
@@ -147,11 +162,11 @@ var powershell = sync.OnceValues(func() (string, bool) {
 		func() (string, bool) { return findPwshInProgramfiles(false, true) },
 		func() (string, bool) { return findPwshInMsix(true) },
 		func() (string, bool) { return findPwshInProgramfiles(true, true) },
+		findWindowsPowershell,
 		findPwshInScoop,
 		findPwshInDotnetTools,
 		func() (string, bool) { return whichGlobal("pwsh.exe") },
 		func() (string, bool) { return whichGlobal("powershell.exe") },
-		findWindowsPowershell,
 	}
 	for _, f := range locations {
 		if p, ok := f(); ok {
@@ -161,7 +176,9 @@ var powershell = sync.OnceValues(func() (string, bool) {
 		}
 	}
 	return "", false
-})
+}
+
+var powershell = sync.OnceValues(findPowershell)
 
 // GetPowershell returns the path of the preferred PowerShell executable.
 func GetPowershell() (string, bool) {

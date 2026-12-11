@@ -4,6 +4,8 @@ import (
 	"os/exec"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // PlatformScreenCaptureFrame is the frame type of the scap screen-capture back end.
@@ -16,7 +18,7 @@ type GraphicalEnvironment struct {
 	SessionID Option[uint32]
 }
 
-var procProcessIDToSessionID = syscall.NewLazyDLL("kernel32.dll").NewProc("ProcessIdToSessionId")
+var procProcessIDToSessionID = windows.NewLazySystemDLL("kernel32.dll").NewProc("ProcessIdToSessionId")
 
 // GraphicalEnvironmentDetect returns the environment of this process's session.
 func GraphicalEnvironmentDetect() GraphicalEnvironment {
