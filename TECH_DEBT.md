@@ -117,8 +117,6 @@ With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 
 ## M0-EXIT-OPEN
 
 - `Point[T].GoString` prints large floats as `3.4028235e+38`; Rust `{:?}` prints `3.4028235e38` (M0-scene handoff). Cosmetic, only visible in log output.
-- docs/api-contracts.md is stale against the ported code (handoffs of M0-contracts, M0-app-core, M0-app-effects, M0-profiler-core, M0-div-paint list the corrections: DESIGN 6.2 primitives superseded by api-contracts section 2, Spawn/WithWindow/Observe/ToAsync/ForegroundExecutor ownership, stubs.go now holding the journal no-op stubs, the WrappedLine and windowA11y stub list). The file has no owner after M0; update it in the next docs pass.
-- DESIGN 5.2 Drop table additions requested by M0-test-contexts: `HeadlessAppContext` -> `Close`; Go-only `Close` on `TestApp`, `VisualTestAppContext`, `TestAppContextSingle`. Also not listed: `ElementInputHandler.Release` (frames release input handlers), `FallbackPromptRenderer.Drop` (releases its focus handle), `Window.drop` (root, prompt, both frames, the platform input handler and the a11y channels, run when app.go removes the window and at shutdown / test teardown), `ElementStateDropper` / `Window.DeferFrameDrop`, and `ListState.Release`. `RendezvousReceiver` has no exported `Close`: the rendezvous is internal to `scheduler.Task` and ends with the task.
 
 ## STAGE-DEBT
 
