@@ -106,9 +106,11 @@ func New(h Handle, opts Options) *gpui.Stateful[*gpui.Div] {
 		el := gpui.NewDiv().ID("pinned").W(vp.Size.Width).BlockMouseExceptScroll().Child(sections[pin.Section].Header(true)).IntoAnyElement()
 		mask := gpui.Some(gpui.ContentMask[gpui.Pixels]{Bounds: vp})
 		window.WithContentMask(mask, func(window *gpui.Window) struct{} {
-			space := gpui.SizeOf[gpui.AvailableSpace]{Width: gpui.AvailableSpaceDefinite(vp.Size.Width), Height: gpui.AvailableSpaceMinContent()}
-			el.PrepaintAsRoot(gpui.NewPoint(vp.Left(), vp.Top()+pin.Y), space, window, cx)
-			return struct{}{}
+			return window.WithPresentationOnly(func(window *gpui.Window) struct{} {
+				space := gpui.SizeOf[gpui.AvailableSpace]{Width: gpui.AvailableSpaceDefinite(vp.Size.Width), Height: gpui.AvailableSpaceMinContent()}
+				el.PrepaintAsRoot(gpui.NewPoint(vp.Left(), vp.Top()+pin.Y), space, window, cx)
+				return struct{}{}
+			})
 		})
 		return &pinnedHeader{el: el, mask: mask}
 	}, func(_ gpui.Bounds[gpui.Pixels], p *pinnedHeader, window *gpui.Window, cx *gpui.App) {
@@ -116,8 +118,10 @@ func New(h Handle, opts Options) *gpui.Stateful[*gpui.Div] {
 			return
 		}
 		window.WithContentMask(p.mask, func(window *gpui.Window) struct{} {
-			p.el.Paint(window, cx)
-			return struct{}{}
+			return window.WithPresentationOnly(func(window *gpui.Window) struct{} {
+				p.el.Paint(window, cx)
+				return struct{}{}
+			})
 		})
 	}).Absolute().Inset0()
 	return gpui.NewDiv().ID(opts.ID).Relative().OverflowHidden().Child(list).Child(overlay)
