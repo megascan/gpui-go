@@ -52,15 +52,73 @@ type goFile struct {
 	ast  *ast.File
 }
 
+// AppliedExemption records a lint rule exemption that matched a file during LintReport.
+type AppliedExemption struct {
+	Rule   string
+	Path   string
+	File   string
+	Reason string
+}
+
+type lintExemptionKey struct {
+	rule string
+	path string
+}
+
+type lintExemption struct {
+	prefix bool
+	reason string
+}
+
+var lintExemptions = map[lintExemptionKey]lintExemption{
+	{rule: "cgo", path: "render/wgpu"}:                                            {prefix: true, reason: "wgpu-native C bindings (DESIGN section 4)"},
+	{rule: "cgo", path: "internal/cmd/wlspike"}:                                   {prefix: true, reason: "Wayland spike tool (DESIGN section 4)"},
+	{rule: "cgo", path: "examples/ios_ios"}:                                       {prefix: true, reason: "cgo //export gpui_ios_main entry point for Xcode iOS wrapper"},
+	{rule: "lock-os-thread", path: "internal/linux/wl/display.go"}:                {reason: "pin OS thread around Wayland C call to read thread-local errno"},
+	{rule: "lock-os-thread", path: "platform/macos/system_notifications.go"}:      {reason: "pin notification worker goroutine to OS thread for Objective-C autorelease pool"},
+	{rule: "lock-os-thread", path: "platform/windows/dispatcher_test.go"}:         {reason: "Windows message-loop dispatcher tests require a pinned OS thread"},
+	{rule: "lock-os-thread", path: "platform/ios/integration_text_input_test.go"}: {reason: "iOS text input integration test requires a pinned OS thread"},
+	{rule: "lock-os-thread", path: "a11y/windows/mod_test.go"}:                    {reason: "Windows UIA COM apartment tests require a pinned OS thread"},
+	{rule: "lock-os-thread", path: "a11y/windows/subclassed_test.go"}:             {reason: "Windows subclassed HWND UIA tests require a pinned OS thread"},
+}
+
+func matchExemption(rule, dir, relFile string) (AppliedExemption, bool) {
+	if ex, ok := lintExemptions[lintExemptionKey{rule: rule, path: relFile}]; ok && !ex.prefix {
+		return AppliedExemption{Rule: rule, Path: relFile, File: relFile, Reason: ex.reason}, true
+	}
+	for k, ex := range lintExemptions {
+		if k.rule == rule && ex.prefix && under(dir, k.path) {
+			return AppliedExemption{Rule: rule, Path: k.path, File: relFile, Reason: ex.reason}, true
+		}
+	}
+	return AppliedExemption{}, false
+}
+
+// Lint checks DESIGN section 4 import rules, cgo confinement, comments and mixin shadowing.
 func Lint(root string) ([]Problem, error) {
+	probs, _, err := LintReport(root)
+	return probs, err
+}
+
+// LintReport runs Lint and also returns the reason-annotated exemptions applied during the run.
+func LintReport(root string) ([]Problem, []AppliedExemption, error) {
 	var probs []Problem
+	var applied []AppliedExemption
+	seenEx := map[string]bool{}
+	recordEx := func(ex AppliedExemption) {
+		key := ex.Rule + "\x00" + ex.File
+		if !seenEx[key] {
+			seenEx[key] = true
+			applied = append(applied, ex)
+		}
+	}
 	module, err := modulePath(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dirs, dirProblems, err := walkDirs(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	probs = append(probs, dirProblems...)
 	fset := token.NewFileSet()
@@ -72,11 +130,11 @@ func Lint(root string) ([]Problem, error) {
 	}
 	mixinMethods, err := mixinMethodSet(root, byDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, d := range dirs {
 		for _, f := range byDir[d] {
-			probs = append(probs, lintFile(root, module, d, f, fset)...)
+			probs = append(probs, lintFile(root, module, d, f, fset, recordEx)...)
 		}
 		probs = append(probs, lintDirConstraint(root, d, byDir[d])...)
 		probs = append(probs, lintMixins(d, byDir[d], mixinMethods)...)
@@ -87,7 +145,13 @@ func Lint(root string) ([]Problem, error) {
 		}
 		return probs[i].Line < probs[j].Line
 	})
-	return probs, nil
+	sort.SliceStable(applied, func(i, j int) bool {
+		if applied[i].Rule != applied[j].Rule {
+			return applied[i].Rule < applied[j].Rule
+		}
+		return applied[i].File < applied[j].File
+	})
+	return probs, applied, nil
 }
 
 func modulePath(root string) (string, error) {
@@ -208,7 +272,7 @@ func disallowed(f *goFile, allowed []string) []string {
 	return bad
 }
 
-func lintFile(root, module, dir string, f *goFile, fset *token.FileSet) []Problem {
+func lintFile(root, module, dir string, f *goFile, fset *token.FileSet, recordEx func(AppliedExemption)) []Problem {
 	var probs []Problem
 	relFile := filepath.ToSlash(filepath.Join(dir, f.name))
 	add := func(pos token.Pos, msg string) {
@@ -219,7 +283,9 @@ func lintFile(root, module, dir string, f *goFile, fset *token.FileSet) []Proble
 		p, _ := strconv.Unquote(imp.Path.Value)
 		switch {
 		case p == "C":
-			if !strings.HasPrefix(dir, "render/wgpu") && !strings.HasPrefix(dir, "internal/cmd/wlspike") && !strings.HasPrefix(dir, "examples/ios_ios") {
+			if ex, ok := matchExemption("cgo", dir, relFile); ok {
+				recordEx(ex)
+			} else {
 				add(imp.Pos(), `cgo ("C") is only allowed under render/wgpu, internal/cmd/wlspike and examples/ios_ios`)
 			}
 		case strings.HasPrefix(p, module+"/"):
@@ -244,7 +310,7 @@ func lintFile(root, module, dir string, f *goFile, fset *token.FileSet) []Proble
 			}
 		}
 	}
-	probs = append(probs, lintLockThread(dir, f, fset, relFile)...)
+	probs = append(probs, lintLockThread(dir, f, fset, relFile, recordEx)...)
 	probs = append(probs, lintComments(f.ast, fset, relFile)...)
 	return probs
 }
@@ -282,13 +348,8 @@ func lintDirConstraint(root, dir string, files []*goFile) []Problem {
 	return probs
 }
 
-var lockThreadAllowed = map[string]bool{
-	"internal/linux/wl/display.go":           true,
-	"platform/macos/system_notifications.go": true,
-}
-
-func lintLockThread(dir string, f *goFile, fset *token.FileSet, relFile string) []Problem {
-	if dir == "platform" || strings.HasSuffix(relFile, "_test.go") || lockThreadAllowed[relFile] {
+func lintLockThread(dir string, f *goFile, fset *token.FileSet, relFile string, recordEx func(AppliedExemption)) []Problem {
+	if dir == "platform" {
 		return nil
 	}
 	var probs []Problem
@@ -298,6 +359,10 @@ func lintLockThread(dir string, f *goFile, fset *token.FileSet, relFile string) 
 			return true
 		}
 		if id, ok := sel.X.(*ast.Ident); ok && id.Name == "runtime" {
+			if ex, exempt := matchExemption("lock-os-thread", dir, relFile); exempt {
+				recordEx(ex)
+				return true
+			}
 			probs = append(probs, Problem{File: relFile, Line: fset.Position(sel.Pos()).Line, Msg: "runtime.LockOSThread is called only from package platform"})
 		}
 		return true
