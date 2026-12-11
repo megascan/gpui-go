@@ -4,7 +4,7 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 
 ## Stack
 - Module `github.com/megascan/gpui-go`, Go 1.27 (go line 1.27.3, forced by xo/okage). Apache-2.0 (LICENSE, NOTICE).
-- Deps (pinned, never add/upgrade, never `go get`/`go mod tidy`/`go install`): purego v0.11.3, oliverbestmann/webgpu v1.38.1 (wgpu-native v29), go-text/typesetting v0.3.5, xo/okage v0.20.1, jezek/xgb v1.3.1, jezek/xgbutil, godbus/dbus/v5 v5.2.4, x/image v0.48.0, x/sys v0.50.0, gen2brain/avif v0.6.0. `internal/deps` (`//go:build deps`) blank-imports them.
+- Deps (pinned, never add/upgrade, never `go get`/`go mod tidy`/`go install`): purego v0.11.3, oliverbestmann/webgpu v1.38.1 (wgpu-native v29), go-text/typesetting v0.3.5, xo/okage v0.24.2, jezek/xgb v1.3.1, jezek/xgbutil, godbus/dbus/v5 v5.2.4, x/image v0.48.0, x/sys v0.50.0, gen2brain/avif v0.6.0. `internal/deps` (`//go:build deps`) blank-imports them.
 - Linux: Wayland via libwayland-client + purego (wlgen wrappers), X11 via xgb; render/wgpu (cgo, `linux || js`); text/gotext. macOS/iOS: objc via purego + Metal. Windows: COM + D3D11 + DirectWrite. Web: js/wasm, WebGPU with WebGL2 fallback.
 
 ## Docs (binding, read before work)
