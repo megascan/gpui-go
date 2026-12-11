@@ -75,7 +75,6 @@ Package textinput (Go-only, no upstream file) remaining limits:
 - ReduceMotion OS feed is verified on Linux (portal + GNOME fallback) only; Windows `SPI_GETCLIENTAREAANIMATION` + `WM_SETTINGCHANGE`, macOS `accessibilityDisplayShouldReduceMotion` observer and web `matchMedia` need a real host.
 - D-SHADOWCLIP shader edits: WGSL translated by glslgen/naga and verified on Vulkan (examples/motion screenshot), WebGL GLSL and HLSL (`glslangValidator -V -D`) compile; Metal is uncompiled until a macOS host or CI builds it.
 - D-ELEMENTTRANSFORM: `Deferred` children, native views and listeners that test layout bounds instead of a hitbox are not transformed; non-uniform scale scales radii and blur by the smaller factor; no rotation. Anchored tooltip placement uses the untransformed element bounds.
-- D-PRESENCE: `InteractiveText` and other custom elements that do not check `Window.IsInert` still take input while exiting.
 
 ## L-WGPUVER
 
@@ -836,7 +835,6 @@ Details and repros are in docs/security/LEDGER.md. None crosses a trust boundary
 ## FOCUS-LAYOUT
 
 From feat/focus-layout (Elf feedback #7, #10, #11, #15, #16, #22, #23, #24, #25):
-- D-TABNAV runs only on the direct dispatch path. A Tab that was held as a pending multi-keystroke prefix and later replayed (`replayPendingInput`) does not fall back to focus traversal.
 - D-FOCUSREVEAL adjusts containers that scroll through `Interactivity.scrollOffset` (divs, `UniformList`) and `List` (visible clipped rows and `SpliceFocusable` items); unrendered non-focusable rows of either list cannot be revealed. Each focusable inside a scroller clones the scroller chain per frame (one small allocation); fold into a frame arena if it shows in profiles.
 - D-FOCUSREVEAL: an element focused before it was ever painted is revealed one frame late (one frame drawn at the old offset).
 - D-RESIZEDONE resolves on the next content-size change from any cause; a user drag racing a programmatic resize can resolve it with the dragged size. Only the test platform was exercised here; confirm on real Wayland (floating and tiled Hyprland), X11 and Windows.
