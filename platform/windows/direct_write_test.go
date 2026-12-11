@@ -12,6 +12,7 @@ import (
 
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/win/dwrite"
+	"github.com/megascan/gpui-go/internal/win/wintest"
 )
 
 func absPx(p gpui.Pixels) gpui.Pixels {
@@ -25,10 +26,23 @@ func newTestDirectWriteTextSystem(t *testing.T) *directWriteTextSystem {
 	t.Helper()
 	platformTextSystem, err := newDirectWriteTextSystem()
 	if err != nil {
+		wintest.SkipIfWineNotImpl(t, err, "DirectWriteTextSystem::new")
 		t.Fatalf("DirectWriteTextSystem::new: %v", err)
 	}
 	t.Cleanup(platformTextSystem.Close)
 	return platformTextSystem
+}
+
+func requireDirectWriteFont(t *testing.T, platformTextSystem *directWriteTextSystem, family string) gpui.FontID {
+	t.Helper()
+	fontID, err := platformTextSystem.FontID(gpui.NewFont(gpui.SharedString(family)))
+	if err != nil {
+		if wintest.IsWine() {
+			t.Skipf("skipping under Wine: DirectWrite font %q unavailable (Wine DirectWrite GetMatchingFonts/font set limitation): %v", family, err)
+		}
+		t.Fatalf("DirectWrite font %q unavailable: %v", family, err)
+	}
+	return fontID
 }
 
 func TestDirectWrite_TabsPreserveNativeAdvancesAndCursor(t *testing.T) {
@@ -36,10 +50,7 @@ func TestDirectWrite_TabsPreserveNativeAdvancesAndCursor(t *testing.T) {
 	textSystem := gpui.NewWindowTextSystem(gpui.NewTextSystem(platformTextSystem))
 	for _, family := range []string{"Consolas", "Segoe UI"} {
 		font := gpui.NewFont(gpui.SharedString(family))
-		fontID, err := platformTextSystem.FontID(font)
-		if err != nil {
-			t.Fatal(err)
-		}
+		fontID := requireDirectWriteFont(t, platformTextSystem, family)
 		for _, fontSize := range []gpui.Pixels{gpui.Px(12.0), gpui.Px(16.0)} {
 			platformTextSystem.mu.RLock()
 			info := &platformTextSystem.state.fonts[fontID]
@@ -146,9 +157,7 @@ func TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor(t *testi
 func checkUnicodeSeparatorCursor(t *testing.T, separator rune) {
 	platformTextSystem := newTestDirectWriteTextSystem(t)
 	font := gpui.NewFont("Segoe UI")
-	if _, err := platformTextSystem.FontID(font); err != nil {
-		t.Fatal(err)
-	}
+	_ = requireDirectWriteFont(t, platformTextSystem, "Segoe UI")
 	textSystem := gpui.NewWindowTextSystem(gpui.NewTextSystem(platformTextSystem))
 
 	sep := string(separator)
