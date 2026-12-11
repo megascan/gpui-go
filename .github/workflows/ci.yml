@@ -77,6 +77,24 @@ jobs:
         if: runner.os == 'macOS' || runner.os == 'Windows'
         run: go build -o /dev/null ./examples/...
 
+      - name: iOS vet, test build, and simulator build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sdk_path="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          clang="$(xcrun --sdk iphonesimulator --find clang)"
+          target="arm64-apple-ios15.0-simulator"
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="$clang" \
+            CGO_CFLAGS="-isysroot $sdk_path -target $target" \
+            CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
+            go vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="$clang" \
+            CGO_CFLAGS="-isysroot $sdk_path -target $target" \
+            CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
+            go test -c -o /dev/null ./platform/ios/...
+          GPUI_TARGET_DIR="${RUNNER_TEMP:-/tmp}/gpui-ios-target" bash examples/ios_ios/build-simulator.sh
+
       - name: go test (Linux, Xvfb, private bus)
         if: runner.os == 'Linux'
         env:
@@ -91,6 +109,12 @@ jobs:
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./...
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go test -c -o /dev/null ./...
           done
+
+      - name: iOS vet and test build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh docs/port/ios-vet.sh vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
+          sh docs/port/ios-vet.sh test ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
 
       - name: wasm tests
         if: runner.os == 'Linux'
