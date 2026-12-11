@@ -170,3 +170,48 @@ func TestLint_DocsCaseCollision(t *testing.T) {
 		t.Fatalf("want case problem, got %v", probs)
 	}
 }
+
+func TestLint_LockOSThreadTestExemptions(t *testing.T) {
+	const lockTest = "package x\n\nimport \"runtime\"\n\nfunc f() { runtime.LockOSThread() }\n"
+
+	probs := lintTree(t, map[string]string{
+		"other/foo_test.go": lockTest,
+	})
+	if !hasProblem(probs, "runtime.LockOSThread is called only from package platform") {
+		t.Fatalf("unlisted *_test.go calling LockOSThread must fail, got %v", probs)
+	}
+
+	allowedFiles := map[string]string{
+		"platform/windows/dispatcher_test.go":         "//go:build windows\n\n" + lockTest,
+		"platform/ios/integration_text_input_test.go": "//go:build ios || darwin\n\n" + lockTest,
+		"a11y/windows/mod_test.go":                    lockTest,
+		"a11y/windows/subclassed_test.go":             lockTest,
+		"internal/linux/wl/display.go":                "//go:build linux\n\n" + lockTest,
+		"platform/macos/system_notifications.go":      "//go:build darwin && !ios\n\n" + lockTest,
+		"examples/ios_ios/export.go":                  "//go:build ios && cgo\n\npackage main\n\nimport \"C\"\n",
+	}
+	root := t.TempDir()
+	tree := map[string]string{
+		"go.mod":                              "module example.com/m\n\ngo 1.27\n",
+		"docs/port/parity/styled-methods.tsv": "# rust_method\tgo_method\tmacro\tsource\nw_0p5\tW0p5\tstyle_helpers\tstyles.rs:1\n",
+	}
+	for k, v := range allowedFiles {
+		tree[k] = v
+	}
+	writeTree(t, root, tree)
+	probs, applied, err := LintReport(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 0 {
+		t.Fatalf("allowlisted files must pass lint, got %v", probs)
+	}
+	if len(applied) != len(allowedFiles) {
+		t.Fatalf("want %d applied exemptions, got %d: %+v", len(allowedFiles), len(applied), applied)
+	}
+	for _, ex := range applied {
+		if ex.Reason == "" {
+			t.Errorf("exemption %+v has empty reason", ex)
+		}
+	}
+}

@@ -26,11 +26,14 @@ var scannedKinds = map[string]bool{
 
 // Report is the comparison of a scan with the matrix.
 type Report struct {
-	Missing  []Item
-	Gone     []matrix.Row
-	NoFile   []matrix.Row
-	Styles   []string
-	Problems []string
+	Missing                 []Item
+	Gone                    []matrix.Row
+	NoFile                  []matrix.Row
+	Styles                  []string
+	Problems                []string
+	SkippedExternalHeadings int
+	SkippedProptestRows     int
+	SkippedDescriptiveRows  int
 }
 
 type key struct {
@@ -47,6 +50,7 @@ func Compare(res *Result, m *matrix.Matrix, styled map[string]bool, areas []stri
 	}
 	headings := map[string]bool{}
 	rows := map[key]int{}
+	skippedExt := map[string]bool{}
 	var rep Report
 	for _, a := range m.Areas {
 		if strings.HasPrefix(a.Name, "ext-") {
@@ -62,7 +66,9 @@ func Compare(res *Result, m *matrix.Matrix, styled map[string]bool, areas []stri
 				continue
 			}
 			if !res.Files[r.Heading] {
-				if strings.HasSuffix(r.Heading, ".rs") && !externalCrateHeading.MatchString(r.Heading) {
+				if externalCrateHeading.MatchString(r.Heading) {
+					skippedExt[r.Heading] = true
+				} else if strings.HasSuffix(r.Heading, ".rs") {
 					rep.NoFile = append(rep.NoFile, r)
 				}
 				continue
@@ -70,7 +76,12 @@ func Compare(res *Result, m *matrix.Matrix, styled map[string]bool, areas []stri
 			if !r.Test && !scannedKinds[r.Kind] {
 				continue
 			}
-			if r.Kind == "proptest" || strings.ContainsAny(r.Name, " (!") {
+			if r.Kind == "proptest" {
+				rep.SkippedProptestRows++
+				continue
+			}
+			if strings.ContainsAny(r.Name, " (!") {
+				rep.SkippedDescriptiveRows++
 				continue
 			}
 			if !declared(res.Decls[r.Heading], r.Name) {
@@ -78,6 +89,7 @@ func Compare(res *Result, m *matrix.Matrix, styled map[string]bool, areas []stri
 			}
 		}
 	}
+	rep.SkippedExternalHeadings = len(skippedExt)
 	seen := map[key]int{}
 	for _, it := range res.Items {
 		if len(want) > 0 && !headings[it.File] {
@@ -111,35 +123,12 @@ func declared(decls map[string]bool, name string) bool {
 
 // Rescan scans root/_ref, prints totals and warnings to w, and fails when the matrix misses scanned items or
 // lists items that are gone upstream.
-func Rescan(root string, m *matrix.Matrix, w io.Writer) error {
+func Rescan(root string, m *matrix.Matrix, areas []string, w io.Writer) error {
 	res, err := Scan(filepath.Join(root, "_ref"))
 	if err != nil {
 		return err
 	}
-	return report(root, res, m, areasFromArgs(os.Args[1:]), w)
-}
-
-func areasFromArgs(args []string) []string {
-	var val string
-	for i := 0; i < len(args); i++ {
-		a := strings.TrimLeft(args[i], "-")
-		if !strings.HasPrefix(args[i], "-") {
-			continue
-		}
-		if a == "area" && i+1 < len(args) {
-			val = args[i+1]
-			i++
-		} else if v, ok := strings.CutPrefix(a, "area="); ok {
-			val = v
-		}
-	}
-	var out []string
-	for _, p := range strings.Split(val, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return report(root, res, m, areas, w)
 }
 
 func report(root string, res *Result, m *matrix.Matrix, areas []string, w io.Writer) error {
@@ -173,6 +162,15 @@ func report(root string, res *Result, m *matrix.Matrix, areas []string, w io.Wri
 		return err
 	}
 	rep := Compare(res, m, styled, areas)
+	if rep.SkippedExternalHeadings > 0 {
+		fmt.Fprintf(w, "warning: rescan skipped %d external crate heading(s)\n", rep.SkippedExternalHeadings)
+	}
+	if rep.SkippedProptestRows > 0 {
+		fmt.Fprintf(w, "warning: rescan skipped %d proptest row(s)\n", rep.SkippedProptestRows)
+	}
+	if rep.SkippedDescriptiveRows > 0 {
+		fmt.Fprintf(w, "warning: rescan skipped %d descriptive row name(s)\n", rep.SkippedDescriptiveRows)
+	}
 	for _, it := range rep.Missing {
 		rep.Problems = append(rep.Problems, fmt.Sprintf("_ref/%s:%d: %s %s `%s` has no matrix row", it.File, it.Line, it.Crate, kindLabel(it), it.Name))
 	}

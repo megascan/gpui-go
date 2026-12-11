@@ -271,12 +271,83 @@ func TestScan_RescanMatrix(t *testing.T) {
 	}
 }
 
-func TestScan_AreasFromArgs(t *testing.T) {
-	got := areasFromArgs([]string{"-rescan", "-area", "a, b", "-done", "x"})
-	if !slices.Equal(got, []string{"a", "b"}) {
-		t.Fatalf("got %q", got)
+func TestScan_CompareSkipWarnings(t *testing.T) {
+	res := &Result{
+		Files: map[string]bool{"c/src/lib.rs": true},
+		Decls: map[string]map[string]bool{"c/src/lib.rs": {"Foo": true}},
 	}
-	if got := areasFromArgs([]string{"--area=c"}); !slices.Equal(got, []string{"c"}) {
-		t.Fatalf("got %q", got)
+	m := &matrix.Matrix{Areas: []*matrix.Area{{Name: "a", Rows: []matrix.Row{
+		{Heading: "c/src/lib.rs", Name: "Foo", Kind: "struct"},
+		{Heading: "zeno-0.3.3/src/mask.rs", Name: "Mask", Kind: "struct"},
+		{Heading: "zeno-0.3.3/src/mask.rs", Name: "Mask::new", Kind: "assoc-fn"},
+		{Heading: "swash-0.2.10/src/scale.rs", Name: "Scale", Kind: "struct"},
+		{Heading: "c/src/lib.rs", Name: "prop_test_a", Kind: "proptest", Test: true},
+		{Heading: "c/src/lib.rs", Name: "descriptive row name", Kind: "fn"},
+		{Heading: "c/src/lib.rs", Name: "macro_call!(x)", Kind: "fn"},
+	}}}}
+	rep := Compare(res, m, nil, []string{"a"})
+	if len(rep.Gone) != 0 || len(rep.NoFile) != 0 {
+		t.Fatalf("unexpected errors: gone=%+v nofile=%+v", rep.Gone, rep.NoFile)
+	}
+	if rep.SkippedExternalHeadings != 2 {
+		t.Fatalf("SkippedExternalHeadings = %d, want 2", rep.SkippedExternalHeadings)
+	}
+	if rep.SkippedProptestRows != 1 {
+		t.Fatalf("SkippedProptestRows = %d, want 1", rep.SkippedProptestRows)
+	}
+	if rep.SkippedDescriptiveRows != 2 {
+		t.Fatalf("SkippedDescriptiveRows = %d, want 2", rep.SkippedDescriptiveRows)
+	}
+}
+
+func TestScan_ReportPrintsSkipWarningsAndUsesAreas(t *testing.T) {
+	root := t.TempDir()
+	parity := "# Parity\n\n## 2. Totals\n\n| Crate | Files | LOC | Public items | Tests |\n|---|---|---|---|---|\n| c | 1 | 1 | 1 | 0 |\n"
+	if err := os.MkdirAll(filepath.Join(root, "docs", "port", "parity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, matrix.ParityFile), []byte(parity), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, matrix.StyledTSV), []byte("# header\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := &Result{
+		Crates: map[string]Totals{"c": {Files: 1, LOC: 1, Items: 1, Tests: 0}},
+		Items:  []Item{{Crate: "c", File: "c/src/lib.rs", Name: "Foo", Kind: "struct"}},
+		Files:  map[string]bool{"c/src/lib.rs": true},
+		Decls:  map[string]map[string]bool{"c/src/lib.rs": {"Foo": true}},
+	}
+	m := &matrix.Matrix{Areas: []*matrix.Area{
+		{Name: "a", Rows: []matrix.Row{
+			{Heading: "c/src/lib.rs", Name: "Foo", Kind: "struct"},
+			{Heading: "zeno-0.3.3/src/mask.rs", Name: "Mask", Kind: "struct"},
+			{Heading: "c/src/lib.rs", Name: "prop_a", Kind: "proptest", Test: true},
+			{Heading: "c/src/lib.rs", Name: "descriptive name", Kind: "fn"},
+		}},
+		{Name: "b", Rows: []matrix.Row{
+			{Heading: "c/src/lib.rs", Name: "GoneInB", Kind: "fn"},
+		}},
+	}}
+	var buf bytes.Buffer
+	if err := report(root, res, m, []string{"a"}, &buf); err != nil {
+		t.Fatalf("report failed: %v\n%s", err, buf.String())
+	}
+	out := buf.String()
+	for _, want := range []string{
+		"warning: rescan skipped 1 external crate heading(s)",
+		"warning: rescan skipped 1 proptest row(s)",
+		"warning: rescan skipped 1 descriptive row name(s)",
+		"paritycheck: rescan ok",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in output:\n%s", want, out)
+		}
+	}
+}
+
+func TestScan_RescannerRegisteredWithAreas(t *testing.T) {
+	if matrix.Rescanner == nil {
+		t.Fatal("matrix.Rescanner is nil")
 	}
 }
