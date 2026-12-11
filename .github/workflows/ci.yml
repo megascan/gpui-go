@@ -60,6 +60,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
             libvulkan1 libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+            glslang-tools \
             libpipewire-0.3-dev \
             xvfb dbus dbus-x11
 

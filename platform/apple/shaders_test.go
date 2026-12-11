@@ -3,6 +3,9 @@
 package apple
 
 import (
+	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +14,36 @@ import (
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/internal/shaderparity"
 )
+
+func isCI() bool {
+	v := strings.TrimSpace(os.Getenv("CI"))
+	return v != "" && !strings.EqualFold(v, "false") && v != "0"
+}
+
+func compileMetalOffline(tmpDir, source string) ([]byte, error) {
+	xcrun, err := exec.LookPath("xcrun")
+	if err != nil {
+		return nil, fmt.Errorf("xcrun not found in PATH: %w", err)
+	}
+	srcPath := filepath.Join(tmpDir, "shaders.metal")
+	if err := os.WriteFile(srcPath, []byte(source), 0o644); err != nil {
+		return nil, fmt.Errorf("writing stitched Metal source: %w", err)
+	}
+	airPath := filepath.Join(tmpDir, "shaders.air")
+	cmd := exec.Command(xcrun, "-sdk", "macosx", "metal", "-x", "metal", "-c", srcPath, "-o", airPath)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("xcrun -sdk macosx metal failed: %w\n%s", err, out)
+	}
+	air, err := os.ReadFile(airPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading compiled Metal AIR: %w", err)
+	}
+	if len(air) == 0 {
+		return nil, fmt.Errorf("xcrun -sdk macosx metal produced empty AIR output")
+	}
+	return air, nil
+}
 
 func TestShaders_MetalSourceMatchesUpstream(t *testing.T) {
 	if err := shaderparity.VerifyBytes(filepath.Join("..", ".."), "platform/apple/shaders.metal", []byte(shadersMetal)); err != nil {
@@ -28,13 +61,38 @@ func TestShaders_StitchedSourceLayout(t *testing.T) {
 	}
 }
 
+func TestShaders_CompileOfflineWithMetalCLI(t *testing.T) {
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		if isCI() {
+			t.Fatalf("xcrun not found in PATH (required in macOS CI): %v", err)
+		}
+		t.Skipf("xcrun not found in PATH: %v", err)
+	}
+	if _, err := compileMetalOffline(t.TempDir(), stitchedShaderSource()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestShaders_CompileAndResolveFunctions(t *testing.T) {
+	fallbackOrSkip := func(reason string) {
+		if isCI() {
+			if _, err := compileMetalOffline(t.TempDir(), stitchedShaderSource()); err != nil {
+				t.Fatalf("runtime Metal unavailable (%s) and offline xcrun compilation failed: %v", reason, err)
+			}
+			t.Logf("runtime Metal unavailable (%s); verified shaders via offline xcrun compilation", reason)
+			return
+		}
+		t.Skip(reason)
+	}
+
 	if err := mtl.Load(); err != nil {
-		t.Skipf("Metal unavailable: %v", err)
+		fallbackOrSkip(fmt.Sprintf("Metal unavailable: %v", err))
+		return
 	}
 	device, ok := mtl.CreateSystemDefaultDevice()
 	if !ok {
-		t.Skip("no Metal device")
+		fallbackOrSkip("no Metal device")
+		return
 	}
 	defer mtl.Release(device)
 	objc.AutoreleasePool(func() {
