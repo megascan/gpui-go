@@ -81,6 +81,11 @@ func Lint(root string) ([]Problem, error) {
 		probs = append(probs, lintDirConstraint(root, d, byDir[d])...)
 		probs = append(probs, lintMixins(d, byDir[d], mixinMethods)...)
 	}
+	contractProbs, err := lintAPIContracts(root, byDir)
+	if err != nil {
+		return nil, err
+	}
+	probs = append(probs, contractProbs...)
 	sort.SliceStable(probs, func(i, j int) bool {
 		if probs[i].File != probs[j].File {
 			return probs[i].File < probs[j].File
