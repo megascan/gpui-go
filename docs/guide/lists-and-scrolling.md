@@ -49,7 +49,7 @@ When focus moves while the last input was the keyboard (Tab, or `window.Focus` f
 - `ScrollPadding(gpui.Edges[gpui.Pixels]{Bottom: gpui.Px(24)})` on the scroll container keeps revealed elements clear of a fade or sticky footer over that edge.
 - `window.ScrollIntoView(handle)` does the same on demand for the element that tracks `handle` (`TrackFocus`), focused or not. An element not painted yet is revealed after the next frame.
 - `window.SetScrollFocusIntoView(false)` turns the automatic reveal off for a window.
-- `OverflowScroll` divs and `UniformList` are adjusted. A list row that is not rendered has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`). `List` (variable-height) is not adjusted.
+- `OverflowScroll` divs, `UniformList`, and variable-height `List` are all adjusted for focus reveal. `List` reveals clipped visible rows as well as offscreen rows registered with `SpliceFocusable`. An unrendered list row without `SpliceFocusable` has no bounds, so it is not a tab stop and cannot be revealed; scroll to it with the list's handle (`ScrollToItem`).
 
 ## Uniform lists
 
