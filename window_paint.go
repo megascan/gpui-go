@@ -2640,9 +2640,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 
 	scaleFactor := w.ScaleFactor()
 	path, contentMask := w.transformPath(path, w.ContentMask())
-	painted := NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()))
-	painted.paint.Aliased = w.elementAliased()
-	w.nextFrame.scene.insertPath(painted)
+	w.nextFrame.scene.paintPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()), w.elementAliased())
 }
 
 // PaintUnderline paints an underline into the scene for the next frame; call it only during

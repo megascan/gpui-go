@@ -47,7 +47,7 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 		other = append(other, fmt.Sprintf("%+v", underline))
 	}
 	for _, path := range scene.Paths {
-		other = append(other, fmt.Sprintf("{order:%d bounds:%+v tiles:%+v paint:%+v}", path.order, path.bounds, *path.tiles, path.paint))
+		other = append(other, fmt.Sprintf("{order:%d bounds:%+v tiles:%+v paint:%+v}", path.order, path.bounds, path.tiles, path.paint))
 	}
 	for _, sprite := range scene.MonochromeSprites {
 		other = append(other, fmt.Sprintf("monochrome %d %+v %+v %+v %+v", sprite.Order, sprite.Bounds, sprite.ContentMask, sprite.Color, sprite.Transformation))
