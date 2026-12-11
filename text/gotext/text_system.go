@@ -529,6 +529,12 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 	}
 
 	var runs []gpui.ShapedRun
+	var shapedGlyphs []gpui.ShapedGlyph
+	if len(layout.glyphs) > 0 {
+		shapedGlyphs = make([]gpui.ShapedGlyph, 0, len(layout.glyphs))
+	}
+	runStart := 0
+	var runFontID gpui.FontID
 	for _, glyph := range layout.glyphs {
 		fontID := gpui.FontID(glyph.metadata)
 		loaded := s.loadedFont(fontID)
@@ -554,11 +560,21 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 			Index:   glyph.start,
 			IsEmoji: isEmoji,
 		}
-		if n := len(runs); n > 0 && runs[n-1].FontID == fontID {
-			runs[n-1].Glyphs = append(runs[n-1].Glyphs, shapedGlyph)
-		} else {
-			runs = append(runs, gpui.ShapedRun{FontID: fontID, Glyphs: []gpui.ShapedGlyph{shapedGlyph}})
+		if len(shapedGlyphs) > runStart && runFontID != fontID {
+			runs = append(runs, gpui.ShapedRun{
+				FontID: runFontID,
+				Glyphs: shapedGlyphs[runStart:len(shapedGlyphs):len(shapedGlyphs)],
+			})
+			runStart = len(shapedGlyphs)
 		}
+		runFontID = fontID
+		shapedGlyphs = append(shapedGlyphs, shapedGlyph)
+	}
+	if len(shapedGlyphs) > runStart {
+		runs = append(runs, gpui.ShapedRun{
+			FontID: runFontID,
+			Glyphs: shapedGlyphs[runStart:len(shapedGlyphs):len(shapedGlyphs)],
+		})
 	}
 
 	if s.missingGlyphSink != nil && missingGlyphs != nil {

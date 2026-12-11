@@ -5,7 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/bidi"
@@ -36,7 +35,7 @@ func defaultAttrs() attrs {
 }
 
 func (a *attrs) compatible(other *attrs) bool {
-	return a.family == other.family && a.stretch == other.stretch && a.style == other.style && a.weight == other.weight
+	return a.family == other.family && a.stretch == other.stretch && a.style == other.style && a.weight == other.weight && slices.Equal(a.features, other.features)
 }
 
 type matchAttrs struct {
@@ -166,11 +165,15 @@ func (k fontMatchKey) cmp(o fontMatchKey) int {
 }
 
 type fontSystem struct {
-	db               fontDatabase
-	locale           string
-	fontCache        map[faceID]*cosmicFont
-	fontMatchesCache map[matchAttrs][]fontMatchKey
-	buffer           *harfbuzz.Buffer
+	db                fontDatabase
+	locale            string
+	fontCache         map[faceID]*cosmicFont
+	fontMatchesCache  map[matchAttrs][]fontMatchKey
+	buffer            *harfbuzz.Buffer
+	runes             []rune
+	offsets           []int
+	features          []harfbuzz.Feature
+	shapeFallbackHook func(startRun, endRun int)
 }
 
 func newFontSystem(locale string) *fontSystem {
@@ -358,22 +361,28 @@ func shapeBuffer(buffer *harfbuzz.Buffer, font *harfbuzz.Font, features []harfbu
 	return true
 }
 
-func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, line string, list *attrsList, startRun, endRun int, spanRTL bool) ([]shapeGlyph, []int, bool) {
+func shapeFallback(fs *fontSystem, glyphs []shapeGlyph, f *cosmicFont, line string, list *attrsList, startRun, endRun int, spanRTL bool) ([]shapeGlyph, []int, bool) {
+	if fs.shapeFallbackHook != nil {
+		fs.shapeFallbackHook(startRun, endRun)
+	}
 	run := line[startRun:endRun]
 	fontScale := f.metrics.unitsPerEm
 	ascent := float32(f.metrics.ascent / fontScale)
 	descent := float32(-f.metrics.descent / fontScale)
 
-	text := run
-	if strings.Contains(text, "\t") {
-		text = strings.ReplaceAll(text, "\t", " ")
-	}
-	runes := make([]rune, 0, len(text))
-	offsets := make([]int, 0, len(text))
-	for i, r := range text {
+	runes := fs.runes[:0]
+	offsets := fs.offsets[:0]
+	for i, r := range run {
+		if r == '\t' {
+			r = ' '
+		}
 		runes = append(runes, r)
 		offsets = append(offsets, i)
 	}
+	fs.runes = runes
+	fs.offsets = offsets
+
+	buffer := fs.buffer
 	buffer.Clear()
 	buffer.ClusterLevel = harfbuzz.MonotoneGraphemes
 	if spanRTL {
@@ -386,7 +395,7 @@ func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, 
 	buffer.Props.Language = ""
 
 	spanAttrs := list.getSpan(startRun)
-	features := make([]harfbuzz.Feature, 0, len(spanAttrs.features))
+	features := fs.features[:0]
 	for _, feature := range spanAttrs.features {
 		features = append(features, harfbuzz.Feature{
 			Tag:   harfbuzzTag(feature.tag),
@@ -395,12 +404,14 @@ func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, 
 			End:   harfbuzz.FeatureGlobalEnd,
 		})
 	}
+	fs.features = features
 	if !shapeBuffer(buffer, f.shaper, features) {
 		return glyphs, nil, false
 	}
 
 	var missing []int
 	glyphStart := len(glyphs)
+	glyphs = slices.Grow(glyphs, len(buffer.Info))
 	for i, info := range buffer.Info {
 		pos := buffer.Pos[i]
 		startGlyph := startRun + offsets[info.Cluster]
@@ -448,14 +459,51 @@ func harfbuzzTag(tag [4]byte) ot.Tag {
 	return ot.Tag(uint32(tag[0])<<24 | uint32(tag[1])<<16 | uint32(tag[2])<<8 | uint32(tag[3]))
 }
 
+type byteRange struct {
+	start, end int
+}
+
+func missingRanges(glyphs []shapeGlyph) []byteRange {
+	var ranges []byteRange
+	for i := range glyphs {
+		if glyphs[i].glyphID == 0 {
+			ranges = append(ranges, byteRange{start: glyphs[i].start, end: glyphs[i].end})
+		}
+	}
+	if len(ranges) <= 1 {
+		return ranges
+	}
+	slices.SortFunc(ranges, func(a, b byteRange) int {
+		if a.start != b.start {
+			return a.start - b.start
+		}
+		return a.end - b.end
+	})
+	merged := ranges[:1]
+	for _, r := range ranges[1:] {
+		last := &merged[len(merged)-1]
+		if r.start <= last.end {
+			if r.end > last.end {
+				last.end = r.end
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	return merged
+}
+
 func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList, startRun, endRun int, spanRTL bool) []shapeGlyph {
 	var scripts []language.Script
-	for _, c := range line[startRun:endRun] {
-		switch script := language.LookupScript(c); script {
-		case language.Common, language.Inherited, language.Latin, language.Unknown:
-		default:
-			if !slices.Contains(scripts, script) {
-				scripts = append(scripts, script)
+	run := line[startRun:endRun]
+	if !isASCIIString(run) {
+		for _, c := range run {
+			switch script := language.LookupScript(c); script {
+			case language.Common, language.Inherited, language.Latin, language.Unknown:
+			default:
+				if !slices.Contains(scripts, script) {
+					scripts = append(scripts, script)
+				}
 			}
 		}
 	}
@@ -470,7 +518,7 @@ func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList,
 	var missing []int
 	for {
 		var shaped bool
-		glyphs, missing, shaped = shapeFallback(fs.buffer, glyphs, f, line, list, startRun, endRun, spanRTL)
+		glyphs, missing, shaped = shapeFallback(fs, glyphs, f, line, list, startRun, endRun, spanRTL)
 		if shaped {
 			break
 		}
@@ -479,81 +527,66 @@ func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList,
 			return glyphs
 		}
 	}
+	var fbGlyphs []shapeGlyph
 	for len(missing) > 0 {
 		f, ok := iter.next()
 		if !ok {
 			break
 		}
-		var fbGlyphs []shapeGlyph
-		fbGlyphs, fbMissing, shaped := shapeFallback(fs.buffer, fbGlyphs, f, line, list, startRun, endRun, spanRTL)
-		if !shaped {
-			fs.markUnloadable(f.id)
-			continue
+		ranges := missingRanges(glyphs[glyphStart:])
+		if len(ranges) == 0 {
+			break
 		}
-		fbI := 0
-		for fbI < len(fbGlyphs) {
-			start, end := fbGlyphs[fbI].start, fbGlyphs[fbI].end
-			if !slices.Contains(missing, start) || slices.Contains(fbMissing, start) {
-				fbI++
-				continue
+		for _, r := range ranges {
+			var fbMissing []int
+			var shaped bool
+			fbGlyphs, fbMissing, shaped = shapeFallback(fs, fbGlyphs[:0], f, line, list, r.start, r.end, spanRTL)
+			if !shaped {
+				fs.markUnloadable(f.id)
+				break
 			}
-			missingI := 0
-			for missingI < len(missing) {
-				if missing[missingI] >= start && missing[missingI] < end {
-					missing = slices.Delete(missing, missingI, missingI+1)
-				} else {
-					missingI++
-				}
-			}
-			i := glyphStart
-			for i < len(glyphs) {
-				if glyphs[i].start >= start && glyphs[i].end <= end {
-					break
-				}
-				i++
-			}
-			for i < len(glyphs) {
-				if glyphs[i].start >= start && glyphs[i].end <= end {
-					glyphs = slices.Delete(glyphs, i, i+1)
-				} else {
-					break
-				}
-			}
+			fbI := 0
 			for fbI < len(fbGlyphs) {
-				if fbGlyphs[fbI].start >= start && fbGlyphs[fbI].end <= end {
-					fbGlyph := fbGlyphs[fbI]
-					fbGlyphs = slices.Delete(fbGlyphs, fbI, fbI+1)
-					glyphs = slices.Insert(glyphs, i, fbGlyph)
+				start, end := fbGlyphs[fbI].start, fbGlyphs[fbI].end
+				if !slices.Contains(missing, start) || slices.Contains(fbMissing, start) {
+					fbI++
+					continue
+				}
+				missingI := 0
+				for missingI < len(missing) {
+					if missing[missingI] >= start && missing[missingI] < end {
+						missing = slices.Delete(missing, missingI, missingI+1)
+					} else {
+						missingI++
+					}
+				}
+				i := glyphStart
+				for i < len(glyphs) {
+					if glyphs[i].start >= start && glyphs[i].end <= end {
+						break
+					}
 					i++
-				} else {
-					break
+				}
+				for i < len(glyphs) {
+					if glyphs[i].start >= start && glyphs[i].end <= end {
+						glyphs = slices.Delete(glyphs, i, i+1)
+					} else {
+						break
+					}
+				}
+				for fbI < len(fbGlyphs) {
+					if fbGlyphs[fbI].start >= start && fbGlyphs[fbI].end <= end {
+						glyphs = slices.Insert(glyphs, i, fbGlyphs[fbI])
+						fbI++
+						i++
+					} else {
+						break
+					}
 				}
 			}
 		}
 	}
 	return glyphs
-}
-
-type shapeWord struct {
-	blank  bool
-	glyphs []shapeGlyph
-}
-
-func (w *shapeWord) width(fontSize float32) float32 {
-	var width float32
-	for i := range w.glyphs {
-		width += w.glyphs[i].width(fontSize)
-	}
-	return width
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= utf8.RuneSelf {
-			return false
-		}
-	}
-	return true
 }
 
 func graphemeOffsets(s string) []int {
@@ -569,124 +602,78 @@ func graphemeOffsets(s string) []int {
 	return offsets
 }
 
-func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordEnd int, level bidi.Level, blank bool) shapeWord {
-	word := line[wordStart:wordEnd]
-	spanRTL := level%2 == 1
-	var glyphs []shapeGlyph
-	simpleASCII := isASCII(word) && !strings.ContainsFunc(word, func(c rune) bool { return c < 0x80 && unicode.IsControl(c) && c != '\t' })
-	fast := simpleASCII && word != ""
-	if fast {
-		attrsStart := list.getSpan(wordStart)
-		for i := range list.spans {
-			other := &list.spans[i]
-			if !(wordEnd <= other.start || other.end <= wordStart || attrsStart.compatible(&other.attrs)) {
-				fast = false
-				break
-			}
-		}
-	}
-	if fast {
-		glyphs = shapeRun(glyphs, fs, line, list, wordStart, wordEnd, spanRTL)
-	} else {
-		startRun := wordStart
-		current := &list.defaults
-		for _, egc := range graphemeOffsets(word) {
-			startEgc := wordStart + egc
-			attrsEgc := list.getSpan(startEgc)
-			if !current.compatible(attrsEgc) {
-				glyphs = shapeRun(glyphs, fs, line, list, startRun, startEgc, spanRTL)
-				startRun = startEgc
-				current = attrsEgc
-			}
-		}
-		if startRun < wordEnd {
-			glyphs = shapeRun(glyphs, fs, line, list, startRun, wordEnd, spanRTL)
-		}
-	}
-	return shapeWord{blank: blank, glyphs: glyphs}
-}
-
 type shapeSpan struct {
 	level bidi.Level
-	words []shapeWord
+	runs  [][]shapeGlyph
 }
 
-func lineBreaks(s string) []int {
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(s); err != nil {
-		return nil
+func runWidth(glyphs []shapeGlyph, fontSize float32) float32 {
+	var emWidth float64
+	for i := range glyphs {
+		emWidth += float64(glyphs[i].xAdvance)
 	}
-	var breaks []int
-	it := seg.LineIterator()
-	for it.Next() {
-		l := it.Line()
-		breaks = append(breaks, l.OffsetInBytes+l.LengthInBytes)
-	}
-	return breaks
-}
-
-func isASCIIPunctuation(c rune) bool {
-	return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E)
+	return float32(float64(fontSize) * emWidth)
 }
 
 func newShapeSpan(fs *fontSystem, line string, list *attrsList, spanStart, spanEnd int, lineRTL bool, level bidi.Level) shapeSpan {
-	span := line[spanStart:spanEnd]
-	var words []shapeWord
-	startWord := 0
-	for _, endLB := range lineBreaks(span) {
-		if endLB > 0 && endLB < len(span) {
-			c1, _ := utf8.DecodeLastRuneInString(span[:endLB])
-			c2, _ := utf8.DecodeRuneInString(span[endLB:])
-			if isASCIIPunctuation(c1) && isASCIIPunctuation(c2) {
-				probe := string([]rune{c1, c2})
-				a := list.getSpan(spanStart + endLB)
-				keys := fs.getFontMatches(a)
-				iter := newFontFallbackIter(fs, keys, a.family, nil)
-				if f, ok := iter.next(); ok {
-					probeGlyphs, _, shaped := shapeFallback(fs.buffer, nil, f, probe, list, 0, len(probe), false)
-					if !shaped {
-						fs.markUnloadable(f.id)
-					}
-					if len(probeGlyphs) < 2 {
-						continue
-					}
-					if len(probeGlyphs) == 2 && (f.charmap(c1) != probeGlyphs[0].glyphID || f.charmap(c2) != probeGlyphs[1].glyphID) {
-						continue
-					}
-				}
-			}
-		}
-		startLB := endLB
-		segment := span[startWord:endLB]
-		for i := len(segment); i > 0; {
-			c, size := utf8.DecodeLastRuneInString(segment[:i])
-			i -= size
-			if unicode.IsSpace(c) {
-				startLB = startWord + i
-			} else {
-				break
-			}
-		}
-		if startWord < startLB {
-			words = append(words, newShapeWord(fs, line, list, spanStart+startWord, spanStart+startLB, level, false))
-		}
-		if startLB < endLB {
-			for i, c := range span[startLB:endLB] {
-				start := spanStart + startLB + i
-				words = append(words, newShapeWord(fs, line, list, start, start+utf8.RuneLen(c), level, true))
-			}
-		}
-		startWord = endLB
+	if spanStart >= spanEnd {
+		return shapeSpan{level: level}
 	}
+	spanRTL := level%2 == 1
+	var runs [][]shapeGlyph
+	pos := spanStart
+	runStart := spanStart
+	var runAttrs *attrs
+
+	flush := func(end int) {
+		if runStart < end {
+			runs = append(runs, shapeRun(nil, fs, line, list, runStart, end, spanRTL))
+		}
+	}
+	advance := func(end int, a *attrs) {
+		if runAttrs == nil {
+			runStart = pos
+			runAttrs = a
+		} else if !runAttrs.compatible(a) {
+			flush(pos)
+			runStart = pos
+			runAttrs = a
+		}
+		pos = end
+	}
+
+	for i := range list.spans {
+		s := &list.spans[i]
+		if s.end <= pos {
+			continue
+		}
+		if s.start >= spanEnd {
+			break
+		}
+		if s.start > pos {
+			advance(min(s.start, spanEnd), &list.defaults)
+		}
+		if pieceEnd := min(s.end, spanEnd); pos < pieceEnd {
+			advance(pieceEnd, &s.attrs)
+		}
+		if pos >= spanEnd {
+			break
+		}
+	}
+	if pos < spanEnd {
+		advance(spanEnd, &list.defaults)
+	}
+	flush(spanEnd)
+
 	if lineRTL {
-		for i := range words {
-			slices.Reverse(words[i].glyphs)
+		for i := range runs {
+			slices.Reverse(runs[i])
 		}
 	}
-	if lineRTL != (level%2 == 1) {
-		slices.Reverse(words)
+	if lineRTL != spanRTL {
+		slices.Reverse(runs)
 	}
-	return shapeSpan{level: level, words: words}
+	return shapeSpan{level: level, runs: runs}
 }
 
 type shapeLine struct {
@@ -759,8 +746,8 @@ func newShapeLine(fs *fontSystem, line string, list *attrsList, tabWidth uint16)
 	}
 	var x float32
 	for s := range spans {
-		for w := range spans[s].words {
-			glyphs := spans[s].words[w].glyphs
+		for r := range spans[s].runs {
+			glyphs := spans[s].runs[r]
 			for g := range glyphs {
 				glyph := &glyphs[g]
 				if glyph.start < glyph.end && glyph.end <= len(line) && line[glyph.start:glyph.end] == "\t" {
@@ -839,24 +826,27 @@ type layoutLine struct {
 func (l *shapeLine) layout(fontSize float32) layoutLine {
 	var ranges []vlRange
 	var w float32
+	totalGlyphs := 0
 	for spanIndex := range l.spans {
 		span := &l.spans[spanIndex]
 		congruent := l.rtl == (span.level%2 == 1)
-		var wordRangeWidth float32
+		var runRangeWidth float32
 		if congruent {
-			for i := range span.words {
-				wordRangeWidth += span.words[i].width(fontSize)
+			for i := range span.runs {
+				runRangeWidth += runWidth(span.runs[i], fontSize)
+				totalGlyphs += len(span.runs[i])
 			}
 		} else {
-			for i := len(span.words) - 1; i >= 0; i-- {
-				wordRangeWidth += span.words[i].width(fontSize)
+			for i := len(span.runs) - 1; i >= 0; i-- {
+				runRangeWidth += runWidth(span.runs[i], fontSize)
+				totalGlyphs += len(span.runs[i])
 			}
 		}
-		if len(span.words) == 0 {
+		if len(span.runs) == 0 {
 			continue
 		}
 		ranges = append(ranges, vlRange{span: spanIndex, level: span.level})
-		w += wordRangeWidth
+		w += runRangeWidth
 	}
 	if len(ranges) == 0 {
 		return layoutLine{}
@@ -867,15 +857,15 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 		x = lineWidth
 	}
 	var y, maxAscent, maxDescent float32
-	var glyphs []layoutGlyph
+	glyphs := make([]layoutGlyph, 0, totalGlyphs)
 	order := reorder(ranges)
 	if l.rtl {
 		slices.Reverse(order)
 	}
 	for _, element := range order {
 		for _, r := range ranges[element[0]:element[1]] {
-			for _, word := range l.spans[r.span].words {
-				for _, glyph := range word.glyphs {
+			for _, run := range l.spans[r.span].runs {
+				for _, glyph := range run {
 					xAdvance := float32(fontSize * glyph.xAdvance)
 					if l.rtl {
 						x -= xAdvance
