@@ -68,7 +68,13 @@ sw := ui.Switch(ui.SwitchOptions{
 - `ui.ScrollableUniformList(h)` for `gpui.UniformListScrollHandle`
 - `ui.ScrollableList(s)` for `gpui.ListState` (also implements `ui.ScrollableDragHooks` so list extent stays stable while dragging)
 
-Store a `ui.ScrollbarHandle` created with `ui.NewScrollbarHandle()` on your view. Clicking the track jumps to that position and begins a drag; dragging uses capture-phase mouse listeners so pointer movement outside the track stays smooth and release always ends the drag. `AutoHide` defaults to true (`gpui.Option[bool]`), hiding visuals when content fits.
+Store a `ui.ScrollbarHandle` created in your view constructor with `ui.NewScrollbarHandle()`:
+
+```go
+bar := ui.NewScrollbarHandle()
+```
+
+Clicking the track jumps to that position and begins a drag; dragging uses capture-phase mouse listeners so pointer movement outside the track stays smooth and release always ends the drag. `AutoHide` defaults to true (`gpui.Option[bool]`), hiding visuals when content fits.
 
 ```go
 bar := ui.Scrollbar(v.bar, ui.ScrollbarOptions{
@@ -98,7 +104,14 @@ btn := ui.WithTooltip(
 
 `ui.VirtualGrid` renders a responsive multi-column virtualized grid backed by `gpui.List` and `gpui.ListState`. `OnSizeChanged` computes `columns = max(1, floor((width + gap) / (minColumnWidth + gap)))`, syncs the row count, and remeasures when the column count changes. Only visible rows are laid out and painted.
 
-Store `ui.VirtualGridState` on your view, call `WithEstimatedRowHeight` for accurate first-frame scrollbar sizing, pair `ui.ScrollableList(grid.ListState())` with `ui.Scrollbar`, and call `Release()` in `Drop`.
+Store `ui.VirtualGridState` created in your view constructor with `ui.NewVirtualGridState`, call `WithEstimatedRowHeight` for accurate first-frame scrollbar sizing, pair `ui.ScrollableList(grid.ListState())` with `ui.Scrollbar`, and call `Release()` in `Drop`:
+
+```go
+grid := ui.NewVirtualGridState(len(items), gpui.Px(160), gpui.Px(12)).
+	WithEstimatedRowHeight(func(int) gpui.Pixels { return gpui.Px(80) })
+```
+
+Then render it in `Render`:
 
 ```go
 grid := ui.VirtualGrid(

@@ -14,6 +14,17 @@ type Settings struct {
 	lo, hi float64
 }
 
+// NewSettings creates Settings with an initialized slider handle.
+func NewSettings() *Settings {
+	return &Settings{speed: slider.NewHandle(), lo: 5, hi: 20}
+}
+
+// Drop releases the slider's focus handles.
+func (s *Settings) Drop(_ *gpui.App) {
+	s.speed.Release()
+}
+
+// Render renders the view.
 func (s *Settings) Render(window *gpui.Window, cx *gpui.Context[Settings]) gpui.IntoElement {
 	weak := cx.WeakEntity()
 	return slider.New(s.speed, slider.Options{
@@ -76,7 +87,7 @@ The slider positions everything. You draw it through the `Style` hooks, each ret
 | `Tick(tick, fraction, state)` | centred on each of `Options.Ticks` |
 | `Thumb(thumb)` | centred on each thumb, inside a `ThumbSize` square hit area |
 
-Every placement box is as tall as the slider (`Style.Height`, 20 px by default) and centres its child vertically, so a 4 px bar is drawn on the slider's centre line. Ticks with labels can push their label down with a top margin. Leave room for them below the slider. `State` and `ThumbState` carry the fractions the slider is drawing, including the smooth drag position, plus `Focused`, `FocusVisible` (focused after keyboard input), `Dragging`, `Rejected` and `Disabled`. `Container` styles the root element last.
+Every placement box is as tall as the slider (`Style.Height`, 20 px by default) and centres its child vertically, so a 4 px bar is drawn on the slider's centre line. Ticks with labels can push their label down with a top margin. Leave room for them below the slider. `State` and `ThumbState` carry the fractions the slider is drawing, including the smooth drag position, plus `Dragging`, `Rejected` and `Disabled`; `ThumbState` also carries `Focused` and `FocusVisible` (focused after keyboard input). `Container` styles the root element last.
 
 ## Accessibility
 

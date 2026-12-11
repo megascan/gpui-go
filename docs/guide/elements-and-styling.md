@@ -152,7 +152,7 @@ func button(id string, label string, onClick func(event *gpui.ClickEvent, window
 gpui.NewDiv().
 	ID("save").
 	TrackFocus(saveHandle).
-	Child("Save").
+	ChildText("Save").
 	Tooltip(func(_ *gpui.Window, cx *gpui.App) gpui.AnyView {
 		return gpui.AnyViewFromEntity(cx.New(func(*gpui.Context[Tip]) *Tip { return &Tip{Text: "Save (Ctrl+S)"} }))
 	}).
