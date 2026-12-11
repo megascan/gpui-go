@@ -808,6 +808,7 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 	if len(matchResult.toReplay) != 0 {
 		w.replayPendingInput(matchResult.toReplay, cx)
 		cx.propagateEvent = true
+		w.defaultPrevented = false
 	}
 
 	if len(matchResult.pending) != 0 {
@@ -1112,11 +1113,10 @@ func (w *Window) PendingInputKeystrokes() ([]Keystroke, bool) {
 }
 
 func (w *Window) replayPendingInput(replays []replay, cx *App) {
-	nodeID := w.focusNodeIDInRenderedFrame(w.focus)
-	dispatchPath := w.renderedFrame.dispatchTree.dispatchPath(nodeID)
-
 replayLoop:
 	for _, replay := range replays {
+		nodeID := w.focusNodeIDInRenderedFrame(w.focus)
+		dispatchPath := w.renderedFrame.dispatchTree.dispatchPath(nodeID)
 		event := &KeyDownEvent{
 			Keystroke:            replay.keystroke,
 			IsHeld:               false,
@@ -1124,6 +1124,7 @@ replayLoop:
 		}
 
 		cx.propagateEvent = true
+		w.defaultPrevented = false
 		for _, binding := range replay.bindings {
 			w.dispatchActionOnNode(nodeID, binding.action, cx)
 			if !cx.propagateEvent {
@@ -1134,6 +1135,7 @@ replayLoop:
 		}
 
 		w.dispatchKeyDownUpEvent(event, dispatchPath, cx)
+		w.defaultTabNavigation(event, cx)
 		if !cx.propagateEvent {
 			continue replayLoop
 		}
