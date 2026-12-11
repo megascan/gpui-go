@@ -30,9 +30,8 @@ func run(src, out string) error {
 	if src == "" || out == "" {
 		return errors.New("-src and -out are required")
 	}
-	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
-		fmt.Printf("mkfixtures: %s not found, keeping the committed %s\n", src, out)
-		return nil
+	if _, err := os.Stat(src); err != nil {
+		return fmt.Errorf("stat %s: %w", src, err)
 	}
 	var names []string
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {

@@ -108,8 +108,22 @@ jobs:
             GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web
           fi
 
+      - name: Cache pinned naga-cli
+        if: runner.os == 'Linux'
+        id: cache-naga
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/naga
+          key: ${{ runner.os }}-naga-cddb2f5d80dc0009b2ef6767635140cacf90a007
+
+      - name: Install pinned naga-cli
+        if: runner.os == 'Linux' && steps.cache-naga.outputs.cache-hit != 'true'
+        run: cargo install --locked naga-cli --git https://github.com/gfx-rs/wgpu --rev cddb2f5d80dc0009b2ef6767635140cacf90a007
+
       - name: go generate is reproducible
         if: runner.os == 'Linux'
+        env:
+          GPUI_GENERATE_STRICT: '1'
         run: |
           go generate ./...
           git diff --exit-code

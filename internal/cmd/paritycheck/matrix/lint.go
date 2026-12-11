@@ -285,6 +285,9 @@ func lintDirConstraint(root, dir string, files []*goFile) []Problem {
 	}
 	var probs []Problem
 	for _, f := range files {
+		if f.name == "gen.go" && len(f.ast.Decls) == 0 && len(f.ast.Imports) == 0 {
+			continue
+		}
 		if bad := disallowed(f, rule.allowed); len(bad) > 0 {
 			probs = append(probs, Problem{File: filepath.ToSlash(filepath.Join(dir, f.name)), Msg: fmt.Sprintf("%s/** must build only for %v; this file also builds for %v", rule.prefix, rule.allowed, bad)})
 		}

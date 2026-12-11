@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -17,15 +17,12 @@ import (
 )
 
 const (
-	refDir  = "../../../_ref"
-	genFile = "../../../platform/apple/shaders_scene_gen.go"
+	rendererFile = "../../../platform/apple/metal_renderer.go"
+	genFile      = "../../../platform/apple/shaders_scene_gen.go"
 )
 
 func TestMetalhdr_GeneratedFileIsCurrent(t *testing.T) {
-	header, err := generate("", refDir)
-	if errors.Is(err, errSkip) {
-		t.Skipf("cannot regenerate: %v", err)
-	}
+	header, err := generate(rendererFile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,27 +35,7 @@ func TestMetalhdr_GeneratedFileIsCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, want) {
-		t.Fatalf("%s is stale; run go generate in platform/apple", genFile)
-	}
-}
-
-func TestMetalhdr_ExportListMatchesBuildRs(t *testing.T) {
-	data, err := os.ReadFile(refDir + "/gpui_apple/build.rs")
-	if err != nil {
-		t.Skipf("_ref not available: %v", err)
-	}
-	src := string(data)
-	start := strings.Index(src, "config.export.include.extend([")
-	end := strings.Index(src[start:], "]);")
-	if start < 0 || end < 0 {
-		t.Fatal("export include list not found in build.rs")
-	}
-	var names []string
-	for _, m := range regexp.MustCompile(`"(\w+)"\.into\(\)`).FindAllStringSubmatch(src[start:start+end], -1) {
-		names = append(names, m[1])
-	}
-	if !reflect.DeepEqual(names, exportInclude) {
-		t.Fatalf("build.rs exports %v, metalhdr exports %v", names, exportInclude)
+		t.Fatalf("%s is stale; run go generate ./platform/apple", genFile)
 	}
 }
 
@@ -354,52 +331,12 @@ func TestMetalhdr_SceneHeaderMatchesGoLayout(t *testing.T) {
 	}
 }
 
-func TestMetalhdr_ApplyFieldOverrides(t *testing.T) {
-	raw := `#ifndef SCENE_H
-#define SCENE_H
-
-typedef struct PathCurve {
-  float sign;
-  uint32_t pad;
-} PathCurve;
-
-typedef struct Background {
-  /**
-   * Padding for alignment for repr(C) layout.
-   */
-  uint32_t pad;
-} Background;
-
-typedef struct PathPaint {
-  PaddedBool32 even_odd;
-  uint32_t pad;
-} PathPaint;
-
-typedef struct Shadow {
-  PaddedBool32 inset;
-  uint32_t pad;
-} Shadow;
-
-typedef struct Underline {
-  DrawOrder order;
-  uint32_t pad;
-  PaddedBool32 wavy;
-} Underline;
-
-typedef struct PolychromeSprite {
-  DrawOrder order;
-  uint32_t pad;
-  float opacity;
-} PolychromeSprite;
-
-#endif  /* SCENE_H */
-`
-	got, err := applyFieldOverrides(raw, fieldOverrides)
+func TestMetalhdr_AliasedFieldsGeneratedFromGoStructs(t *testing.T) {
+	header, err := generate(rendererFile)
 	if err != nil {
-		t.Fatalf("applyFieldOverrides: %v", err)
+		t.Fatal(err)
 	}
-	h := parseHeader(t, got)
-
+	h := parseHeader(t, header)
 	checkField := func(structName, wantType, wantName string) {
 		t.Helper()
 		fields, ok := h.structs[structName]
@@ -425,125 +362,46 @@ typedef struct PolychromeSprite {
 	checkField("PathCurve", "uint32_t", "pad")
 }
 
-func TestMetalhdr_ApplyFieldOverridesMatchesCommittedHeader(t *testing.T) {
-	committed := committedHeader(t)
-	reverseOverrides := make([]fieldOverride, len(fieldOverrides))
-	for i, ov := range fieldOverrides {
-		reverseOverrides[i] = fieldOverride{
-			structName:   ov.structName,
-			oldType:      ov.newType,
-			oldFieldName: ov.newFieldName,
-			newType:      ov.oldType,
-			newFieldName: ov.oldFieldName,
+func TestMetalhdr_RendererInputIndicesAndSurfaceBounds(t *testing.T) {
+	header, err := generate(rendererFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDecls := []string{
+		"  GlobalInputIndex_ViewportSize = 0,\n",
+		"  GlobalInputIndex_DepthScale = 1,\n",
+		"  ShadowInputIndex_Shadows = 2,\n",
+		"  QuadInputIndex_Quads = 2,\n",
+		"  QuadInputIndex_QuadCount = 3,\n",
+		"  UnderlineInputIndex_Underlines = 2,\n",
+		"  SpriteInputIndex_Sprites = 2,\n",
+		"  SpriteInputIndex_AtlasTextureSize = 3,\n",
+		"  SpriteInputIndex_AtlasTexture = 4,\n",
+		"  SurfaceInputIndex_Surfaces = 2,\n",
+		"  SurfaceInputIndex_TextureSize = 3,\n",
+		"  SurfaceInputIndex_YTexture = 4,\n",
+		"  SurfaceInputIndex_CbCrTexture = 5,\n",
+		"  PathTileInputIndex_Tiles = 2,\n",
+		"  PathTileInputIndex_Curves = 3,\n",
+		"  PathTileInputIndex_Paints = 4,\n",
+		"typedef struct SurfaceBounds {\n  struct Bounds_ScaledPixels bounds;\n  struct ContentMask_ScaledPixels content_mask;\n} SurfaceBounds;",
+	}
+	for _, want := range wantDecls {
+		if !strings.Contains(header, want) {
+			t.Errorf("generated header missing %q", want)
 		}
-	}
-	raw, err := applyFieldOverrides(committed, reverseOverrides)
-	if err != nil {
-		t.Fatalf("reversing overrides on committed header: %v", err)
-	}
-	if raw == committed {
-		t.Fatal("reversed header unexpectedly identical to committed header")
-	}
-	got, err := applyFieldOverrides(raw, fieldOverrides)
-	if err != nil {
-		t.Fatalf("applyFieldOverrides: %v", err)
-	}
-	if got != committed {
-		t.Fatal("applyFieldOverrides did not reproduce committed sceneHeader byte-for-byte")
-	}
-	rendered, err := render(got)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	onDisk, err := os.ReadFile(genFile)
-	if err != nil {
-		t.Fatalf("reading %s: %v", genFile, err)
-	}
-	if !bytes.Equal(rendered, onDisk) {
-		t.Fatalf("rendered output differs from %s", genFile)
 	}
 }
 
-func TestMetalhdr_ApplyFieldOverridesErrors(t *testing.T) {
-	tests := []struct {
-		name      string
-		header    string
-		overrides []fieldOverride
-		wantParts []string
-	}{
-		{
-			name: "missing struct",
-			header: `typedef struct Background {
-  uint32_t pad;
-} Background;
-`,
-			overrides: []fieldOverride{
-				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-			},
-			wantParts: []string{"Shadow", "pad", "matched 0 times"},
-		},
-		{
-			name: "duplicate struct",
-			header: `typedef struct Shadow {
-  uint32_t pad;
-} Shadow;
-typedef struct Shadow {
-  uint32_t pad;
-} Shadow;
-`,
-			overrides: []fieldOverride{
-				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-			},
-			wantParts: []string{"Shadow", "pad", "matched 2 times"},
-		},
-		{
-			name: "missing field",
-			header: `typedef struct Shadow {
-  PaddedBool32 inset;
-} Shadow;
-`,
-			overrides: []fieldOverride{
-				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-			},
-			wantParts: []string{"Shadow", "pad", "matched 0 times"},
-		},
-		{
-			name: "wrong field type",
-			header: `typedef struct Shadow {
-  uint16_t pad;
-} Shadow;
-`,
-			overrides: []fieldOverride{
-				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-			},
-			wantParts: []string{"Shadow", "pad", "uint32_t", "matched 0 times"},
-		},
-		{
-			name: "duplicate field",
-			header: `typedef struct Shadow {
-  uint32_t pad;
-  uint32_t pad;
-} Shadow;
-`,
-			overrides: []fieldOverride{
-				{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-			},
-			wantParts: []string{"Shadow", "pad", "matched 2 times"},
-		},
+func TestMetalhdr_ParseRendererErrors(t *testing.T) {
+	if _, err := generate(filepath.Join(t.TempDir(), "missing.go")); err == nil {
+		t.Fatal("expected error for missing renderer file")
 	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := applyFieldOverrides(tc.header, tc.overrides)
-			if err == nil {
-				t.Fatalf("applyFieldOverrides succeeded, want error")
-			}
-			msg := err.Error()
-			for _, part := range tc.wantParts {
-				if !strings.Contains(msg, part) {
-					t.Errorf("error %q does not contain %q", msg, part)
-				}
-			}
-		})
+	empty := filepath.Join(t.TempDir(), "empty.go")
+	if err := os.WriteFile(empty, []byte("package apple\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := generate(empty); err == nil {
+		t.Fatal("expected error for renderer file missing constants")
 	}
 }
