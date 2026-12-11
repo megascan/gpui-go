@@ -59,6 +59,21 @@ var exportInclude = []string{
 	"TransformationMatrix",
 }
 
+type fieldOverride struct {
+	structName   string
+	oldType      string
+	oldFieldName string
+	newType      string
+	newFieldName string
+}
+
+var fieldOverrides = []fieldOverride{
+	{structName: "PathPaint", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+	{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+	{structName: "Underline", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+	{structName: "PolychromeSprite", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+}
+
 var innerAttribute = regexp.MustCompile(`^\s*(#!\[|//!)`)
 
 var errSkip = errors.New("skipped")
@@ -167,7 +182,33 @@ func generate(bin, ref string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return string(header), nil
+	return applyFieldOverrides(string(header), fieldOverrides)
+}
+
+func applyFieldOverrides(header string, overrides []fieldOverride) (string, error) {
+	for _, ov := range overrides {
+		quotedName := regexp.QuoteMeta(ov.structName)
+		structRe := regexp.MustCompile(`(?s)typedef\s+struct\s+` + quotedName + `\s*\{(.*?)\}\s*` + quotedName + `\s*;`)
+		structMatches := structRe.FindAllStringSubmatchIndex(header, -1)
+		if len(structMatches) != 1 {
+			return "", fmt.Errorf("field override %s.%s (%s): struct %s matched %d times, want 1",
+				ov.structName, ov.oldFieldName, ov.oldType, ov.structName, len(structMatches))
+		}
+		bodyStart, bodyEnd := structMatches[0][2], structMatches[0][3]
+		body := header[bodyStart:bodyEnd]
+		fieldRe := regexp.MustCompile(`(?m)^([ \t]*)` + regexp.QuoteMeta(ov.oldType) + `([ \t]+)` + regexp.QuoteMeta(ov.oldFieldName) + `([ \t]*;[ \t]*)\r?$`)
+		fieldMatches := fieldRe.FindAllStringSubmatchIndex(body, -1)
+		if len(fieldMatches) != 1 {
+			return "", fmt.Errorf("field override %s.%s (%s): matched %d times in struct %s, want 1",
+				ov.structName, ov.oldFieldName, ov.oldType, len(fieldMatches), ov.structName)
+		}
+		m := fieldMatches[0]
+		newBody := body[:m[0]] +
+			body[m[2]:m[3]] + ov.newType + body[m[4]:m[5]] + ov.newFieldName + body[m[6]:m[7]] +
+			body[m[1]:]
+		header = header[:bodyStart] + newBody + header[bodyEnd:]
+	}
+	return header, nil
 }
 
 func config() string {

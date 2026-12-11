@@ -515,41 +515,36 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 	}
 
 	line := newShapeLine(s.fontSystem, text, &list, 4)
-	layout := line.layout(float32(fontSize))
-
-	var missingGlyphs []gpui.MissingGlyph
-	if s.missingGlyphSink != nil {
-		var indices []int
-		for _, glyph := range layout.glyphs {
-			if glyph.glyphID == 0 {
-				indices = append(indices, glyph.start)
-			}
-		}
-		missingGlyphs = s.missingGlyphs(text, fontRuns, indices)
+	totalGlyphs := line.glyphCount()
+	var glyphBuf []gpui.ShapedGlyph
+	if totalGlyphs > 0 {
+		glyphBuf = make([]gpui.ShapedGlyph, 0, totalGlyphs)
 	}
 
+	var missingIndices []int
 	var runs []gpui.ShapedRun
-	var shapedGlyphs []gpui.ShapedGlyph
-	if len(layout.glyphs) > 0 {
-		shapedGlyphs = make([]gpui.ShapedGlyph, 0, len(layout.glyphs))
-	}
+	var currentFontID gpui.FontID
 	runStart := 0
-	var runFontID gpui.FontID
-	for _, glyph := range layout.glyphs {
+	hasRun := false
+
+	layout := line.layout(float32(fontSize), func(glyph layoutGlyph) {
+		if s.missingGlyphSink != nil && glyph.glyphID == 0 {
+			missingIndices = append(missingIndices, glyph.start)
+		}
 		fontID := gpui.FontID(glyph.metadata)
 		loaded := s.loadedFont(fontID)
 		if loaded.font.id != glyph.fontID {
 			resolved, err := s.fontIDForCosmicID(glyph.fontID)
 			if err != nil {
 				slog.Warn(fmt.Sprintf("failed to resolve cosmic font id %v: %v", glyph.fontID, err))
-				continue
+				return
 			}
 			fontID = resolved
 			loaded = s.loadedFont(fontID)
 		}
 		isEmoji := loaded.isKnownEmojiFont
 		if glyph.glyphID == 3 && isEmoji {
-			continue
+			return
 		}
 		shapedGlyph := gpui.ShapedGlyph{
 			ID: gpui.GlyphID(glyph.glyphID),
@@ -560,24 +555,32 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 			Index:   glyph.start,
 			IsEmoji: isEmoji,
 		}
-		if len(shapedGlyphs) > runStart && runFontID != fontID {
+		if hasRun && currentFontID != fontID {
+			runEnd := len(glyphBuf)
 			runs = append(runs, gpui.ShapedRun{
-				FontID: runFontID,
-				Glyphs: shapedGlyphs[runStart:len(shapedGlyphs):len(shapedGlyphs)],
+				FontID: currentFontID,
+				Glyphs: glyphBuf[runStart:runEnd:runEnd],
 			})
-			runStart = len(shapedGlyphs)
+			runStart = runEnd
 		}
-		runFontID = fontID
-		shapedGlyphs = append(shapedGlyphs, shapedGlyph)
-	}
-	if len(shapedGlyphs) > runStart {
+		if !hasRun {
+			hasRun = true
+			runStart = len(glyphBuf)
+		}
+		currentFontID = fontID
+		glyphBuf = append(glyphBuf, shapedGlyph)
+	})
+
+	if hasRun {
+		runEnd := len(glyphBuf)
 		runs = append(runs, gpui.ShapedRun{
-			FontID: runFontID,
-			Glyphs: shapedGlyphs[runStart:len(shapedGlyphs):len(shapedGlyphs)],
+			FontID: currentFontID,
+			Glyphs: glyphBuf[runStart:runEnd:runEnd],
 		})
 	}
 
-	if s.missingGlyphSink != nil && missingGlyphs != nil {
+	if s.missingGlyphSink != nil {
+		missingGlyphs := s.missingGlyphs(text, fontRuns, missingIndices)
 		s.missingGlyphSink.Report(missingGlyphs)
 	}
 

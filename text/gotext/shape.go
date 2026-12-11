@@ -820,13 +820,21 @@ type layoutLine struct {
 	w          float32
 	maxAscent  float32
 	maxDescent float32
-	glyphs     []layoutGlyph
 }
 
-func (l *shapeLine) layout(fontSize float32) layoutLine {
-	var ranges []vlRange
+func (l *shapeLine) glyphCount() int {
+	total := 0
+	for i := range l.spans {
+		for j := range l.spans[i].runs {
+			total += len(l.spans[i].runs[j])
+		}
+	}
+	return total
+}
+
+func (l *shapeLine) layout(fontSize float32, emit func(layoutGlyph)) layoutLine {
+	ranges := make([]vlRange, 0, len(l.spans))
 	var w float32
-	totalGlyphs := 0
 	for spanIndex := range l.spans {
 		span := &l.spans[spanIndex]
 		congruent := l.rtl == (span.level%2 == 1)
@@ -834,12 +842,10 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 		if congruent {
 			for i := range span.runs {
 				runRangeWidth += runWidth(span.runs[i], fontSize)
-				totalGlyphs += len(span.runs[i])
 			}
 		} else {
 			for i := len(span.runs) - 1; i >= 0; i-- {
 				runRangeWidth += runWidth(span.runs[i], fontSize)
-				totalGlyphs += len(span.runs[i])
 			}
 		}
 		if len(span.runs) == 0 {
@@ -857,7 +863,6 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 		x = lineWidth
 	}
 	var y, maxAscent, maxDescent float32
-	glyphs := make([]layoutGlyph, 0, totalGlyphs)
 	order := reorder(ranges)
 	if l.rtl {
 		slices.Reverse(order)
@@ -871,7 +876,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 						x -= xAdvance
 					}
 					yAdvance := float32(fontSize * glyph.yAdvance)
-					glyphs = append(glyphs, layoutGlyph{
+					emit(layoutGlyph{
 						start:    glyph.start,
 						end:      glyph.end,
 						fontID:   glyph.fontID,
@@ -893,7 +898,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 			}
 		}
 	}
-	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent, glyphs: glyphs}
+	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent}
 }
 
 func commonFallback() []string {
