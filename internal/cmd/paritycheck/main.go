@@ -32,7 +32,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	allDone := fs.Bool("all-done", false, "fail on any todo or blocked row")
 	allowBlocked := fs.Bool("allow-blocked", false, "with -all-done, tolerate blocked:<stage> while docs/port/status/<stage>.done is absent")
 	strictMatrix := fs.Bool("strict-matrix", false, "fail on Section 4/6/7, exact-count growth, and deviation warnings")
-	lint := fs.Bool("lint", false, "check DESIGN section 4 import rules, cgo confinement, comments and mixin shadowing")
+	lint := fs.Bool("lint", false, "check DESIGN section 4 import rules, cgo confinement, comments, mixin shadowing, TECH_DEBT.md stage ledger and docs/api-contracts.md")
 	rescan := fs.Bool("rescan", false, "compare the matrix with a fresh scan of _ref/")
 	fs.Usage = func() { fmt.Fprintln(stderr, usage); fs.PrintDefaults() }
 	if err := fs.Parse(args); err != nil {
