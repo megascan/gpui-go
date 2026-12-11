@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [feat/port]
+    branches: [dev, feat/port]
 
 permissions:
   contents: read
@@ -115,3 +115,7 @@ jobs:
       - name: paritycheck
         if: runner.os == 'Linux'
         run: go run ./internal/cmd/paritycheck -lint
+
+      - name: wikisync check
+        if: runner.os == 'Linux'
+        run: go run ./internal/cmd/wikisync -check
