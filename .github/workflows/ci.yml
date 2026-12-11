@@ -115,3 +115,7 @@ jobs:
       - name: paritycheck
         if: runner.os == 'Linux'
         run: go run ./internal/cmd/paritycheck -lint
+
+      - name: doccheck
+        if: runner.os == 'Linux'
+        run: go run ./internal/cmd/doccheck
