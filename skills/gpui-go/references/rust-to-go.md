@@ -125,7 +125,7 @@ What changed: `_task` (dropped by Rust when the view goes away) became a field c
 | `cx.observe(&e, ..)` | `cx.Observe(e, func(this *T, e gpui.Entity[U], cx *gpui.Context[T]) {...})` |
 | `cx.listener(\|this, ev: &ClickEvent, window, cx\| ..)` | `cx.Listener(func(this *T, ev *gpui.ClickEvent, window *gpui.Window, cx *gpui.Context[T]) {...})` |
 | `cx.processor(..)` | `cx.Processor(...)` holds a strong handle. Prefer snapshot + `WeakEntity` |
-| `.on_action(cx.listener(Self::f))` | `.OnAction(actionListener(cx.Listener((*T).f)))` with the 4-line adapter `func actionListener[A any](l func(*A, *gpui.Window, *gpui.App)) func(A, *gpui.Window, *gpui.App)`, which passes `&action` on |
+| `.on_action(cx.listener(Self::f))` | `.OnAction(cx.ListenerValue((*T).f))` where `f` takes the action by value (`func (t *T) f(a Action, w *gpui.Window, cx *gpui.Context[T])`) |
 | `.when(c, \|d\| ..)`, `.when_some(o, \|d, v\| ..)` | `.When(c, func(d *gpui.Div) *gpui.Div {...})`, `.WhenSome(o, func(d *gpui.Div, v V) *gpui.Div {...})` |
 | `.hover(\|s\| s.bg(..))` | `.Hover(func(s *gpui.StyleRefinement) *gpui.StyleRefinement { ... BindStyled ... })` |
 | `.child("text")` / `.child(shared_string)` | `.ChildText("text")` / `.Child(sharedString)` |
