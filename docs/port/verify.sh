@@ -515,6 +515,9 @@ M4-exit)
   ( go run ./internal/cmd/paritycheck -all-done -rescan -lint ) || exit 1
   ( gh pr checks feat/port ) || exit 1
   ;;
+wgpu-provenance)
+  ( go run ./internal/cmd/wgpuverify -mode offline ) || exit 1
+  ;;
 final)
   ( test -z "$(gofmt -l .)" ) || exit 1
   ( go vet ./... ) || exit 1
@@ -528,6 +531,7 @@ final)
   ( env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" GOMODCACHE="$(go env GOMODCACHE)" GOFLAGS="$GOFLAGS" GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./platform/web/... ./render/wgpu/internal/gpu/webgl2/... ) || exit 1
   ( go build -o /dev/null ./examples/... ) || exit 1
   ( go run ./internal/cmd/paritycheck -all-done -rescan -lint ) || exit 1
+  ( go run ./internal/cmd/wgpuverify -mode offline ) || exit 1
   ( test ! -e stubs.go && test ! -e DOCS ) || exit 1
   ( gh pr checks feat/port ) || exit 1
   ;;

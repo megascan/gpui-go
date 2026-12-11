@@ -123,6 +123,10 @@ jobs:
         if: runner.os == 'Linux'
         run: go run ./internal/cmd/paritycheck -lint
 
+      - name: wgpu provenance
+        if: runner.os == 'Linux'
+        run: go run ./internal/cmd/wgpuverify -mode offline
+
       - name: govulncheck (advisory)
         if: runner.os == 'Linux'
         continue-on-error: true
