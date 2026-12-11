@@ -186,11 +186,13 @@ Drop table. Every upstream `impl Drop` maps to an explicit Go method, called whe
 | `GpuiBorrow` (`gpui/src/app.rs:3815`) | `Release` | notify, end the lease, finish the update |
 | `LeaseInner` (`gpui/src/app/entity_map.rs:335`) | checked by `EndLease` | a lease dropped without `end_lease` panics with upstream's message |
 | `Scope` (`gpui/src/executor.rs:543`) | `Close` | blocks until every spawned future finished |
-| `PriorityQueueSender`, `PriorityQueueReceiver` (`gpui/src/queue.rs:182`, `:428`), `PriorityQueueCalloopSender` (`gpui_linux/src/linux/dispatcher.rs:186`), `RendezvousReceiver` (`scheduler/src/executor.rs:520`) | `Close` | sender count and wake-up order |
+| `PriorityQueueSender`, `PriorityQueueReceiver` (`gpui/src/queue.rs:182`, `:428`), `PriorityQueueCalloopSender` (`gpui_linux/src/linux/dispatcher.rs:186`) | `Close` | sender count and wake-up order (`RendezvousReceiver` is internal to `scheduler.Task` and ends with the task) |
 | `MissingGlyphReceiver` (`gpui/src/text_system.rs:224`), `LineWrapperHandle` (`:943`) | `Close`, `Release` | callback slot cleared; wrapper back to the pool |
 | `ThreadTimings`, `TraceGuard`, `WindowProfiler` (`gpui/src/profiler.rs:655`, `:752`, `:1573`) | `Release` at thread exit, `End`, `Close` at window close | timings merged; trace span ended; `record_window_closed` |
 | `ForegroundTurnGuard`, `JournalSlotReadGuard`, `TestForegroundJournalGuard` (`gpui/src/profiler/journal.rs:1000`, `:1185`, `:770`) | `End` | journal turn or slot closed |
-| `HeadlessAppContext` (`gpui/src/app/headless_app_context.rs:198`) | `Close` | app quit and shutdown |
+| `HeadlessAppContext` (`gpui/src/app/headless_app_context.rs:198`); standalone test contexts `TestApp`, `VisualTestAppContext`, `TestAppContextSingle` (Go-only) | `Close` | app quit, shutdown, and leak report |
+| `Window` (`window_paint.go`), `ElementInputHandler` (`window.go`), `FallbackPromptRenderer` (`window_prompts.go`), `ListState` (`elements_list.go`) | `Window.drop`, `ElementInputHandler.Release`, `FallbackPromptRenderer.Drop`, `ListState.Release` | releases root, prompt, both frames, platform input handler, a11y channels, frame input handlers, prompt focus handle, and list state handles |
+| element states and frame-scoped handles (`window.go`) | `ElementStateDropper` (`DropElementState`), `Window.DeferFrameDrop` | releases stale element-state handles/tasks on frame swap and deferred frame-scoped handles at frame clear |
 | `LeakDetector` (`gpui/src/app/entity_map.rs:1196`) | `Report` at the end of a test run (6.11) | the exit report |
 | `ScapStream` (`gpui/src/platform/scap_screen_capture.rs:263`), `MacScreenCaptureStream` | `Stop` | capture stopped |
 | `Deferred` (`gpui_util/src/lib.rs:551`) | `Run` / `Abort` through `defer` | the deferred call |

@@ -117,12 +117,12 @@ With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 
 ## M0-EXIT-OPEN
 
 - `Point[T].GoString` prints large floats as `3.4028235e+38`; Rust `{:?}` prints `3.4028235e38` (M0-scene handoff). Cosmetic, only visible in log output.
-- docs/api-contracts.md is stale against the ported code (handoffs of M0-contracts, M0-app-core, M0-app-effects, M0-profiler-core, M0-div-paint list the corrections: DESIGN 6.2 primitives superseded by api-contracts section 2, Spawn/WithWindow/Observe/ToAsync/ForegroundExecutor ownership, stubs.go now holding the journal no-op stubs, the WrappedLine and windowA11y stub list). The file has no owner after M0; update it in the next docs pass.
-- DESIGN 5.2 Drop table additions requested by M0-test-contexts: `HeadlessAppContext` -> `Close`; Go-only `Close` on `TestApp`, `VisualTestAppContext`, `TestAppContextSingle`. Also not listed: `ElementInputHandler.Release` (frames release input handlers), `FallbackPromptRenderer.Drop` (releases its focus handle), `Window.drop` (root, prompt, both frames, the platform input handler and the a11y channels, run when app.go removes the window and at shutdown / test teardown), `ElementStateDropper` / `Window.DeferFrameDrop`, and `ListState.Release`. `RendezvousReceiver` has no exported `Close`: the rendezvous is internal to `scheduler.Task` and ends with the task.
 
 ## STAGE-DEBT
 
-Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/port/status/<stage>.done file. Later exits fold only files not listed here: M0-a11y-schema, M0-app-contexts, M0-app-core, M0-app-effects, M0-blocked-tests, M0-div-api, M0-div-paint, M0-element, M0-elements-basic, M0-elements-media, M0-entities, M0-etagere, M0-executors, M0-geometry-units, M0-geometry, M0-gestures-spring, M0-input-types, M0-keymap, M0-lyon, M0-parity-rescan, M0-platform-data, M0-platform-types, M0-profiler-core, M0-scene, M0-scheduler-core, M0-scheduler-test, M0-style, M0-sumtree, M0-taffy-compute, M0-taffy-fixtures, M0-taffy-grid-types, M0-taffy-style-grid, M0-taffy-style-mod, M0-taffy-style, M0-taffy-tree, M0-test-contexts, M0-test-platform, M0-text-system, M0-window-a11y, M0-window-core, M0-window-dispatch, M0-window-paint, M0-window-tests, M1-linux-common, M1-linux-dbus, M1-linux-platform, M1-linux-screencap, M1-wayland-client, M1-wayland-ffi, M1-wayland-window, M1-wgpu-context, M1-wgpu-renderer, M1-x11-client, M1-x11-window, M2-gotext-layout, M2-gotext-raster, M3-a11y-atspi-bus, M3-a11y-atspi-node, M3-a11y-consumer-tree, M4-apple-ffi, M4-apple-metal-atlas, M4-apple-text, M4-macos-appkit, M4-macos-platform, M4-macos-window-objc, M4-macos-window, M4-web-input, M4-web-platform, M4-web-webgl-shaders, M4-web-webgl, M4-web-wgpu-js, M4-windows-a11y-node, M4-windows-com, M4-windows-directwrite, M4-windows-directx-renderer, M2-exit, M3-bench-context, M3-examples-b, M3-examples-c, M3-examples-d, M3-platform-benches, M3-profiler-hang, M3-randomized-tree, M3-root-capture, M4-web-example, M0-foundation, M1-linux-ffi, M1-x11-proto, M3-profiler-journal, M3-exit.
+Folded from docs/port/debt/<stage>.md for every stage with a docs/port/status/<stage>.done file (plus direct exit-stage debt for M1-exit and M3-exit, which have no docs/port/debt/ file). Later exits fold only files not listed here: M0-a11y-schema, M0-app-contexts, M0-app-core, M0-app-effects, M0-blocked-tests, M0-div-api, M0-div-paint, M0-element, M0-elements-basic, M0-elements-media, M0-entities, M0-etagere, M0-executors, M0-geometry-units, M0-geometry, M0-gestures-spring, M0-input-types, M0-keymap, M0-lyon, M0-parity-rescan, M0-platform-data, M0-platform-types, M0-profiler-core, M0-scene, M0-scheduler-core, M0-scheduler-test, M0-style, M0-sumtree, M0-taffy-compute, M0-taffy-fixtures, M0-taffy-grid-types, M0-taffy-style-grid, M0-taffy-style-mod, M0-taffy-style, M0-taffy-tree, M0-test-contexts, M0-test-platform, M0-text-system, M0-window-a11y, M0-window-core, M0-window-dispatch, M0-window-paint, M0-window-tests, M1-linux-common, M1-linux-dbus, M1-linux-platform, M1-linux-screencap, M1-wayland-client, M1-wayland-ffi, M1-wayland-window, M1-wgpu-context, M1-wgpu-renderer, M1-x11-client, M1-x11-window, M2-gotext-layout, M2-gotext-raster, M3-a11y-atspi-bus, M3-a11y-atspi-node, M3-a11y-consumer-tree, M4-apple-ffi, M4-apple-metal-atlas, M4-apple-text, M4-macos-appkit, M4-macos-platform, M4-macos-window-objc, M4-macos-window, M4-web-input, M4-web-platform, M4-web-webgl-shaders, M4-web-webgl, M4-web-wgpu-js, M4-windows-a11y-node, M4-windows-com, M4-windows-directwrite, M4-windows-directx-renderer, M1-exit, M2-exit, M3-bench-context, M3-examples-b, M3-examples-c, M3-examples-d, M3-platform-benches, M3-profiler-hang, M3-randomized-tree, M3-root-capture, M4-web-example, M0-foundation, M1-linux-ffi, M1-x11-proto, M3-profiler-journal, M3-exit, M4-ios-app, M4-ios-window, M4-macos-a11y, M4-windows-a11y, M4-windows-events, M4-windows-platform, M4-windows-screencap, M4-windows-shell, M4-windows-window.
+
+Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M0-a11y-schema
 
@@ -179,7 +179,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 - The focus-on-mouse-down listener captures a `WeakFocusHandle` and upgrades on dispatch instead of holding a counted clone (frame listeners have no drop hook, so a clone would leak). Behaviour differs only when every strong handle is gone while the listener is still in the rendered frame.
 - `Interactivity.trackedFocusHandle` (TrackFocus clone or the element-state clone) is released with `deferArenaDrop` at arena clear; a Div that is built but never laid out leaves it to the GC net.
-- The `FocusHandle` stored in `InteractiveElementState` is not released when a stale element state is discarded at frame swap (elementStateMap has no drop hook).
 - FileDropEvent exit listeners are appended to `nextFrame.mouseListeners` directly: the `FileDropEvent` interface does not satisfy `OnMouseEvent`'s `MouseEvent` constraint.
 - elements_div_test.go: the test-local `divTestCanvas` stands in for `canvas` (M0-elements-basic).
 
@@ -192,7 +191,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 ### M0-elements-basic
 
-- Animation element state (`animationState`) holds the pending step wake task; upstream cancels it when the state is dropped with the frame. The window's element-state map has no drop hook, so a discarded state's wake still fires and notifies the view once (a spurious re-render, no leak).
 - `Surface` reads the CVPixelBuffer size through `RegisterSurfaceSourceSize`; nothing registers it yet (handoff to the Apple stages).
 - `UniformListScrollHandle{}` (zero value) has no state and panics on use; upstream's `Default` builds a fresh state. Use `NewUniformListScrollHandle()`.
 - `PulsatingBetween` and `Heartbeat` evaluate sin / exp in float64 and round to float32, which can differ from Rust's f32 libm by one ulp.
@@ -202,7 +200,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 
 - `ImageAssetLoader` recognises all 22 magic-byte signatures of image 0.25.10's `guess_format`, but decodes only formats that `newImageDecoder` (platform.go) supports: PNG, JPEG, GIF, WebP, BMP, TIFF, ICO and PNM. AVIF, DDS, HDR, OpenEXR, QOI and farbfeld fail with "The image format X is not supported". `ImgExtensions` still lists them, as upstream does. gen2brain/avif is a pinned dependency, but nothing wires it in yet.
 - `isURI` approximates `url::Url::from_str`. It accepts a WHATWG scheme (`[A-Za-z][A-Za-z0-9+.-]*:`), and for http, https, ws, wss and ftp it also needs `net/url` to parse a host. Inputs where the url crate's full host and path validation disagree with this can end up on the other branch (URI vs embedded).
-- `RetainAllImageCacheProvider` stores the cache `Entity` in window element state. The element-state map (window.go `elementStateMap.clear`) never releases dropped states, so under strict leak detection a `RetainAll` cache outlives its element (handoff).
 - `AnyImageCache` is weak (D-WEAKIMAGECACHE). An `Img`/`ImageCacheElement` whose cache entity was released panics on load, where upstream kept the entity alive.
 - `Svg.Data` hashes with SipHash-1-3, keys 0, over a length prefix plus the bytes. This is std's `DefaultHasher` today. Rust does not promise that this algorithm stays fixed.
 - `TimedTransformation.WithMaxFps` truncates `1/max_fps` seconds to nanoseconds. Rust's `Duration::from_secs_f64` may round the last nanosecond.
@@ -760,7 +757,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 - `TestRandomizedElementTree_LocalizedRecoloringNotifiesOneEntityUntilItsSubtreeIsExhausted` uses seed 13 instead of upstream's 11: the property is seed-dependent and PCG (D-RNG) seed 11 draws a tree where localized recoloring notifies 4 boundaries vs spread's 3 (about 15% of seeds 0-99 do, the logic matches upstream).
 - Work counters are recorded only when the package variable `randomizedElementTreeRecordWork` is true (set by the test file's init), standing in for upstream's `#[cfg(test)]` fields; `resetWorkCounters`/`workCountersSnapshot` and the counter fields are unexported for the same reason.
 - `RandomizedElementTree` releases its child entity handles in `Drop(cx)`; the child entities' weak reference to the shared map is a `dropped` flag.
-- Two tests skip until the element-state focus-handle leak is fixed (handoff M3-randomized-tree.md).
 
 ### M3-root-capture
 
@@ -811,6 +807,75 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 - `PathBuilderFromSvg` is not exported; examples/painting replays lyon events (D-EXB-SVGINTO).
 - paritycheck (M3-exit): rescan skips headings of external crates (`<crate>-<x.y.z>/...`), proptest rows and descriptive row names when checking that rows are still declared; lint exempts `_test.go` from the LockOSThread rule, allowlists internal/linux/wl/display.go and platform/macos/system_notifications.go, and allows cgo under examples/ios_ios. Revisit in M4-exit.
 - internal/cmd/shoot builds on Windows/js only as a stub that exits 1 (main_unsupported.go) so the cross-vets pass.
+
+### M4-ios-app
+
+- ios.rs is split: `CurrentPlatform` and the CVPixelBuffer surface-size registration live in ios.go (`ios`), `CallbackSlot` in callback_slot.go (`darwin`) so the application and window tests compile on darwin.
+- The application's window registry holds strong `applicationWindow` interface values instead of `Weak<IosWindowState>`; windows must unregister on close (upstream's Drop does the same).
+- `CURRENT_PLATFORM` and the delegate ivars hold `weak.Pointer[IosApplicationState]` (the application half of the platform state), not a weak pointer to the whole platform state.
+
+### M4-ios-window
+
+- platform/ios/integration_text_input_test.go locks the OS thread in a test-file `init` (upstream's harness is a `harness = false` binary on the main thread); `paritycheck -lint` now exempts `_test.go`.
+- examples/ios_ios/export.go uses cgo (`//go:build ios && cgo`, `//export gpui_ios_main`) because `-buildmode=c-archive` exports only through cgo; `paritycheck -lint` now allowlists `examples/ios_ios`. `CGO_ENABLED=0` builds skip the file.
+- platform/ios/window.go keeps a package counter `windowReferenceQueries` incremented on every native window lookup; it is the Go form of the test fixture's counting `with_window` in upstream tests/text_input.rs.
+- IosWindow.Close defers releasing the UIWindow / views / Metal renderer until no UIKit callback into the window is running (dispatch depth 0); this replaces upstream's Rc keeping IosWindowState alive across a synchronous close.
+- Weak `inputDelegate` uses `objc_storeWeak` / `objc_loadWeakRetained` / `objc_destroyWeak` on a Go-heap slot (Go's GC does not move objects); `internal/apple/objc` has no weak helper.
+- iOS code is compiled and vetted only (`ios-vet.sh` workaround); nothing in `platform/ios/*ios*` has run.
+
+### M4-macos-a11y
+
+- `a11y/macos` runs only on macOS; locally it is vetted and cross-compiled for darwin/arm64 and darwin/amd64, never executed. `node_test.go` runs on the macOS CI runner.
+- The dynamic subclass relies on purego's `SendSuper`, which uses the receiver's current class. A view class whose Go IMPs call `objc.SendSuper` would recurse after `object_setClass` swaps in `AccessKitSubclassOf<X>`. GPUI's window content view is the plain NSView AppKit creates, so this does not occur today; anything that subclasses the adapted view with SendSuper-calling IMPs must use an explicit superclass instead.
+- Contexts referenced by unraised `QueuedEvents` are released with the adapter (D-MACA11YWEAK), not when the last reference goes away.
+
+### M4-windows-a11y
+
+- Resolved: `platform/windows/events.go` (`handleDestroyMsg`) now calls `A11yState.release()` on window destroy.
+- The Windows UIA tests have only been cross-compiled here (and partially exercised under Wine; see WINE-TEST); first full real run is the Windows CI job.
+
+### M4-windows-events
+
+- Window-procedure handlers return an internal `msgResult` (value, ok) for upstream's `Option<isize>`.
+- lParam pointers (`MINMAXINFO`, `NCCALCSIZE_PARAMS`, `RECT`, the `WM_SETTINGCHANGE` string, `DirectXDevices`) are read through `lparamPtr`, which reinterprets the integer via its address so `go vet`'s unsafeptr check passes.
+- `HOVER_DEFAULT` and `ATTR_INPUT` are missing from `internal/win/win32`; `events.go` declares them locally (`hoverDefault`, `attrInput`). M4-ci-windows may move them.
+- A negative `ImmGetCompositionStringW` result (`IMM_ERROR`) is treated as "no cursor / no attributes" instead of upstream's wrap-to-usize (which would attempt a huge allocation).
+- `keyboard.go` reads the layout name with `golang.org/x/sys/windows/registry` in place of the `windows_registry` crate.
+
+### M4-windows-platform
+
+- `platform/windows/platform.go` `scapScreenSources` returns a stub error (`"screen capture sources are not available yet"`) instead of wiring up the root `ScapScreenSources(executor)` glue.
+- `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
+- `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
+- `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
+
+### M4-windows-screencap
+
+- `internal/win/wgc` passes `SizeInt32` and `TimeSpan` by value as one uintptr, which is right for amd64 and arm64 only; windows/386 would need them split across two stack words.
+- The live capture paths (WinRT delegates, dispatcher queue, CreateThread capture thread) were only cross-compiled on Linux; they are first exercised on the Windows runner (M4-ci-windows) and by the owner check.
+- `CreateDispatcherQueueController`'s by-value `DispatcherQueueOptions` is passed per GOARCH (pointer on amd64, two registers on arm64, three words on 386); arm64 is unverified until an arm64 Windows runner or device runs the capture test.
+
+### M4-windows-shell
+
+- `dialog.go`: `scheduler.OneshotSender` has no `cancellation()` future and `OneshotReceiver.Close` does not wake the sender, so `showDialog` returns a local `DialogReceiver[T]` whose `Close` fires a cancellation signal the dialog task selects on. Replace with `OneshotSender.Cancellation()` once `scheduler` has it.
+- `dialog.go`: `futures::lock::Mutex` is a local `dialogMutex` (`tryLock`, cancellable lock future, `whenIdle` future). Unlock wakes every waiter (they re-race) rather than futures' single waiter hand-off.
+- `dialog.go`: the `"windows-native-dialog"` thread is a native thread from `win32.CreateThread` with a `NewCallback` start routine (lint forbids `runtime.LockOSThread` outside package `platform`); the thread is unnamed. The thread-local `CANCELLATION` slot is a `sync.Map` keyed by `GetCurrentThreadId`.
+- `dialog.go`: `CancellationTimer`'s error uses `xwin.GetLastError()` after `win32.SetTimer`, which discards the call's own error value.
+- `direct_manipulation.go`: `ZoomToRect` (f32 arguments) goes through `purego.RegisterFunc` (local `dmFloatFn`, same pattern as `internal/win/d3d` and `dwrite`).
+- `clipboard.go`: image conversion uses stdlib png/jpeg/gif and x/image bmp/tiff/webp in place of the `image` crate; decode/encode error texts differ.
+- `destination_list.go`: Rust `Path::file_name` is approximated by `pathFileName` (`None` for roots, volumes and `..`). Strings passed to COM are truncated at an embedded NUL (`HSTRING` would carry it, but the callee reads to the first NUL).
+- `system_notifications.go`: `DefaultHasher` is a local SipHash-1-3 (zero keys), pinned against rustc output in `system_notifications_test.go`. The `TypedEventHandler<ToastNotification, IInspectable>` IID is the precomputed pinterface GUID `{AB54DE2D-97D9-5528-B6AD-105AFE156530}`. Activated responses go through one shared unbounded `ChanSender` instead of a clone per toast.
+- Interface wrappers (`DirectManipulation`, `ICustomDestinationList`, `IObjectArray`/`Collection`, `IShellLinkW`, `IPropertyStore`, WinRT `XmlDocument` / `Toast*`) and `PROPERTYKEY` live in `platform/windows`; M4-ci-windows may move them to `internal/win`.
+- `destination_list.go`: removed recent entries are matched with `slices.Equal` on path strings; Rust compares `PathBuf` components (trailing separators, `/` vs `\` equal). Entries come back as written, so this rarely differs.
+
+### M4-windows-window
+
+- `window.go` `Prompt`: `scheduler` has no `OneshotSender.Cancellation()` future, so the select against `done_tx.cancellation()` polls `doneTx.IsCanceled()` only when the dialog future wakes the task; dropping the receiver does not close an open task dialog until it returns.
+- `window.go`: `GWLP_USERDATA` holds an id into a package registry of `weak.Pointer[WindowsWindowInner]` (upstream stores a boxed `Weak`); `CreateWindowExW`'s `lpParam` is an id into a create-context map, so no Go pointer passes through native memory.
+- `window.go`: `TASKDIALOGCONFIG` / `TASKDIALOG_BUTTON` (`pack(1)`) are laid out by hand in byte slices with 64-bit offsets; amd64 and arm64 only.
+- `window.go`: `SetWindowCompositionAttribute` is resolved with a `LazySystemDLL` proc instead of `GetModuleHandleA` + `GetProcAddress`; `RtlGetVersion` comes from `x/sys` (no status to check).
+- `window.go` `Close`: the spawned destroy task releases `DirectManipulation` and destroys the renderer before `DestroyWindow` (STAGES brief); upstream drops both with the last `Rc` after `DestroyWindow`. `Draw` is skipped once the renderer is destroyed.
+- `IDataObject` / `IDropTargetHelper` wrappers live in `window.go`; M4-ci-windows may move them to `internal/win`.
 
 ## PENDING-REAL-OS-TESTS
 M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
