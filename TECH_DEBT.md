@@ -93,10 +93,10 @@ GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubun
 
 ## WIN-REAL
 
-From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache/gpui-win/`). Re-test on real Windows:
+From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache/gpui-win/`). Run `go run ./internal/cmd/winverify` on real Windows 11 to execute automated native suites (`GPUI_TEST_DISPLAY=1`) and record pass/fail results for the remaining hardware checks:
 - Confirmed on 30f9e72 (2026-11-25): counter hover, image examples, a11y SetValue, close-time stderr, drag/resize during image_loading, toast RefCell, toggle_headless, file dialog / prompt opened while a task is pending.
 - Narrator caret and selection reporting in text inputs: confirmed via UIA on 30f9e72; Narrator's spoken output unverified.
-- Toast banners: on 30f9e72 the system_notifications demo posted, replaced and dismissed without errors but Windows showed no banner (notifications on, DND off). The port matches upstream exactly (WinRT IIDs and vtable slots checked against windows-rs 0.62; AUMID = SetCurrentProcessExplicitAppUserModelID + HKCU\Software\Classes\AppUserModelId\<id> DisplayName only, no shortcut or COM activator), so upstream gpui likely has the same limitation. Re-test on fix/windows-dpi-toast: banner shown? entry in Action Center? "GPUI Notifications" under Settings > System > Notifications with banners on? Action-button / body callbacks still unverified. If no banner, compare with upstream's own system_notifications example before deviating.
+- Toast banners: on 30f9e72 the system_notifications demo posted, replaced and dismissed without errors but Windows showed no banner (notifications on, DND off). `registerAppUserModelID` now also creates/refreshes a Start Menu `.lnk` shortcut carrying `System.AppUserModel.ID` under `%APPDATA%\Microsoft\Windows\Start Menu\Programs`. Re-test via `go run ./internal/cmd/winverify -only toast`: banner shown? entry in Action Center? "GPUI Notifications" under Settings > System > Notifications with banners on? Action-button and body click callbacks delivered?
 - IME composition and candidate window: unverified (the 30f9e72 trace showed only Latin commits).
 - DPI: 30f9e72 ran DPI-unaware (no manifest; bitmap-scaled at 125%). fix/windows-dpi-toast links upstream's manifest (D-WINMANIFEST). Re-test: Task Manager's DPI awareness column reads "Per-monitor (v2)"; moving hello_world to the 125% display gives crisp text and a corrected size (WM_DPICHANGED); file dialogs and prompts still work with common controls v6.
 - Clipboard: never verified on real Windows.
@@ -105,12 +105,11 @@ From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache
 
 ## WINE-TEST
 
-With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows once CI-BILLING is fixed, then drop this entry):
-- `.` TestEntityMap_LeakBacktraceFormat: the binary is cross-built on Linux, so frame paths are `/home/...` while Wine's cwd is `Z:\...`; `filepath.Rel` fails and the path stays absolute. A native Windows build records `C:/...` paths and passes.
-- `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: Wine's `IDWriteFontSet::GetMatchingFonts` returns E_NOTIMPL and Consolas / Segoe UI are not installed, so font selection fails.
-- `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: Wine's uiautomationcore stubs `get_ControlViewWalker`, `get_CurrentHasKeyboardFocus` and `ElementFromPoint` (E_NOTIMPL).
-- `internal/win/com` TestWinrt_ActivateInstance: Wine's WinRT activation returns E_NOTIMPL.
-- `internal/cmd/stylegen` TestStylegen_TypeChecksAgainstContract: needs the `go` tool on PATH, which the Wine environment lacks.
+With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Cross-built `.exe` test binaries now exit 0 under Wine; Wine-unsupported APIs skip explicitly (re-check on real Windows once CI-BILLING is fixed or via `go run ./internal/cmd/winverify`, then drop this entry):
+- `.` TestEntityMap_LeakBacktraceFormat: passes under both native builds and Linux-to-Wine cross-builds via cross-build path normalization in `writeLeakFrame`.
+- `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: skip under Wine when `Consolas` / `Segoe UI` are unavailable or Wine's DirectWrite returns `E_NOTIMPL` (strict on native Windows).
+- `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: skip only when Wine's uiautomationcore returns `com.E_NOTIMPL` (strict on native Windows).
+- `internal/cmd/stylegen` TestStylegen_TypeChecksAgainstContract: skips when `go` is absent from `PATH`.
 
 ## M0-EXIT-OPEN
 
