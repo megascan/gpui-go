@@ -102,6 +102,7 @@ Three things differ from desktop:
 
 - `Run` returns instead of blocking, so `main` must not exit. End it with `select {}`, as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
 
+<!-- doccheck:ignore: abbreviated excerpt of examples/web_hello_web/main.go -->
 ```go
 func main() {
 	platform.WebInit()
@@ -121,6 +122,7 @@ func main() {
 
 - The browser has no system fonts for GPUI to use. Load font files before you render text:
 
+<!-- doccheck:ignore: abbreviated excerpt of examples/web_hello_web/main.go -->
 ```go
 //go:embed fonts/IBMPlexSans-Regular.ttf
 var IBMPlexSansRegular []byte
