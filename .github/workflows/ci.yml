@@ -123,6 +123,11 @@ jobs:
         if: runner.os == 'Linux'
         run: go run ./internal/cmd/paritycheck -lint
 
+      - name: doccheck
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: go run ./internal/cmd/doccheck
+
       - name: govulncheck (advisory)
         if: runner.os == 'Linux'
         continue-on-error: true
