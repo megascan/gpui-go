@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/megascan/gpui-go/scheduler"
 	"github.com/xo/okage"
 	okagepath "github.com/xo/okage/path"
 	"github.com/xo/okage/svg"
@@ -109,6 +110,97 @@ type RenderSvgParams struct {
 type SvgRenderer struct {
 	assetSource AssetSource
 	usvgOptions []svg.Option
+	parsedCache *parsedSvgCache
+}
+
+const maxCachedParsedSvgs = 256
+
+type parsedSvgEntry struct {
+	key   SharedString
+	value *ParsedSvg
+	prev  *parsedSvgEntry
+	next  *parsedSvgEntry
+}
+
+type parsedSvgCache struct {
+	mu      sync.Mutex
+	maxSize int
+	entries map[SharedString]*parsedSvgEntry
+	head    *parsedSvgEntry
+	tail    *parsedSvgEntry
+}
+
+func newParsedSvgCache(maxSize int) *parsedSvgCache {
+	return &parsedSvgCache{
+		maxSize: maxSize,
+		entries: make(map[SharedString]*parsedSvgEntry),
+	}
+}
+
+func (c *parsedSvgCache) get(key SharedString) (*ParsedSvg, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return nil, false
+	}
+	c.moveToFront(entry)
+	return entry.value, true
+}
+
+func (c *parsedSvgCache) put(key SharedString, value *ParsedSvg) {
+	if c.maxSize <= 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if entry, ok := c.entries[key]; ok {
+		entry.value = value
+		c.moveToFront(entry)
+		return
+	}
+	entry := &parsedSvgEntry{key: key, value: value}
+	c.entries[key] = entry
+	c.pushFront(entry)
+	if len(c.entries) > c.maxSize && c.tail != nil {
+		evicted := c.tail
+		c.remove(evicted)
+		delete(c.entries, evicted.key)
+	}
+}
+
+func (c *parsedSvgCache) pushFront(entry *parsedSvgEntry) {
+	entry.prev = nil
+	entry.next = c.head
+	if c.head != nil {
+		c.head.prev = entry
+	} else {
+		c.tail = entry
+	}
+	c.head = entry
+}
+
+func (c *parsedSvgCache) remove(entry *parsedSvgEntry) {
+	if entry.prev != nil {
+		entry.prev.next = entry.next
+	} else {
+		c.head = entry.next
+	}
+	if entry.next != nil {
+		entry.next.prev = entry.prev
+	} else {
+		c.tail = entry.prev
+	}
+	entry.prev = nil
+	entry.next = nil
+}
+
+func (c *parsedSvgCache) moveToFront(entry *parsedSvgEntry) {
+	if c.head == entry {
+		return
+	}
+	c.remove(entry)
+	c.pushFront(entry)
 }
 
 // ParsedSvg is a parsed SVG document that can be rasterized at any scale.
@@ -184,11 +276,34 @@ func (e *enrichedFontDatabase) get() (*fontDatabase, bool) {
 	return e.fontdb, true
 }
 
-var systemFontDB = sync.OnceValue(func() *fontFileDatabase {
-	db := newFontFileDatabase()
-	db.loadSystemFonts()
-	return db
-})
+var (
+	systemFontDBOnce   sync.Once
+	systemFontDBLoaded atomic.Bool
+	systemFontDBVal    *fontFileDatabase
+	loadSystemFontDB   = func() *fontFileDatabase {
+		db := newFontFileDatabase()
+		db.loadSystemFonts()
+		return db
+	}
+)
+
+func systemFontDB() *fontFileDatabase {
+	systemFontDBOnce.Do(func() {
+		systemFontDBVal = loadSystemFontDB()
+		systemFontDBLoaded.Store(true)
+	})
+	return systemFontDBVal
+}
+
+func (r SvgRenderer) prewarmFonts(bg BackgroundExecutor) {
+	if bg.dispatcher == nil || systemFontDBLoaded.Load() {
+		return
+	}
+	bg.Spawn(func(*scheduler.Scope) (struct{}, error) {
+		_ = systemFontDB()
+		return struct{}{}, nil
+	}).Detach()
+}
 
 // NewSvgRenderer creates a new SVG renderer with the provided asset source.
 func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
@@ -207,6 +322,7 @@ func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
 				database:            files.database,
 				faceFiles:           files.faceFiles,
 				ownedFaces:          map[svg.FontID]svg.FontID{},
+				inFlightFiles:       map[string]*inFlightFontLoad{},
 				remainingOwnedBytes: maxOwnedFontBytes,
 				fallbackFaces:       map[fallbackFaceKey]Option[svg.FontID]{},
 			}
@@ -229,8 +345,6 @@ func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
 		if !ok {
 			return 0, false
 		}
-		fontdb.mu.Lock()
-		defer fontdb.mu.Unlock()
 		return fontdb.ownedFace(db, id), true
 	}
 	defaultFallbackSelection := svg.DefaultFallbackSelector(slog.Default())
@@ -251,11 +365,7 @@ func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
 		if !ok {
 			return 0, false
 		}
-		ownedFace := func() svg.FontID {
-			fontdb.mu.Lock()
-			defer fontdb.mu.Unlock()
-			return fontdb.ownedFace(db, face)
-		}()
+		ownedFace := fontdb.ownedFace(db, face)
 		if slices.Contains(fonts, ownedFace) {
 			return face, true
 		}
@@ -270,6 +380,7 @@ func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
 	return SvgRenderer{
 		assetSource: assetSource,
 		usvgOptions: options,
+		parsedCache: newParsedSvgCache(maxCachedParsedSvgs),
 	}
 }
 
@@ -525,8 +636,8 @@ func (r SvgRenderer) renderAlphaMask(params RenderSvgParams, bytes []byte) (Size
 		return Size[DevicePixels]{}, nil, false, errors.New("can't render at a zero size")
 	}
 
-	renderPixmap := func(bytes []byte) (Size[DevicePixels], []byte, bool, error) {
-		pixmap, err := r.renderPixmap(bytes, SvgSizeSize(params.Size))
+	rasterize := func(parsed *ParsedSvg) (Size[DevicePixels], []byte, bool, error) {
+		pixmap, err := rasterizeTree(parsed.tree, SvgSizeSize(params.Size))
 		if err != nil {
 			return Size[DevicePixels]{}, nil, false, err
 		}
@@ -541,17 +652,33 @@ func (r SvgRenderer) renderAlphaMask(params RenderSvgParams, bytes []byte) (Size
 		return size, alphaMask, true, nil
 	}
 
-	if bytes != nil {
-		return renderPixmap(bytes)
+	if r.parsedCache != nil && params.Path != "" {
+		if parsed, ok := r.parsedCache.get(params.Path); ok {
+			return rasterize(parsed)
+		}
 	}
-	loaded, ok, err := r.assetSource.Load(string(params.Path))
+
+	sourceBytes := bytes
+	if sourceBytes == nil {
+		loaded, ok, err := r.assetSource.Load(string(params.Path))
+		if err != nil {
+			return Size[DevicePixels]{}, nil, false, err
+		}
+		if !ok {
+			return Size[DevicePixels]{}, nil, false, nil
+		}
+		sourceBytes = loaded
+	}
+
+	tree, err := r.parseTree(sourceBytes)
 	if err != nil {
 		return Size[DevicePixels]{}, nil, false, err
 	}
-	if ok {
-		return renderPixmap(loaded)
+	parsed := &ParsedSvg{tree: tree}
+	if r.parsedCache != nil && params.Path != "" {
+		r.parsedCache.put(params.Path, parsed)
 	}
-	return Size[DevicePixels]{}, nil, false, nil
+	return rasterize(parsed)
 }
 
 const svgzMaxDecompressedBytes = 32 << 20
@@ -657,42 +784,79 @@ type fallbackFaceKey struct {
 	ch   rune
 }
 
+type inFlightFontLoad struct {
+	done chan struct{}
+}
+
 type fontDatabase struct {
 	mu                  sync.Mutex
 	database            *svg.FontDatabase
 	faceFiles           map[svg.FontID]string
 	ownedFaces          map[svg.FontID]svg.FontID
+	inFlightFiles       map[string]*inFlightFontLoad
 	remainingOwnedBytes uint64
 	fallbackFaces       map[fallbackFaceKey]Option[svg.FontID]
+	readFontFile        func(path string, maxBytes uint64) ([]byte, error)
+}
+
+func readFontFileWithinBudget(path string, maxBytes uint64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if size := info.Size(); size < 0 || uint64(size) > maxBytes {
+		return nil, nil
+	}
+	return os.ReadFile(path)
 }
 
 func (f *fontDatabase) ownedFace(db *svg.FontDatabase, id svg.FontID) svg.FontID {
 	if _, ok := db.Face(id); !ok {
 		return id
 	}
+	f.mu.Lock()
 	path, ok := f.faceFiles[id]
 	if !ok {
+		f.mu.Unlock()
 		return id
 	}
-	owned, ok := f.ownedFaces[id]
-	if ok {
-		want, wantOK := f.database.Face(owned)
-		have, haveOK := db.Face(owned)
-		if wantOK && haveOK && want == have {
+	for {
+		if owned, ok := f.ownedFaces[id]; ok {
+			want, wantOK := f.database.Face(owned)
+			have, haveOK := db.Face(owned)
+			if wantOK && haveOK && want == have {
+				f.mu.Unlock()
+				return owned
+			}
+			cloned := f.database.Clone()
+			f.mu.Unlock()
+			*db = *cloned
 			return owned
 		}
-	} else {
-		f.ownFontFile(path)
-		owned, ok = f.ownedFaces[id]
+		if inflight, busy := f.inFlightFiles[path]; busy {
+			f.mu.Unlock()
+			<-inflight.done
+			f.mu.Lock()
+			continue
+		}
+		if f.inFlightFiles == nil {
+			f.inFlightFiles = map[string]*inFlightFontLoad{}
+		}
+		inflight := &inFlightFontLoad{done: make(chan struct{})}
+		f.inFlightFiles[path] = inflight
+		f.ownFontFile(path, inflight)
+		owned, ok := f.ownedFaces[id]
+		cloned := f.database.Clone()
+		f.mu.Unlock()
+		*db = *cloned
+		if !ok {
+			return id
+		}
+		return owned
 	}
-	*db = *f.database.Clone()
-	if !ok {
-		return id
-	}
-	return owned
 }
 
-func (f *fontDatabase) ownFontFile(path string) {
+func (f *fontDatabase) ownFontFile(path string, inflight *inFlightFontLoad) {
 	type fileFace struct {
 		id    svg.FontID
 		index uint32
@@ -703,23 +867,41 @@ func (f *fontDatabase) ownFontFile(path string) {
 			fileFaces = append(fileFaces, fileFace{id: face.ID, index: face.Index})
 		}
 	}
-	remainingOwnedBytes := f.remainingOwnedBytes
+	maxBytes := f.remainingOwnedBytes
+	readFn := f.readFontFile
+	if readFn == nil {
+		readFn = readFontFileWithinBudget
+	}
+	f.mu.Unlock()
+
 	var data []byte
 	var err error
-	info, err := os.Stat(path)
-	if err == nil && uint64(info.Size()) <= remainingOwnedBytes {
-		data, err = os.ReadFile(path)
-	}
+	finished := false
+	defer func() {
+		if !finished {
+			f.mu.Lock()
+			delete(f.inFlightFiles, path)
+			close(inflight.done)
+			f.mu.Unlock()
+		}
+	}()
+	data, err = readFn(path, maxBytes)
+
+	f.mu.Lock()
+	finished = true
 	var ownedIDs []svg.FontID
 	switch {
 	case err != nil:
 		slog.Warn(fmt.Sprintf("Failed to read font %q: %v", path, err))
-	case data != nil && uint64(len(data)) <= remainingOwnedBytes:
+	case data != nil && uint64(len(data)) <= f.remainingOwnedBytes:
 		size := uint64(len(data))
 		ownedIDs = f.database.LoadFontData(data)
 		if len(ownedIDs) != 0 {
 			f.remainingOwnedBytes -= size
 		}
+	}
+	if f.ownedFaces == nil {
+		f.ownedFaces = map[svg.FontID]svg.FontID{}
 	}
 	for _, face := range fileFaces {
 		ownedID := face.id
@@ -731,6 +913,8 @@ func (f *fontDatabase) ownFontFile(path string) {
 		}
 		f.ownedFaces[face.id] = ownedID
 	}
+	delete(f.inFlightFiles, path)
+	close(inflight.done)
 }
 
 const maxCachedFallbackFaces = 16 * 1024
