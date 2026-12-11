@@ -35,6 +35,17 @@ var (
 	_ RenderOnce                        = button{}
 	_ Action                            = noop{}
 	_ Focusable                         = (*counter)(nil)
+
+	_ PlatformAtlas = (*HeadlessAtlas)(nil)
+	_ AtlasBackend  = (*HeadlessAtlasBackend)(nil)
+
+	_ func(PlatformAtlas, AtlasKey, Size[DevicePixels], []byte) (bool, error)                                 = PlatformAtlas.Update
+	_ func(PlatformAtlasDefaults, AtlasKey, Size[DevicePixels], []byte) (bool, error)                         = PlatformAtlasDefaults.Update
+	_ func(AtlasBackend, AtlasTile, []byte) error                                                             = AtlasBackend.Update
+	_ func(*AtlasState[*HeadlessAtlasBackend], AtlasKey) (AtlasTile, bool)                                    = (*AtlasState[*HeadlessAtlasBackend]).Get
+	_ func(*AtlasState[*HeadlessAtlasBackend], AtlasKey, Size[DevicePixels], []byte) (AtlasTile, bool, error) = (*AtlasState[*HeadlessAtlasBackend]).Update
+	_ func(ElementStateDropper)                                                                               = ElementStateDropper.DropElementState
+	_ func(*TaffyLayoutEngine, pathHash, *Style, Pixels, float32, []LayoutID) LayoutID                        = (*TaffyLayoutEngine).RequestLayout
 )
 
 type counter struct {
@@ -180,6 +191,7 @@ var _ = func(cx *App, acx *AsyncApp, vcx VisualContext, cell *AppCell, t *testin
 	}
 
 	var w *Window
+	var _ func(Style, string, func(SizeOf[Option[Pixels]], SizeOf[AvailableSpace], *Window, *App) Size[Pixels]) LayoutID = w.RequestKeyedMeasuredLayout[string]
 	var _ ArenaClearNeeded = w.Draw(cx)
 	var _ int = w.WithElementState(&GlobalElementID{}, func(state Option[int], w *Window) (int, int) {
 		v, _ := state.Get()
