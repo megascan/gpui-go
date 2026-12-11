@@ -466,24 +466,22 @@ func (id FocusID) IsFocused(window *Window) bool {
 
 // ContainsFocused reports whether the element associated with this id contains the focused
 // element or is itself focused.
-func (id FocusID) ContainsFocused(window *Window, cx *App) bool {
-	focused, ok := window.Focused(cx)
+func (id FocusID) ContainsFocused(window *Window, _ *App) bool {
+	focused, ok := window.focus.Get()
 	if !ok {
 		return false
 	}
-	defer focused.Release()
-	return id.contains(focused.id, window)
+	return id.contains(focused, window)
 }
 
 // WithinFocused reports whether the element associated with this id is contained within the
 // focused element or is itself focused.
-func (id FocusID) WithinFocused(window *Window, cx *App) bool {
-	focused, ok := window.Focused(cx)
+func (id FocusID) WithinFocused(window *Window, _ *App) bool {
+	focused, ok := window.focus.Get()
 	if !ok {
 		return false
 	}
-	defer focused.Release()
-	return focused.id.contains(id, window)
+	return focused.contains(id, window)
 }
 
 func (id FocusID) contains(other FocusID, window *Window) bool {

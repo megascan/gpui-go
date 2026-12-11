@@ -1428,3 +1428,221 @@ func TestList_FocusRevealScrollsIntoView(t *testing.T) {
 		})
 	})
 }
+
+type listBenchOffscreenFocusView struct {
+	state    ListState
+	external FocusHandle
+}
+
+func (v *listBenchOffscreenFocusView) Drop(*App) {
+	v.state.Release()
+	v.external.Release()
+}
+
+func (v *listBenchOffscreenFocusView) Render(*Window, *Context[listBenchOffscreenFocusView]) IntoElement {
+	return NewDiv().Size(Px(200.)).TrackFocus(v.external).Child(
+		NewList(v.state, func(_ int, _ *Window, _ *App) AnyElement {
+			return NewDiv().H(Px(20.)).WFull().IntoAnyElement()
+		}).W(Px(200.)).H(Px(200.)),
+	)
+}
+
+func BenchmarkListLayout_OffscreenFocusOutside(b *testing.B) {
+	const itemCount = 10_000
+	dispatcher := NewTestDispatcher(0)
+	s := dispatcher.Scheduler()
+	defer s.EndTest()
+	tc := newTestRun(nil, dispatcher, 0)
+	defer tc.teardown()
+
+	view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[listBenchOffscreenFocusView]) *listBenchOffscreenFocusView {
+		state := NewListState(0, ListAlignmentTop, Px(0.))
+		opts := make([]Option[FocusHandle], itemCount)
+		for i := range opts {
+			opts[i] = Some(cx.FocusHandle())
+		}
+		state.SpliceFocusable(Range{Start: 0, End: 0}, opts...)
+		return &listBenchOffscreenFocusView{
+			state:    state,
+			external: cx.FocusHandle(),
+		}
+	})
+	defer view.Release()
+
+	cx.Update(func(window *Window, cx *App) {
+		window.Focus(view.Read(cx).external, cx)
+		window.Draw(cx).Clear(cx)
+	})
+
+	cx.Update(func(window *Window, cx *App) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			window.Draw(cx).Clear(cx)
+		}
+		b.StopTimer()
+	})
+}
+
+type listOffscreenGuardView struct {
+	state       ListState
+	handles     []FocusHandle
+	childHandle FocusHandle
+	external    FocusHandle
+	rendered    *[]int
+}
+
+func (v *listOffscreenGuardView) Drop(*App) {
+	v.state.Release()
+	for _, h := range v.handles {
+		h.Release()
+	}
+	v.childHandle.Release()
+	v.external.Release()
+}
+
+func (v *listOffscreenGuardView) Render(*Window, *Context[listOffscreenGuardView]) IntoElement {
+	return NewDiv().Size(Px(200.)).TrackFocus(v.external).Child(
+		NewList(v.state, func(ix int, _ *Window, _ *App) AnyElement {
+			*v.rendered = append(*v.rendered, ix)
+			row := NewDiv().H(Px(40.)).WFull().TrackFocus(v.handles[ix])
+			if ix == 0 {
+				row = row.Child(NewDiv().H(Px(20.)).WFull().TrackFocus(v.childHandle))
+			}
+			return row.IntoAnyElement()
+		}).W(Px(200.)).H(Px(120.)),
+	)
+}
+
+func TestList_OffscreenFocusGuardAndDescendantFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		rendered := &[]int{}
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[listOffscreenGuardView]) *listOffscreenGuardView {
+			state := NewListState(0, ListAlignmentTop, Px(0.))
+			handles := make([]FocusHandle, 20)
+			opts := make([]Option[FocusHandle], 20)
+			for i := range handles {
+				handles[i] = cx.FocusHandle()
+				opts[i] = Some(handles[i].Clone())
+			}
+			state.SpliceFocusable(Range{Start: 0, End: 0}, opts...)
+			return &listOffscreenGuardView{
+				state:       state,
+				handles:     handles,
+				childHandle: cx.FocusHandle(),
+				external:    cx.FocusHandle(),
+				rendered:    rendered,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		drawAndCollect := func() []int {
+			*rendered = (*rendered)[:0]
+			cx.Update(func(window *Window, cx *App) {
+				window.Draw(cx).Clear(cx)
+			})
+			return slices.Clone(*rendered)
+		}
+
+		got := drawAndCollect()
+		if slices.Contains(got, 15) {
+			t.Fatalf("absent focus rendered offscreen item 15: %v", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			v := view.Read(cx)
+			window.Focus(v.external, cx)
+			if v.state.inner.containsFocusedItem(v.external.id, window) {
+				t.Fatal("external focus handle should not match list focusIDs")
+			}
+		})
+		got = drawAndCollect()
+		if slices.Contains(got, 15) {
+			t.Fatalf("external focus rendered offscreen item 15: %v", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			v := view.Read(cx)
+			window.Focus(v.handles[15], cx)
+			if !v.state.inner.containsFocusedItem(v.handles[15].id, window) {
+				t.Fatal("unrendered offscreen item handle should match list focusIDs")
+			}
+		})
+		got = drawAndCollect()
+		if !slices.Contains(got, 15) {
+			t.Fatalf("unrendered offscreen focused item 15 was not rendered: %v", got)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			v := view.Read(cx)
+			v.state.ScrollTo(ListOffset{ItemIx: 0, OffsetInItem: Px(0.)})
+			window.Draw(cx).Clear(cx)
+			window.Focus(v.childHandle, cx)
+			window.Draw(cx).Clear(cx)
+			v.state.ScrollTo(ListOffset{ItemIx: 10, OffsetInItem: Px(0.)})
+			if !v.state.inner.containsFocusedItem(v.childHandle.id, window) {
+				t.Fatal("descendant focus inside offscreen row should match via dispatchTree")
+			}
+		})
+		got = drawAndCollect()
+		if !slices.Contains(got, 0) {
+			t.Fatalf("offscreen row 0 with focused descendant was not rendered: %v", got)
+		}
+	})
+}
+
+func TestList_SpliceFocusableTracksFocusIDs(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		var h0, h1, h2 FocusHandle
+		cx.Update(func(cx *App) {
+			h0 = cx.FocusHandle()
+			h1 = cx.FocusHandle()
+			h2 = cx.FocusHandle()
+		})
+		defer h0.Release()
+		defer h1.Release()
+		defer h2.Release()
+
+		state := NewListState(0, ListAlignmentTop, Px(0.))
+		defer state.Release()
+
+		state.SpliceFocusable(
+			Range{Start: 0, End: 0},
+			Some(h0.Clone()),
+			Some(h1.Clone()),
+			Some(h1.Clone()),
+			None[FocusHandle](),
+		)
+		if got := state.inner.focusIDs[h0.id]; got != 1 {
+			t.Fatalf("h0 count = %d, want 1", got)
+		}
+		if got := state.inner.focusIDs[h1.id]; got != 2 {
+			t.Fatalf("duplicate h1 count = %d, want 2", got)
+		}
+
+		state.SpliceFocusable(Range{Start: 1, End: 2})
+		if got := state.inner.focusIDs[h1.id]; got != 1 {
+			t.Fatalf("h1 count after removing one duplicate = %d, want 1", got)
+		}
+
+		state.SpliceFocusable(Range{Start: 1, End: 2})
+		if _, ok := state.inner.focusIDs[h1.id]; ok {
+			t.Fatal("h1 should be deleted after removing all duplicates")
+		}
+
+		state.SpliceFocusable(Range{Start: 0, End: 1}, Some(h2.Clone()))
+		if _, ok := state.inner.focusIDs[h0.id]; ok {
+			t.Fatal("h0 should be deleted after replacement")
+		}
+		if got := state.inner.focusIDs[h2.id]; got != 1 {
+			t.Fatalf("h2 count after replacement = %d, want 1", got)
+		}
+
+		state.Release()
+		if len(state.inner.focusIDs) != 0 {
+			t.Fatalf("focusIDs not empty after Release: %v", state.inner.focusIDs)
+		}
+	})
+}

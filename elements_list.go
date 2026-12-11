@@ -62,6 +62,7 @@ func (s ListState) Release() {
 	}
 	items := s.inner.items
 	s.inner.items = sumtree.NewSumTree[listItem, listItemSummary, listUnit](listUnit{})
+	s.inner.focusIDs = nil
 	s.inner.scrollAnchor = None[listScrollAnchor]()
 	s.inner.pendingScrollToItem = None[listDeferredScrollToItem]()
 	s.inner.scrollbarDragStartHeight = None[Pixels]()
@@ -91,6 +92,7 @@ type listStateInner struct {
 	estimatedHeight          func(ix int) Pixels
 	uniformItemHeight        Option[Pixels]
 	followState              listFollowState
+	focusIDs                 map[FocusID]int
 }
 
 type listDeferredScrollToItem struct {
@@ -748,6 +750,12 @@ func (s ListState) SpliceFocusable(oldRange Range, focusHandles ...Option[FocusH
 	spliced := make([]listItem, 0, len(focusHandles))
 	for i, focusHandle := range focusHandles {
 		splicedCount++
+		if handle, ok := focusHandle.Get(); ok {
+			if state.focusIDs == nil {
+				state.focusIDs = make(map[FocusID]int)
+			}
+			state.focusIDs[handle.id]++
+		}
 		spliced = append(spliced, listItemUnmeasured(state.estimatedSizeHint(oldRange.Start+i), focusHandle))
 	}
 	newItems.Extend(spliced, listUnit{})
@@ -755,6 +763,11 @@ func (s ListState) SpliceFocusable(oldRange Range, focusHandles ...Option[FocusH
 	state.items = newItems
 	for item := range removed.Iter() {
 		if handle, ok := item.focusHandle.Get(); ok {
+			if count := state.focusIDs[handle.id]; count <= 1 {
+				delete(state.focusIDs, handle.id)
+			} else {
+				state.focusIDs[handle.id] = count - 1
+			}
 			handle.Release()
 		}
 	}
@@ -1611,22 +1624,24 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 	layouts := itemLayouts.items()
 	offscreenFocus := false
 	if !renderedFocusedItem {
-		focusCursor := s.items.Filter[listCount](listUnit{}, func(summary listItemSummary) bool { return summary.hasFocusHandles })
-		focusCursor.Next()
-		for {
-			item, ok := focusCursor.Item()
-			if !ok {
-				break
-			}
-			if item.containsFocused(window, cx) {
-				itemIndex := int(focusCursor.Start())
-				element := renderItem(itemIndex, window, cx)
-				size := element.LayoutAsRoot(availableItemSpace, window, cx)
-				layouts = append(layouts, listItemLayout{index: itemIndex, element: element, size: size})
-				offscreenFocus = true
-				break
-			}
+		if focusedID, ok := window.focus.Get(); ok && s.containsFocusedItem(focusedID, window) {
+			focusCursor := s.items.Filter[listCount](listUnit{}, func(summary listItemSummary) bool { return summary.hasFocusHandles })
 			focusCursor.Next()
+			for {
+				item, ok := focusCursor.Item()
+				if !ok {
+					break
+				}
+				if item.containsFocused(window, cx) {
+					itemIndex := int(focusCursor.Start())
+					element := renderItem(itemIndex, window, cx)
+					size := element.LayoutAsRoot(availableItemSpace, window, cx)
+					layouts = append(layouts, listItemLayout{index: itemIndex, element: element, size: size})
+					offscreenFocus = true
+					break
+				}
+				focusCursor.Next()
+			}
 		}
 	}
 
@@ -1635,6 +1650,34 @@ func (s *listStateInner) layoutItems(availableWidth Option[Pixels], availableHei
 		scrollTop:      scrollTop,
 		itemLayouts:    layouts,
 		offscreenFocus: offscreenFocus,
+	}
+}
+
+func (s *listStateInner) containsFocusedItem(focusedID FocusID, window *Window) bool {
+	if len(s.focusIDs) == 0 {
+		return false
+	}
+	if s.focusIDs[focusedID] > 0 {
+		return true
+	}
+	dispatchTree := window.renderedFrame.dispatchTree
+	if dispatchTree == nil {
+		return false
+	}
+	nodeID, ok := dispatchTree.focusableNodeID(focusedID)
+	if !ok {
+		return false
+	}
+	for {
+		node := &dispatchTree.nodes[nodeID]
+		if id, ok := node.focusID.Get(); ok && s.focusIDs[id] > 0 {
+			return true
+		}
+		parentID, ok := node.parent.Get()
+		if !ok {
+			return false
+		}
+		nodeID = parentID
 	}
 }
 

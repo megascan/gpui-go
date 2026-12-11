@@ -3279,3 +3279,111 @@ func TestWindow_UpdateImageAndAppUpdateImage(t *testing.T) {
 		}))
 	})
 }
+
+type windowTestFocusHierarchyView struct {
+	parent FocusHandle
+	child  FocusHandle
+	other  FocusHandle
+}
+
+func (v *windowTestFocusHierarchyView) Drop(*App) {
+	v.parent.Release()
+	v.child.Release()
+	v.other.Release()
+}
+
+func (v *windowTestFocusHierarchyView) Render(*Window, *Context[windowTestFocusHierarchyView]) IntoElement {
+	return NewDiv().Size(Px(200.)).
+		Child(
+			NewDiv().TrackFocus(v.parent).Child(
+				NewDiv().TrackFocus(v.child),
+			),
+		).
+		Child(
+			NewDiv().TrackFocus(v.other),
+		)
+}
+
+func TestFocusID_ContainsAndWithinFocusedZeroAllocs(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[windowTestFocusHierarchyView]) *windowTestFocusHierarchyView {
+			return &windowTestFocusHierarchyView{
+				parent: cx.FocusHandle(),
+				child:  cx.FocusHandle(),
+				other:  cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.Update(func(window *Window, cx *App) {
+			window.Draw(cx).Clear(cx)
+			v := view.Read(cx)
+			parentID, childID, otherID := v.parent.id, v.child.id, v.other.id
+
+			if parentID.ContainsFocused(window, cx) || childID.ContainsFocused(window, cx) || otherID.ContainsFocused(window, cx) {
+				t.Fatal("ContainsFocused true with no window focus")
+			}
+			if parentID.WithinFocused(window, cx) || childID.WithinFocused(window, cx) || otherID.WithinFocused(window, cx) {
+				t.Fatal("WithinFocused true with no window focus")
+			}
+
+			window.Focus(v.parent, cx)
+			if !parentID.ContainsFocused(window, cx) || !parentID.WithinFocused(window, cx) {
+				t.Fatal("focused parent should satisfy self ContainsFocused and WithinFocused")
+			}
+			if childID.ContainsFocused(window, cx) || !childID.WithinFocused(window, cx) {
+				t.Fatal("child under focused parent should be WithinFocused only")
+			}
+			if otherID.ContainsFocused(window, cx) || otherID.WithinFocused(window, cx) {
+				t.Fatal("unrelated handle should not match focused parent")
+			}
+
+			window.Focus(v.child, cx)
+			if !parentID.ContainsFocused(window, cx) || parentID.WithinFocused(window, cx) {
+				t.Fatal("parent of focused child should be ContainsFocused only")
+			}
+			if !childID.ContainsFocused(window, cx) || !childID.WithinFocused(window, cx) {
+				t.Fatal("focused child should satisfy self ContainsFocused and WithinFocused")
+			}
+			if otherID.ContainsFocused(window, cx) || otherID.WithinFocused(window, cx) {
+				t.Fatal("unrelated handle should not match focused child")
+			}
+
+			window.Focus(v.other, cx)
+			if parentID.ContainsFocused(window, cx) || parentID.WithinFocused(window, cx) {
+				t.Fatal("parent should not match unrelated focus")
+			}
+			if childID.ContainsFocused(window, cx) || childID.WithinFocused(window, cx) {
+				t.Fatal("child should not match unrelated focus")
+			}
+
+			window.Focus(v.child, cx)
+			if allocs := testing.AllocsPerRun(100, func() {
+				if !parentID.ContainsFocused(window, cx) {
+					t.Fatal("expected parent ContainsFocused")
+				}
+			}); allocs != 0 {
+				t.Fatalf("ContainsFocused allocated %v times per run, want 0", allocs)
+			}
+
+			window.Focus(v.parent, cx)
+			if allocs := testing.AllocsPerRun(100, func() {
+				if !childID.WithinFocused(window, cx) {
+					t.Fatal("expected child WithinFocused")
+				}
+			}); allocs != 0 {
+				t.Fatalf("WithinFocused allocated %v times per run, want 0", allocs)
+			}
+
+			window.Blur(cx)
+			if allocs := testing.AllocsPerRun(100, func() {
+				if parentID.ContainsFocused(window, cx) || childID.WithinFocused(window, cx) {
+					t.Fatal("expected false when blurred")
+				}
+			}); allocs != 0 {
+				t.Fatalf("blurred focus checks allocated %v times per run, want 0", allocs)
+			}
+		})
+	})
+}
