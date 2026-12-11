@@ -17,6 +17,7 @@ type TooltipStyle struct {
 
 type tooltipView struct {
 	id       gpui.ElementID
+	authorID gpui.SharedString
 	label    string
 	shortcut string
 	build    func(*gpui.Window, *gpui.App) gpui.IntoElement
@@ -25,6 +26,9 @@ type tooltipView struct {
 
 func (v *tooltipView) Render(window *gpui.Window, cx *gpui.Context[tooltipView]) gpui.IntoElement {
 	el := gpui.NewDiv().ID(v.id).Role(a11y.RoleTooltip)
+	if v.authorID != "" {
+		el = el.AccessibilityID(v.authorID)
+	}
 	if v.label != "" {
 		el = el.AriaLabel(gpui.SharedString(v.label))
 	}
@@ -58,13 +62,22 @@ func TextTooltip(text string, style TooltipStyle) func(*gpui.Window, *gpui.App) 
 
 // TooltipWithShortcut returns a tooltip builder rendering text and an optional keyboard shortcut hint.
 func TooltipWithShortcut(text, shortcut string, style TooltipStyle) func(*gpui.Window, *gpui.App) gpui.AnyView {
+	return tooltipWithShortcut("ui-tooltip", text, shortcut, style)
+}
+
+func tooltipWithShortcut(authorID gpui.SharedString, text, shortcut string, style TooltipStyle) func(*gpui.Window, *gpui.App) gpui.AnyView {
 	if style.Container == nil {
 		style.Container = defaultTooltipContainer
+	}
+	id := gpui.ElementIDName("ui-tooltip")
+	if authorID != "" {
+		id = gpui.ElementIDName(authorID)
 	}
 	return func(_ *gpui.Window, cx *gpui.App) gpui.AnyView {
 		return gpui.AnyViewFromEntity(cx.New(func(*gpui.Context[tooltipView]) *tooltipView {
 			return &tooltipView{
-				id:       gpui.ElementIDName("ui-tooltip"),
+				id:       id,
+				authorID: authorID,
 				label:    text,
 				shortcut: shortcut,
 				style:    style,
@@ -139,17 +152,20 @@ func TooltipHoverable(hoverable bool) TooltipOption {
 // WithTooltip attaches an accessible anchored tooltip (gpui.AnchoredTooltipOptions with RoleTooltip)
 // to el, applying any optional overrides.
 func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOption) *gpui.Stateful[*gpui.Div] {
-	cfg := tooltipConfig{options: gpui.AnchoredTooltipOptions()}
+	cfg := tooltipConfig{
+		options:   gpui.AnchoredTooltipOptions(),
+		hoverable: true,
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
 		}
 	}
-	var builder func(*gpui.Window, *gpui.App) gpui.AnyView
-	if cfg.shortcut != "" {
-		builder = TooltipWithShortcut(text, cfg.shortcut, cfg.style)
-	} else {
-		builder = TextTooltip(text, cfg.style)
+	authorID := tooltipAuthorID(el)
+	builder := tooltipWithShortcut(authorID, text, cfg.shortcut, cfg.style)
+	el = el.AriaDescribedBy(authorID)
+	if text != "" && !el.Interactivity().HasAriaDescription() {
+		el = el.AriaDescription(gpui.SharedString(text))
 	}
 	if cfg.hoverable {
 		el = el.HoverableTooltip(builder)
@@ -157,6 +173,15 @@ func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOptio
 		el = el.Tooltip(builder)
 	}
 	return el.TooltipOptions(cfg.options)
+}
+
+func tooltipAuthorID(el *gpui.Stateful[*gpui.Div]) gpui.SharedString {
+	if id, ok := el.Interactivity().ElementID.Get(); ok {
+		if s := id.String(); s != "" {
+			return gpui.SharedString("ui-tooltip-" + s)
+		}
+	}
+	return "ui-tooltip"
 }
 
 func defaultTooltipContainer(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] {

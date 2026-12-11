@@ -103,6 +103,13 @@ func (a *windowA11y) setActiveDescendant(nodeID a11y.NodeID) {
 	}
 }
 
+func (a *windowA11y) setDescribedBy(nodeID a11y.NodeID, authorIDs []SharedString) {
+	if len(authorIDs) == 0 || !a.nodes.hasNode(nodeID) {
+		return
+	}
+	a.nodes.setDescribedBy(nodeID, authorIDs)
+}
+
 func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
@@ -178,19 +185,21 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 }
 
 type a11yNodeBuilder struct {
-	idsStack         []a11y.NodeID
-	nodesStack       []a11y.Node
-	allNodes         []a11y.NodeEntry
-	seenIDs          map[a11y.NodeID]struct{}
-	focus            Option[a11y.NodeID]
-	activeDescendant Option[a11y.NodeID]
-	nodeInfo         map[a11y.NodeID]nodeDebugInfo
+	idsStack           []a11y.NodeID
+	nodesStack         []a11y.Node
+	allNodes           []a11y.NodeEntry
+	seenIDs            map[a11y.NodeID]struct{}
+	pendingDescribedBy map[a11y.NodeID][]SharedString
+	focus              Option[a11y.NodeID]
+	activeDescendant   Option[a11y.NodeID]
+	nodeInfo           map[a11y.NodeID]nodeDebugInfo
 }
 
 func newA11yNodeBuilder() a11yNodeBuilder {
 	return a11yNodeBuilder{
-		seenIDs:  make(map[a11y.NodeID]struct{}),
-		nodeInfo: make(map[a11y.NodeID]nodeDebugInfo),
+		seenIDs:            make(map[a11y.NodeID]struct{}),
+		pendingDescribedBy: make(map[a11y.NodeID][]SharedString),
+		nodeInfo:           make(map[a11y.NodeID]nodeDebugInfo),
 	}
 }
 
@@ -274,6 +283,10 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
 	clear(b.seenIDs)
+	if b.pendingDescribedBy == nil {
+		b.pendingDescribedBy = make(map[a11y.NodeID][]SharedString)
+	}
+	clear(b.pendingDescribedBy)
 	if b.nodeInfo == nil {
 		b.nodeInfo = make(map[a11y.NodeID]nodeDebugInfo)
 	}
@@ -334,6 +347,25 @@ func (b *a11yNodeBuilder) setFocus(id a11y.NodeID) {
 	b.focus = Some(id)
 }
 
+func (b *a11yNodeBuilder) setDescribedBy(nodeID a11y.NodeID, authorIDs []SharedString) {
+	if len(authorIDs) == 0 {
+		return
+	}
+	if b.pendingDescribedBy == nil {
+		b.pendingDescribedBy = make(map[a11y.NodeID][]SharedString)
+	}
+	existing := b.pendingDescribedBy[nodeID]
+	for _, id := range authorIDs {
+		if id == "" || slices.Contains(existing, id) {
+			continue
+		}
+		existing = append(existing, id)
+	}
+	if len(existing) > 0 {
+		b.pendingDescribedBy[nodeID] = existing
+	}
+}
+
 func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 	if gpuiutil.DebugAssertions {
 		if len(b.idsStack) != 1 {
@@ -348,6 +380,34 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 	}
 	for len(b.idsStack) > 0 {
 		b.popAny()
+	}
+
+	if len(b.pendingDescribedBy) > 0 {
+		authorIDs := make(map[string]a11y.NodeID)
+		for i := range b.allNodes {
+			if authorID, ok := b.allNodes[i].Node.AuthorID(); ok && authorID != "" {
+				if _, exists := authorIDs[authorID]; !exists {
+					authorIDs[authorID] = b.allNodes[i].ID
+				}
+			}
+		}
+		for i := range b.allNodes {
+			targets, ok := b.pendingDescribedBy[b.allNodes[i].ID]
+			if !ok {
+				continue
+			}
+			resolved := b.allNodes[i].Node.DescribedBy()
+			for _, authorID := range targets {
+				if targetID, found := authorIDs[string(authorID)]; found {
+					if !slices.Contains(resolved, targetID) {
+						resolved = append(resolved, targetID)
+					}
+				}
+			}
+			if len(resolved) > 0 {
+				b.allNodes[i].Node.SetDescribedBy(resolved)
+			}
+		}
 	}
 
 	var focus a11y.NodeID
