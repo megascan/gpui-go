@@ -314,6 +314,11 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
 		}
 	}
+	if len(i.aria.describedBy) != 0 && window.a11y.isActive() {
+		if globalID != nil {
+			window.a11y.setDescribedBy(globalID.accesskitNodeID(), i.aria.describedBy)
+		}
+	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 		style := window.acquireStyleScratch()
