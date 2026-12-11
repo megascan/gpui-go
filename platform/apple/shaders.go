@@ -4,8 +4,6 @@ package apple
 
 import _ "embed"
 
-//go:generate go run github.com/megascan/gpui-go/internal/cmd/metalhdr -ref ../../_ref -out shaders_scene_gen.go
-
 //go:embed shaders.metal
 var shadersMetal string
 

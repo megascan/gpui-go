@@ -80,18 +80,31 @@ var (
 )
 
 func main() {
-	shaders := flag.String("shaders", "../../render/wgpu/shaders", "directory holding the WGSL sources")
-	out := flag.String("out", ".", "output directory")
-	flag.Parse()
-	naga, err := findNaga()
+	os.Exit(mainExit(os.Args[1:], findNaga))
+}
+
+func mainExit(args []string, locate func() (string, error)) int {
+	fs := flag.NewFlagSet("glslgen", flag.ContinueOnError)
+	shaders := fs.String("shaders", "../../render/wgpu/shaders", "directory holding the WGSL sources")
+	out := fs.String("out", ".", "output directory")
+	strict := fs.Bool("strict", os.Getenv("GPUI_GENERATE_STRICT") == "1", "fail when naga is not found")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	naga, err := locate()
 	if err != nil {
+		if *strict {
+			fmt.Fprintf(os.Stderr, "glslgen: %v (strict mode)\n", err)
+			return 1
+		}
 		fmt.Println("glslgen: naga not found, keeping the committed GLSL")
-		return
+		return 0
 	}
 	if err := run(naga, *shaders, *out); err != nil {
 		fmt.Fprintln(os.Stderr, "glslgen:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func findNaga() (string, error) {
