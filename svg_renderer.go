@@ -117,7 +117,8 @@ type SvgRenderer struct {
 // fonts and converts text to paths, so callers that need to rasterize the same SVG at multiple
 // scales should retain this value to avoid re-paying the parse cost.
 type ParsedSvg struct {
-	tree *svg.Tree
+	tree              *svg.Tree
+	rasterDecodeBytes uint64
 }
 
 // SvgTextFont is the font of an SVG `<text>` element, as the values of its presentation
@@ -273,7 +274,7 @@ func NewSvgRenderer(assetSource AssetSource) SvgRenderer {
 	}
 }
 
-func (r SvgRenderer) parseOptions() []svg.Option {
+func (r SvgRenderer) parseOptions() ([]svg.Option, *imageDecodeBudget) {
 	budget := newImageDecodeBudget()
 	var resolveData svg.ImageHrefDataResolverFn
 	options := append(slices.Clip(r.usvgOptions), svg.WithImageHrefResolver(svg.ImageHrefResolver{
@@ -305,7 +306,7 @@ func (r SvgRenderer) parseOptions() []svg.Option {
 		}
 		return kind, true
 	}
-	return options
+	return options, budget
 }
 
 func reserveSvgRasterImage(budget *imageDecodeBudget, kind svg.ImageKind) error {
@@ -459,11 +460,11 @@ func (w *svgFilterWork) walk(group *svg.Group, base svg.Transform, full bool, la
 
 // ParseSvg parses SVG data into a ParsedSvg that can be rasterized at any scale.
 func (r SvgRenderer) ParseSvg(bytes []byte) (*ParsedSvg, error) {
-	tree, err := r.parseTree(bytes)
+	tree, rasterDecodeBytes, err := r.parseTree(bytes)
 	if err != nil {
 		return nil, err
 	}
-	return &ParsedSvg{tree: tree}, nil
+	return &ParsedSvg{tree: tree, rasterDecodeBytes: rasterDecodeBytes}, nil
 }
 
 // MeasureTextWidth returns the advance of text drawn by this renderer as a single line of SVG
@@ -480,7 +481,8 @@ func (r SvgRenderer) MeasureTextWidth(text string, font SvgTextFont) (float32, e
 	pushXMLEscaped(&b, text)
 	b.WriteString("</text></svg>")
 
-	tree, err := svg.FromStr(b.String(), r.parseOptions()...)
+	options, _ := r.parseOptions()
+	tree, err := svg.FromStr(b.String(), options...)
 	if err != nil {
 		return 0, err
 	}
@@ -494,7 +496,7 @@ func (r SvgRenderer) RenderParsed(parsed *ParsedSvg, size SvgSize) (*RenderImage
 		size = SvgSizeScaleFactor(size.scaleFactor * SmoothSvgScaleFactor)
 		imageScaleFactor = SmoothSvgScaleFactor
 	}
-	pixmap, err := rasterizeTree(parsed.tree, size)
+	pixmap, err := rasterizeTree(parsed.tree, size, parsed.rasterDecodeBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -579,23 +581,28 @@ func decompressSvgz(data []byte) ([]byte, error) {
 	return decoded, nil
 }
 
-func (r SvgRenderer) parseTree(data []byte) (*svg.Tree, error) {
+func (r SvgRenderer) parseTree(data []byte) (*svg.Tree, uint64, error) {
 	data, err := decompressSvgz(data)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := r.checkTextPaths(data); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return svg.FromData(data, r.parseOptions()...)
+	options, budget := r.parseOptions()
+	tree, err := svg.FromData(data, options...)
+	if err != nil {
+		return nil, 0, err
+	}
+	return tree, budget.reserved, nil
 }
 
 func (r SvgRenderer) renderPixmap(bytes []byte, size SvgSize) (*okage.Pixmap, error) {
-	tree, err := r.parseTree(bytes)
+	tree, rasterDecodeBytes, err := r.parseTree(bytes)
 	if err != nil {
 		return nil, err
 	}
-	return rasterizeTree(tree, size)
+	return rasterizeTree(tree, size, rasterDecodeBytes)
 }
 
 func f32AsU32(v float32) uint32 {
@@ -609,7 +616,7 @@ func f32AsU32(v float32) uint32 {
 	}
 }
 
-func rasterizeTree(tree *svg.Tree, size SvgSize) (*okage.Pixmap, error) {
+func rasterizeTree(tree *svg.Tree, size SvgSize, rasterDecodeBytes uint64) (*okage.Pixmap, error) {
 	const maxSize float32 = 8192.0
 
 	svgSize := tree.Size()
@@ -642,6 +649,11 @@ func rasterizeTree(tree *svg.Tree, size SvgSize) (*okage.Pixmap, error) {
 	pixmap, ok := okage.NewPixmap(f32AsU32(width), f32AsU32(height))
 	if !ok {
 		return nil, okage.ErrSVGInvalidSize
+	}
+
+	if rasterDecodeBytes > 0 {
+		release := imageDecodeMemory.acquire(rasterDecodeBytes)
+		defer release()
 	}
 
 	pixmapMut := pixmap.AsMut()

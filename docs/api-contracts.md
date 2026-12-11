@@ -13,9 +13,7 @@ All root `gpui` contracts are implemented directly in package `gpui`. Each area 
 
 ## 2. Contexts (`gpui.go`, `app.go`)
 
-This section supersedes the earlier `AppContext` primitive sketch in `docs/port/DESIGN.md` section 6.2.
-
-`AppContext` is sealed: its primitives are unexported, so only gpui's contexts and types that embed one (`*App`, which `Context[T]` embeds; a type in another package that embeds `*App` replaces `#[derive(AppContext)]`) implement it. The primitives, in upstream's trait order:
+This section supersedes the earlier all-error `AppContext` primitive sketch in `docs/port/DESIGN.md` section 6.2. `AppContext` is sealed: its primitives are unexported, so only gpui's contexts and types that embed one (`*App`, which `Context[T]` embeds; a type in another package that embeds `*App` replaces `#[derive(AppContext)]`) implement it. The primitives, in upstream's trait order:
 
 | Primitive | Upstream | Contract |
 |---|---|---|
@@ -265,4 +263,4 @@ func newMacWindow() *MacWindow {
 - Returned options: `(LineLayout).IndexForX`, `FontIDForIndex`, `(WrappedLineLayout).PositionForIndex` return `(T, bool)`; `IndexForPosition` / `ClosestIndexForPosition` return `(int, bool)` where `false` carries upstream's `Err` index. `ShapeText`'s `line_clamp` is `Option[int]`; `force_width` / `wrap_width` are `Option[Pixels]`.
 - Offsets are UTF-8 byte offsets throughout (`TextRun.Len`, `FontRun.Len`, `ShapedGlyph.Index`).
 - Drop: `MissingGlyphReceiver.Close` closes and drains the channel; `LineWrapperHandle.Release` returns the wrapper's character widths to the pool (idempotent; the embedded `*LineWrapper` is nil afterwards). `MissingGlyphReceiver.Recv(cx scheduler.Awaiter)` returns `scheduler.ErrClosed` when the channel is closed.
-- Line wrapping and decorations: `LineWrapper` and `Boundary` live in `text_system_line_wrapper.go`; `DecorationRun`, `ShapedLine`, `ShapedLineCursor`, and `WrappedLine` live in `text_system_line.go`; `UnderlineStyle` and `StrikethroughStyle` live in `style.go`.
+- Line wrapping and decorations: `LineWrapper` and `Boundary` live in `text_system_line_wrapper.go` (using `lineWrapperBreakIndices(text) iter.Seq[int]`, the go-text segmenter yielding 0, each break offset, and `len(text)`, matching ICU's `segment_str`); `DecorationRun`, `ShapedLine`, `ShapedLineCursor`, and `WrappedLine` live in `text_system_line.go`; `UnderlineStyle` and `StrikethroughStyle` live in `style.go`.

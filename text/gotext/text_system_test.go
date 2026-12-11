@@ -609,3 +609,65 @@ func TestCosmicTextSystem_RunSpansEmptyRunReturnsNoSpans(t *testing.T) {
 		t.Fatalf("got %v", spans)
 	}
 }
+
+func TestCosmicTextSystem_MultiRunGlyphSlicesHaveExactCapacityAndOrder(t *testing.T) {
+	textSystem := NewTextSystemWithoutSystemFonts("IBM Plex Sans")
+	if err := textSystem.AddFonts([][]byte{ibmPlex, lilex}); err != nil {
+		t.Fatal(err)
+	}
+	ibmID := mustFontID(t, textSystem, gpui.NewFont("IBM Plex Sans"))
+	lilexID := mustFontID(t, textSystem, gpui.NewFont("Lilex"))
+
+	part1, part2, part3 := "hello ", "world ", "foo"
+	text := part1 + part2 + part3
+	fontRuns := []gpui.FontRun{
+		{Len: len(part1), FontID: ibmID},
+		{Len: len(part2), FontID: lilexID},
+		{Len: len(part3), FontID: ibmID},
+	}
+
+	layout := textSystem.LayoutLine(text, gpui.Px(14.0), fontRuns)
+	if layout.Len != len(text) {
+		t.Fatalf("len %d, want %d", layout.Len, len(text))
+	}
+	wantFontIDs := []gpui.FontID{ibmID, lilexID, ibmID}
+	wantRunLens := []int{len(part1), len(part2), len(part3)}
+	if len(layout.Runs) != len(wantFontIDs) {
+		t.Fatalf("got %d runs, want %d", len(layout.Runs), len(wantFontIDs))
+	}
+	for i, run := range layout.Runs {
+		if run.FontID != wantFontIDs[i] {
+			t.Fatalf("run %d fontID=%v, want %v", i, run.FontID, wantFontIDs[i])
+		}
+		if len(run.Glyphs) != wantRunLens[i] {
+			t.Fatalf("run %d glyph count=%d, want %d", i, len(run.Glyphs), wantRunLens[i])
+		}
+		if cap(run.Glyphs) != len(run.Glyphs) {
+			t.Fatalf("run %d cap(Glyphs)=%d, want len(Glyphs)=%d", i, cap(run.Glyphs), len(run.Glyphs))
+		}
+	}
+
+	glyphs := allGlyphs(layout)
+	if len(glyphs) != len(text) {
+		t.Fatalf("got %d glyphs, want %d", len(glyphs), len(text))
+	}
+	for i, g := range glyphs {
+		if g.Index != i {
+			t.Fatalf("glyph %d index=%d, want %d", i, g.Index, i)
+		}
+		if i > 0 && !(glyphs[i-1].Position.X < g.Position.X) {
+			t.Fatalf("glyph %d X=%v not after glyph %d X=%v", i, g.Position.X, i-1, glyphs[i-1].Position.X)
+		}
+	}
+
+	nextRunFirst := layout.Runs[1].Glyphs[0]
+	_ = append(layout.Runs[0].Glyphs, gpui.ShapedGlyph{ID: 9999})
+	if layout.Runs[1].Glyphs[0] != nextRunFirst {
+		t.Fatalf("appending to run 0 mutated run 1: got %+v, want %+v", layout.Runs[1].Glyphs[0], nextRunFirst)
+	}
+
+	empty := textSystem.LayoutLine("", gpui.Px(14.0), nil)
+	if empty.Runs != nil || empty.Width != 0 || empty.Ascent != 0 || empty.Descent != 0 {
+		t.Fatalf("empty layout = %+v, want nil Runs and zero metrics", empty)
+	}
+}

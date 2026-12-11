@@ -29,7 +29,7 @@ type TabStopOperationTrapEnd struct{}
 - Rust identifiers ignored: ` + "`App::global`" + `, ` + "`anyhow::Result<T>`" + `, ` + "`#[derive(AppContext)]`" + `, upstream ` + "`A11y`" + `.
 - Non-root package types ignored: ` + "`scheduler.Scope`" + `, ` + "`a11y.Role`" + `, ` + "`gpuiutil.Deferred`" + `.
 
-` + "```go\n// Fenced code blocks are ignored: stubs.go DeletedSymbol\nvar _ = NonExistentType{}\n```" + `
+` + "```go\n// Fenced code blocks are ignored: missing_example.go DeletedSymbol\nvar _ = NonExistentType{}\n```" + `
 `,
 	}
 

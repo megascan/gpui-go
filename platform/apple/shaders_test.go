@@ -3,30 +3,18 @@
 package apple
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/megascan/gpui-go/internal/apple/mtl"
 	"github.com/megascan/gpui-go/internal/apple/objc"
+	"github.com/megascan/gpui-go/internal/shaderparity"
 )
 
-const shadersMetalSHA256 = "422e70f24689d2f0af0ef799bf0144ba26f3aba7c2888e4ece40275dcac06ffe"
-
 func TestShaders_MetalSourceMatchesUpstream(t *testing.T) {
-	sum := sha256.Sum256([]byte(shadersMetal))
-	if got := hex.EncodeToString(sum[:]); got != shadersMetalSHA256 {
-		t.Fatalf("sha256(shaders.metal) = %s, want %s", got, shadersMetalSHA256)
-	}
-	upstream, err := os.ReadFile("../../_ref/gpui_apple/src/shaders.metal")
-	if err != nil {
-		t.Logf("_ref not available, checked the pinned hash only: %v", err)
-		return
-	}
-	if string(upstream) != shadersMetal {
-		t.Fatal("shaders.metal differs from _ref/gpui_apple/src/shaders.metal")
+	if err := shaderparity.VerifyBytes(filepath.Join("..", ".."), "platform/apple/shaders.metal", []byte(shadersMetal)); err != nil {
+		t.Fatal(err)
 	}
 }
 
