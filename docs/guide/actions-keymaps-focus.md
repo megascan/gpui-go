@@ -208,6 +208,41 @@ func (e *Example) onTab(_ *Tab, window *gpui.Window, cx *gpui.Context[Example]) 
 		})
 ```
 
+## Focus trapping
+
+Modal dialogs and popovers can restrict Tab and Shift-Tab traversal to their own subtree while painted. The code below is in [snippets/actions/focus_trap.go](snippets/actions/focus_trap.go), tested in [focus_trap_test.go](snippets/actions/focus_trap_test.go).
+
+- `.FocusTrap()` and `.FocusTrapWhen(active bool)` work on any interactive element (no `ID` required) and keep Tab / Shift-Tab cycling within that element's subtree while active.
+- `.FocusTrapOptions(gpui.FocusTrapOptions{...})` requires an element `ID` (it is a stateful method on `*gpui.Stateful[...]`) and adds automatic focus entry and restoration:
+  - `Active`: whether the trap is enabled.
+  - `AutoFocus`: moves focus into the trap when it activates if focus is not already inside.
+  - `RestoreFocus`: saves the previously focused handle on activation and restores it on deactivation or unmount.
+  - `InitialFocus`: `gpui.Option[gpui.FocusHandle]` overriding the handle `AutoFocus` focuses instead of the trap's first tab stop. The handle is downgraded internally, so your view still owns and releases it.
+
+```go
+gpui.NewDiv().
+	ID("modal").
+	Role(a11y.RoleDialog).
+	AriaModal(true).
+	FocusTrapOptions(gpui.FocusTrapOptions{
+		Active:       true,
+		AutoFocus:    true,
+		RestoreFocus: true,
+		InitialFocus: gpui.Some(d.confirm),
+	}).
+	Child(gpui.NewDiv().ID("cancel").TrackFocus(d.cancel).ChildText("Cancel")).
+	Child(gpui.NewDiv().ID("confirm").TrackFocus(d.confirm).ChildText("Confirm"))
+```
+
+Custom elements that paint without a `Div` can create a focus trap scope during paint with `window.WithFocusTrap(active, f)`:
+
+```go
+window.WithFocusTrap(true, func(window *gpui.Window) struct{} {
+	child.Paint(window, cx)
+	return struct{}{}
+})
+```
+
 ## Dispatch an action from code
 
 - `window.DispatchAction(action, cx)` dispatches from the focused element, as if a key had been pressed.

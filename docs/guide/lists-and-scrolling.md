@@ -139,8 +139,35 @@ func (l *Log) Append(line string, cx *gpui.Context[Log]) {
 ```
 
 - `NewListState(count, alignment, overdraw)`: `ListAlignmentTop` for normal lists, `ListAlignmentBottom` for chat logs and terminals that stick to the end. `overdraw` is how far past the viewport to render, in pixels.
-- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
-- `ScrollToEnd`, `ScrollToRevealItem(ix)` and `MeasureAll()` (measure every row up front, for accurate scrollbars) cover most needs.
+- `WithEstimatedHeight(fn func(ix int) gpui.Pixels) gpui.ListState` sets a height estimator consulted for unmeasured items on creation, `Splice`, `Reset`, and width-change invalidation.
+- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `SyncCount(count)` to append or truncate at the end while preserving measured heights of surviving prefix items, and `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
+- `ScrollToItem(ix, strategy)` and `ScrollToItemWithOffset(ix, strategy, offset)` scroll item `ix` into view using a `gpui.ScrollStrategy` (`ScrollStrategyTop`, `ScrollStrategyCenter`, `ScrollStrategyBottom`, `ScrollStrategyNearest`), optionally insetting the viewport edge by `offset` pixels. `ScrollToEnd`, `ScrollToRevealItem(ix)` and `MeasureAll()` (measure every row up front, for accurate scrollbars) are also available.
+- `Release()` releases all focus handles held by the `ListState` (for example, handles registered with `SpliceFocusable`) and clears its items. It is idempotent and safe on a zero `ListState`; call it in your view's `Drop` method when the list owns focus handles.
+
+```go
+func NewFeed(count int, cx *gpui.Context[Feed]) *Feed {
+	state := gpui.NewListState(0, gpui.ListAlignmentTop, gpui.Px(0)).
+		WithEstimatedHeight(func(_ int) gpui.Pixels { return gpui.Px(40) })
+	// ...
+}
+
+func (f *Feed) Drop(_ *gpui.App) {
+	f.state.Release()
+	for _, h := range f.handles {
+		h.Release()
+	}
+}
+
+func (f *Feed) JumpTo(ix int, strategy gpui.ScrollStrategy, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItem(ix, strategy)
+	cx.Notify()
+}
+
+func (f *Feed) JumpToWithInset(ix int, strategy gpui.ScrollStrategy, offset gpui.Pixels, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItemWithOffset(ix, strategy, offset)
+	cx.Notify()
+}
+```
 
 Render it with a callback that returns one row as a `gpui.AnyElement`:
 

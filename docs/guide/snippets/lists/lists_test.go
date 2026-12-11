@@ -43,3 +43,63 @@ func TestLog_Append(t *testing.T) {
 		}
 	})
 }
+
+func TestFeed_ListStateMethodsAndFocusReveal(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		feed, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[Feed]) *Feed {
+			return NewFeed(8, cx)
+		})
+		defer feed.Release()
+		vcx.RunUntilParked()
+
+		feed.Update(vcx, func(f *Feed, cx *gpui.Context[Feed]) {
+			f.Resize(10, cx)
+		})
+		vcx.RunUntilParked()
+		if got := feed.ReadWith(vcx, func(f *Feed, _ *gpui.App) int { return f.state.ItemCount() }); got != 10 {
+			t.Fatalf("after SyncCount(10), ItemCount = %d, want 10", got)
+		}
+
+		feed.Update(vcx, func(f *Feed, cx *gpui.Context[Feed]) {
+			f.JumpTo(5, gpui.ScrollStrategyTop, cx)
+		})
+		vcx.RunUntilParked()
+		if top := feed.ReadWith(vcx, func(f *Feed, _ *gpui.App) gpui.ListOffset { return f.state.LogicalScrollTop() }); top.ItemIx != 5 {
+			t.Fatalf("after ScrollToItem(5, Top), top item = %d, want 5", top.ItemIx)
+		}
+
+		feed.Update(vcx, func(f *Feed, cx *gpui.Context[Feed]) {
+			f.JumpToWithInset(2, gpui.ScrollStrategyTop, gpui.Px(10), cx)
+		})
+		vcx.RunUntilParked()
+		if top := feed.ReadWith(vcx, func(f *Feed, _ *gpui.App) gpui.ListOffset { return f.state.LogicalScrollTop() }); top.ItemIx > 2 {
+			t.Fatalf("after ScrollToItemWithOffset(2, Top, 10), top item = %d, want <= 2", top.ItemIx)
+		}
+
+		feed.Update(vcx, func(f *Feed, cx *gpui.Context[Feed]) {
+			f.JumpTo(0, gpui.ScrollStrategyTop, cx)
+		})
+		vcx.RunUntilParked()
+
+		vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+			window.Focus(feed.Read(cx).handles[2], cx)
+			window.ScrollIntoView(feed.Read(cx).handles[2])
+		})
+		vcx.RunUntilParked()
+
+		scrollTop := func() gpui.Pixels {
+			return vcx.UpdateR(func(_ *gpui.Window, cx *gpui.App) gpui.Pixels {
+				return -feed.Read(cx).state.ScrollPxOffsetForScrollbar().Y
+			})
+		}
+		if got := scrollTop(); got != gpui.Px(20) {
+			t.Fatalf("ScrollIntoView on clipped item 2 scrolled to %v, want 20px", got)
+		}
+
+		vcx.SimulateKeystrokes("shift-tab")
+		vcx.SimulateKeystrokes("shift-tab")
+		if got := scrollTop(); got != gpui.Px(0) {
+			t.Fatalf("shift-tab back to item 0 scrolled to %v, want 0px", got)
+		}
+	})
+}

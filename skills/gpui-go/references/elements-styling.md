@@ -18,12 +18,15 @@
 
 `gpui.NewDiv()` returns `*gpui.Div`, which embeds these mixins:
 - `Styled`: the 3000+ Tailwind-style methods in `styled.go` and `styled_gen.go`
-- `Interactive`: mouse and key listeners, `Hover`, `KeyContext`, `OnAction`, `TrackFocus`, `DebugSelector`, `OnDrop`
+- `Interactive`: mouse and key listeners, `Hover`, `KeyContext`, `OnAction`, `TrackFocus`, `FocusTrap`, `FocusTrapWhen`, `DebugSelector`, `OnDrop`
 - `InteractiveID`: `ID`
 - `Parent`: `Child`, `Children`, `ChildText`
 - `Fluent`: `When`, `WhenElse`, `WhenSome`, `WhenNone`, `Map`
 
-Every method returns the receiver type, so chains keep their type. `.ID(x)` returns `*gpui.Stateful[*gpui.Div]`, which adds `StatefulInteractive`: `OnClick`, `OnAuxClick`, `Active`, `OnHover`, `Tooltip`, `OnDrag`, `OverflowScroll`, `OverflowYScroll`, `TrackScroll` and `Focusable`. A helper that returns `*gpui.Div` therefore can't be followed by `OnClick` until something calls `.ID(...)`.
+Every method returns the receiver type, so chains keep their type. `.ID(x)` returns `*gpui.Stateful[*gpui.Div]`, which adds `StatefulInteractive`: `OnClick`, `OnAuxClick`, `Active`, `OnHover`, `OnBoundsChanged`, `OnSizeChanged`, `Tooltip`, `OnDrag`, `OverflowScroll`, `OverflowYScroll`, `TrackScroll`, `Focusable`, `FocusTrapOptions`, and accessibility setters (`Role`, `AriaLabel`, `AriaModal`, ...). A helper that returns `*gpui.Div` therefore can't be followed by `OnClick` or `OnBoundsChanged` until something calls `.ID(...)`.
+
+- Layout observation (after `ID`): `OnBoundsChanged(func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, cx *gpui.App))` fires during prepaint on first layout and whenever origin or size changes; `OnSizeChanged(func(size gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App))` fires on first layout and size changes, ignoring origin shifts.
+- Accessibility (after `ID`): `Role`, `AriaLabel`, `AriaExpanded`, `AriaDisabled`, `AriaLive`, `AriaHasPopup`, `AriaModal(true)` (pair with `Role(a11y.RoleDialog)` and `FocusTrapOptions` for modal dialogs).
 
 - `ID` accepts the `gpui.ElementIDSource` set: `~string`, `~int`, `~int32`, `~uint`, `~uint32`, `~uint64`, `gpui.ElementID`, `*gpui.FocusHandle`, `*gpui.SourceLocation`, `[16]byte` (UUID) and `[20]byte` (opaque id). Other int kinds (`int64`, `uint8`, ...) need a conversion. For composite ids use `gpui.ElementIDNamedInteger("row", uint64(ix))`.
 - IDs must be stable between frames and unique among siblings. Scroll offsets, hover and active state, and animations are all keyed by them.
@@ -211,7 +214,12 @@ func (f *Feed) Append(post string, cx *gpui.Context[Feed]) {
 }
 ```
 
-`ListAlignmentBottom` gives a chat-style list. Other `ListState` methods are `Reset(n)`, `ScrollToRevealItem(ix)` and `MeasureAll()`.
+`ListAlignmentBottom` gives a chat-style list. Other `ListState` methods:
+- `WithEstimatedHeight(fn func(ix int) gpui.Pixels) gpui.ListState`: initial height estimator for unmeasured rows (used on creation, `Splice`, `Reset`, and width-change invalidation).
+- `SyncCount(count int)`: appends or truncates at the end while preserving measured heights of surviving prefix items.
+- `ScrollToItem(ix int, strategy gpui.ScrollStrategy)` and `ScrollToItemWithOffset(ix int, strategy gpui.ScrollStrategy, offset gpui.Pixels)`: targeted scrolling with optional viewport edge inset. Also `Reset(n)`, `ScrollToEnd()`, `ScrollToRevealItem(ix)` and `MeasureAll()`.
+- `Release()`: releases all focus handles held by the `ListState` (e.g. from `SpliceFocusable`) and clears its items; idempotent and safe on a zero `ListState` (call in `Drop`).
+- Keyboard focus reveal adjusts `OverflowScroll` divs, `UniformList`, and variable-height `List` elements alike (register focusable rows with `SpliceFocusable` so off-screen focused rows reveal too).
 
 ## Images, SVG and assets
 
@@ -229,6 +237,7 @@ func Media() *gpui.Div {
 - `Svg.Path` and asset-path image strings resolve through the app's `AssetSource`, so without `platform.Application().WithAssets(src)` nothing renders. `ImageSourceFromPath` reads the filesystem directly.
 - SVG color comes from `TextColor`. Text and embedded images inside SVGs aren't rendered (L-SVGTEXT).
 - Call image style methods before `ID`, because `Stateful[*Img]` doesn't have them.
+- Dynamic `*gpui.RenderImage` updates (created with `gpui.NewRenderImage` and rendered via `gpui.ImageSourceFromRenderImage`): replace BGRA8 frame pixels in place with `(*RenderImage).SetFrame(frameIndex, frame)` (panics if out of range), then upload with `(*Window).UpdateImageFrame(img, frameIndex) error` (updates the GPU tile in place when dimensions are unchanged), `(*Window).UpdateImage(img) error` (all cached frames in one window), or `(*App).UpdateImage(img, currentWindow)` (all windows; pass the updating window as `currentWindow` or `nil` outside a window update).
 - A file-backed `AssetSource` (from examples/svg_example):
 
 ```go
