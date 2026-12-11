@@ -352,7 +352,7 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 
 	bounds := window.LayoutBounds(layoutID)
 	pushedA11yNode := false
-	if window.a11y.isActive() {
+	if window.a11y.isActive() && !window.IsPresentationOnly() {
 		if globalID != nil {
 			if withA11y, ok := any(d.Element).(ElementA11y); ok {
 				if role, ok := withA11y.A11yRole(); ok {
