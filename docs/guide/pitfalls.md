@@ -6,7 +6,7 @@ Mistakes that compile fine and then misbehave. The first section is specific to 
 
 ### A `WindowOptions{}` literal hides the window
 
-A struct literal leaves every field at its zero value: `Show`, `Focus`, `IsMovable`, `IsResizable`, `IsMinimizable` are false and there is no title bar. On macOS and Windows a window with `Show` false never appears. Linux ignores `Show`, so the bug can hide until you test elsewhere. (This comes from reading the macOS and Windows backends; they have not been run on real hardware yet.)
+A struct literal leaves every field at its zero value: `Show`, `Focus`, `IsMovable`, `IsResizable`, `IsMinimizable` are false and there is no title bar. On macOS and Windows a window with `Show` false never appears. Linux ignores `Show`, so the bug can hide until you test elsewhere. (The macOS note comes from reading the backend; only the macOS backend has not been run on real hardware yet.)
 
 Fix: start from the defaults and change fields.
 

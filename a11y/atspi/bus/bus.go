@@ -315,16 +315,16 @@ func (b *Bus) emitCacheAdd(node atspi.PlatformNode) error {
 	if err != nil {
 		return nil
 	}
-	return b.emitCacheSignal("AddAccessible", item.Object, item.App, item.Parent, item.Index, item.Children, item.Ifaces, item.ShortName, item.Role, item.Name, item.States)
+	return b.emitCacheSignal("AddAccessible", item)
 }
 
 func (b *Bus) emitCacheRemove(adapterID int, nodeID consumer.NodeID) error {
 	reference := objectRef(b.uniqueName(), objectIDNode(adapterID, nodeID))
-	return b.emitCacheSignal("RemoveAccessible", reference.BusName, reference.Path)
+	return b.emitCacheSignal("RemoveAccessible", reference)
 }
 
-func (b *Bus) emitCacheSignal(signalName string, body ...any) error {
-	err := b.conn.Emit(cachePath(), cacheInterfaceName+"."+signalName, body...)
+func (b *Bus) emitCacheSignal(signalName string, payload any) error {
+	err := b.conn.Emit(cachePath(), cacheInterfaceName+"."+signalName, payload)
 	return mapOrIgnoringRecoverableErrorUnit(err)
 }
 
