@@ -340,7 +340,7 @@ func strokeOutline(path lyon.Path, options StrokeOptions, dashArray []Pixels, ha
 		return nil, nil
 	}
 
-	var output outline
+	output := outline{curves: make([]PathCurve, 0, len(stroked.Verbs()))}
 	at := func(p skiapath.Point) Point[float32] { return NewPoint(p.X, p.Y) }
 	segments := stroked.Segments()
 	for {
@@ -365,7 +365,7 @@ func strokeOutline(path lyon.Path, options StrokeOptions, dashArray []Pixels, ha
 }
 
 func fillOutline(path lyon.Path) ([]PathCurve, error) {
-	var output outline
+	output := outline{curves: make([]PathCurve, 0, path.VerbCount())}
 	at := func(p lyon.Point) Point[float32] { return NewPoint(p.X, p.Y) }
 	for event := range path.Iter() {
 		switch event.Kind {
@@ -401,8 +401,12 @@ func (p Path) evenOdd() bool {
 	return p.evenOddFill
 }
 
-func (p Path) bin(scale float32) *pathTiles {
+func (p Path) bin(scale float32) pathTiles {
 	return bin(p.curves, p.evenOddFill, scale)
+}
+
+func (p Path) binInto(scale float32, dstTiles *[]PathTile, dstCurves *[]PathCurve) pathTiles {
+	return binInto(p.curves, p.evenOddFill, scale, dstTiles, dstCurves)
 }
 
 type outline struct {

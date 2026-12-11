@@ -299,7 +299,6 @@ Folded by M0-exit from docs/port/debt/<stage>.md for every stage with a docs/por
 ### M0-scene
 
 - path_winding.go: upstream's `thread_local!` BINNER scratch is a `sync.Pool` of `*pathBinner`; same reuse, but a binner can move between goroutines and the pool may drop it under GC pressure.
-- path_winding.go: `listed` is an `iter.Seq` closure per cell; upstream's iterator is allocation-free. Profile once the wgpu renderer draws real paths.
 - scene.go: primitives are stored unboxed in typed slices; only `InsertPrimitive` callers (public API, surfaces, native views, debug overlay) and primitives painted under an element transform still box once.
 - Frame cost after D-LAYOUTCACHE (Elf, 200 Hz, one pulsing element): about 44% of a core, of which wgpu/driver submit+present about 0.6 ms/frame, GC about 10% (each `NewDiv` allocates a 2.4 KB `Div`, 40% of allocated bytes; small live heaps make GC run ~25x/s). Next levers: shrink or pool `Div`/`Interactivity`, skip redraw work for unchanged frames.
 - path_builder.go: strokes use xo/okage/path, a port of tiny-skia-path 0.12.0, while upstream locks 0.11.4. Diffed stroker.rs, dash.rs, path.rs, path_builder.rs, path_geometry.rs and scalar.rs between the two: only lifetimes, derives and one unused helper differ, no behaviour.
