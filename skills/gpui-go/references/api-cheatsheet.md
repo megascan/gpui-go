@@ -11,7 +11,7 @@
 - Generic code over contexts
 - Leak detection
 
-Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`.
+Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`, and Go-only UI packages `github.com/megascan/gpui-go/textinput`, `github.com/megascan/gpui-go/slider`, `github.com/megascan/gpui-go/sticky`, `github.com/megascan/gpui-go/ui`.
 
 ## Packages and entry points
 
@@ -23,7 +23,10 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 | `platform.CurrentPlatform(headless bool)`, `platform.CurrentHeadlessRenderer()` | For headless rendering and screenshots |
 | `(*Application).Run(func(cx *gpui.App))` | Call from `main`. Importing `platform` pins main to the OS thread |
 | Builders on `*Application` | `WithAssets(AssetSource)`, `WithQuitMode`, `WithHTTPClient`, `OnOpenURLs`, `OnReopen` |
-| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
+| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (`Multiline: true` for multi-line; gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
+| `slider.New(handle slider.Handle, opts slider.Options, window *gpui.Window, cx *gpui.App)` | Horizontal single- or multi-thumb `slider` with `slider.Handle` (release in `Drop`), range/nested rules and styling hooks (gpui-go addition); see docs/guide/slider.md |
+| `sticky.New(handle sticky.Handle, opts sticky.Options)` | Scrollable sectioned list with `sticky` pinned section headers via `sticky.NewHandle()` (gpui-go addition); see docs/guide/lists-and-scrolling.md |
+| `ui.Button`, `ui.Checkbox`, `ui.Switch`, `ui.Scrollbar`, `ui.WithTooltip`, `ui.VirtualGrid` | Unstyled-by-default accessible `ui` form and chrome primitives (release `ui.VirtualGridState` in `Drop`; gpui-go addition); see docs/guide/ui-primitives.md |
 
 ## Application and App
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/sticky"
 )
 
 func weakProcessor[T, E, R any](cx *gpui.Context[T], f func(this *T, event E, window *gpui.Window, cx *gpui.Context[T]) R) func(event E, window *gpui.Window, cx *gpui.App) R {
@@ -133,4 +134,44 @@ func (n *Notes) Render(_ *gpui.Window, _ *gpui.Context[Notes]) gpui.IntoElement 
 		column = column.Child(gpui.NewDiv().P(gpui.Px(8)).ChildText(note))
 	}
 	return column
+}
+
+// Menu is a sectioned list with pinned section headers.
+type Menu struct {
+	sticky sticky.Handle
+}
+
+// NewMenu creates a Menu view with a sticky handle.
+func NewMenu() *Menu {
+	return &Menu{sticky: sticky.NewHandle()}
+}
+
+func menuHeader(title string) gpui.IntoElement {
+	return gpui.NewDiv().H(gpui.Px(28)).Px2().Bg(gpui.Rgb(0x222222)).ChildText(title)
+}
+
+func menuRow(label string) gpui.IntoElement {
+	return gpui.NewDiv().H(gpui.Px(32)).Px2().ChildText(label)
+}
+
+// Render renders the view.
+func (m *Menu) Render(_ *gpui.Window, _ *gpui.Context[Menu]) gpui.IntoElement {
+	sections := []sticky.Section{
+		{
+			Header: func(pinned bool) gpui.IntoElement { return menuHeader("Tempo") },
+			Rows: []gpui.IntoElement{
+				menuRow("Drift"), menuRow("Wave"), menuRow("Pulse"), menuRow("Glide"),
+				menuRow("Surge"), menuRow("Swell"), menuRow("Ripple"), menuRow("Tide"),
+			},
+		},
+		{
+			Header: func(pinned bool) gpui.IntoElement { return menuHeader("Tone") },
+			Rows: []gpui.IntoElement{
+				menuRow("Warm"), menuRow("Bright"), menuRow("Dark"), menuRow("Crisp"),
+				menuRow("Soft"), menuRow("Deep"),
+			},
+		},
+	}
+	return sticky.New(m.sticky, sticky.Options{ID: gpui.ElementIDName("menu"), Sections: sections}).
+		H(gpui.Px(300))
 }
