@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
@@ -405,4 +406,23 @@ func TestWire_InertAfterDestroy(t *testing.T) {
 	GetDisplay(d).Sync()
 	flush(t, d)
 	s.expect(1, 0, new(wire).u32(4))
+}
+
+func TestWire_WaylandDebugClient(t *testing.T) {
+	if err := wl.Load(); err != nil {
+		t.Skipf("libwayland-client not available: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestWire_InertAfterDestroy$")
+	cmd.Env = append(os.Environ(), "WAYLAND_DEBUG=client")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("WAYLAND_DEBUG=client failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "wl_registry@2.bind") {
+		t.Fatalf("expected libwayland debug output for wl_registry.bind, got:\n%s", out)
+	}
 }

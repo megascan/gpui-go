@@ -51,9 +51,19 @@ type cInterface struct {
 }
 
 var (
-	tablesMu sync.Mutex
-	pinner   runtime.Pinner
+	tablesMu   sync.Mutex
+	pinner     runtime.Pinner
+	emptyTypes **cInterface
 )
+
+func emptyMessageTypes() **cInterface {
+	if emptyTypes == nil {
+		types := make([]*cInterface, 1)
+		pinner.Pin(&types[0])
+		emptyTypes = &types[0]
+	}
+	return emptyTypes
+}
 
 // CSignature returns the signature string libwayland reads: the since version when it
 // is above 1, followed by Signature.
@@ -98,16 +108,19 @@ func buildMessages(ms []Message) *cMessage {
 		m := &ms[k]
 		out[k].name = pinnedString(m.Name)
 		out[k].signature = pinnedString(m.CSignature())
-		if len(m.Types) > 0 {
-			types := make([]*cInterface, len(m.Types))
-			pinner.Pin(&types[0])
-			for j, t := range m.Types {
-				if t != nil {
-					types[j] = t.build()
-				}
-			}
-			out[k].types = &types[0]
+		n := max(len(m.codes()), len(m.Types))
+		if n == 0 {
+			out[k].types = emptyMessageTypes()
+			continue
 		}
+		types := make([]*cInterface, n)
+		pinner.Pin(&types[0])
+		for j, t := range m.Types {
+			if t != nil {
+				types[j] = t.build()
+			}
+		}
+		out[k].types = &types[0]
 	}
 	return &out[0]
 }
