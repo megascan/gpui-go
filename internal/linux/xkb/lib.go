@@ -97,12 +97,12 @@ var (
 // Load opens libxkbcommon.so.0 and resolves its symbols. It is safe to call repeatedly.
 func Load() error {
 	loadOnce.Do(func() {
-		lib, err := purego.Dlopen("libxkbcommon.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("libxkbcommon.so.0", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("xkb: open libxkbcommon.so.0: %w", err)
 			return
 		}
-		libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("xkb: open libc.so.6: %w", err)
 			return
@@ -189,7 +189,7 @@ func LoadX11() error {
 		return err
 	}
 	x11Once.Do(func() {
-		lib, err := purego.Dlopen("libxkbcommon-x11.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("libxkbcommon-x11.so.0", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			x11Err = fmt.Errorf("xkb: open libxkbcommon-x11.so.0: %w", err)
 			return

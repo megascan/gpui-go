@@ -103,7 +103,7 @@ var (
 
 func loadWeakFunctions() {
 	weakOnce.Do(func() {
-		lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			panic(err)
 		}

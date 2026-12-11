@@ -88,7 +88,7 @@ var (
 // repeatedly and from any thread.
 func Load() error {
 	loadOnce.Do(func() {
-		h, err := purego.Dlopen(LibSystemPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := purego.Dlopen(LibSystemPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("gcd: open %s: %w", LibSystemPath, err)
 			return

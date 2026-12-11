@@ -516,7 +516,7 @@ var (
 
 func loadCoreVideo() error {
 	coreVideoOnce.Do(func() {
-		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideoErr = fmt.Errorf("macos: open %s: %w", coreVideoPath, err)
 			return
