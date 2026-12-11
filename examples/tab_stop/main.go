@@ -80,6 +80,14 @@ func NewExample(window *gpui.Window, cx *gpui.Context[Example]) *Example {
 	}
 }
 
+// Drop releases the view's focus handles.
+func (e *Example) Drop(_ *gpui.App) {
+	e.focusHandle.Release()
+	for _, handle := range e.items {
+		handle.Release()
+	}
+}
+
 func (e *Example) onTab(_ *Tab, window *gpui.Window, cx *gpui.Context[Example]) {
 	window.FocusNext(cx.App)
 	e.message = "You have pressed `Tab`."

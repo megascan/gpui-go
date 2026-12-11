@@ -79,6 +79,11 @@ func NewA11yDemo(window *gpui.Window, cx *gpui.Context[A11yDemo]) *A11yDemo {
 	}
 }
 
+// Drop releases the view's focus handle.
+func (d *A11yDemo) Drop(_ *gpui.App) {
+	d.focusHandle.Release()
+}
+
 func actionListener[A any](listener func(event *A, window *gpui.Window, cx *gpui.App)) func(action A, window *gpui.Window, cx *gpui.App) {
 	return func(action A, window *gpui.Window, cx *gpui.App) {
 		listener(&action, window, cx)
