@@ -147,3 +147,111 @@ func TestSwitch_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type switchFocusRingHost struct {
+	disabled      bool
+	customRing    bool
+	disabledFocus gpui.FocusHandle
+	hasHandle     bool
+}
+
+func (h *switchFocusRingHost) Drop(_ *gpui.App) {
+	if h.hasHandle {
+		h.disabledFocus.Release()
+	}
+}
+
+func (h *switchFocusRingHost) Render(window *gpui.Window, cx *gpui.Context[switchFocusRingHost]) gpui.IntoElement {
+	var handle *gpui.FocusHandle
+	if h.hasHandle {
+		handle = &h.disabledFocus
+	}
+	sw := Switch(SwitchOptions{
+		ID:          gpui.ElementIDName("sw-ring"),
+		Label:       "Notifications",
+		FocusHandle: handle,
+		Disabled:    h.disabled,
+		Style: SwitchStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ SwitchState) *gpui.Stateful[*gpui.Div] {
+				el = el.W(gpui.Px(160)).H(gpui.Px(28)).Rounded(gpui.Px(4))
+				if h.customRing {
+					el = el.FocusVisible(customFocusRing)
+				}
+				return el
+			},
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().P(gpui.Px(16)).Child(sw)
+}
+
+func TestSwitch_DefaultFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[switchFocusRingHost]) *switchFocusRingHost {
+			return &switchFocusRingHost{}
+		})
+		defer view.Release()
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { app.SetReduceMotion(true) })
+		cx.RunUntilParked()
+
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring before focus, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(40), gpui.Px(30)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring after pointer click, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		assertDefaultFocusRing(t, renderedShadows(cx))
+	})
+}
+
+func TestSwitch_DisabledOmitsFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[switchFocusRingHost]) *switchFocusRingHost {
+			return &switchFocusRingHost{
+				disabled:      true,
+				disabledFocus: cx.FocusHandle(),
+				hasHandle:     true,
+			}
+		})
+		defer view.Release()
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { app.SetReduceMotion(true) })
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled switch after tab, got %d shadows", len(shadows))
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.Focus(view.Read(app).disabledFocus, app)
+		})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled switch, got %d shadows", len(shadows))
+		}
+	})
+}
+
+func TestSwitch_CustomFocusVisibleOverridesDefault(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[switchFocusRingHost]) *switchFocusRingHost {
+			return &switchFocusRingHost{customRing: true}
+		})
+		defer view.Release()
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { app.SetReduceMotion(true) })
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		shadows := renderedShadows(cx)
+		if len(shadows) != 1 || shadows[0].Color != customFocusRingColor {
+			t.Fatalf("expected 1 custom focus shadow (%+v), got %d shadows (%+v)", customFocusRingColor, len(shadows), shadows)
+		}
+	})
+}
