@@ -15,6 +15,7 @@ import (
 	pobjc "github.com/ebitengine/purego/objc"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/internal/apple/mtl"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/internal/apple/uikit"
@@ -186,6 +187,11 @@ func metalViewClass() objc.Class {
 			{Cmd: objc.Sel("handleScroll:"), Fn: metalViewHandleScroll},
 			{Cmd: objc.Sel("handleBackGesture:"), Fn: metalViewHandleBackGesture},
 			{Cmd: objc.Sel("gestureRecognizerShouldBegin:"), Fn: metalViewGestureRecognizerShouldBegin},
+			{Cmd: objc.Sel("isAccessibilityElement"), Fn: metalViewIsAccessibilityElement},
+			{Cmd: objc.Sel("accessibilityElements"), Fn: metalViewAccessibilityElements},
+			{Cmd: objc.Sel("accessibilityElementCount"), Fn: metalViewAccessibilityElementCount},
+			{Cmd: objc.Sel("accessibilityElementAtIndex:"), Fn: metalViewAccessibilityElementAtIndex},
+			{Cmd: objc.Sel("indexOfAccessibilityElement:"), Fn: metalViewIndexOfAccessibilityElement},
 		}
 		class, err := objc.RegisterClass(metalViewClassName, objc.GetClass("UIView"), []string{"NSObject", "UIGestureRecognizerDelegate"}, nil, methods)
 		if err != nil {
@@ -231,6 +237,50 @@ func metalViewGestureRecognizerShouldBegin(this objc.ID, _ objc.SEL, recognizer 
 		return window.beginBackGesture(uikit.UIGestureRecognizer(recognizer))
 	})
 	return ok && claimed
+}
+
+func metalViewIsAccessibilityElement(_ objc.ID, _ objc.SEL) bool {
+	return false
+}
+
+func metalViewAccessibilityElements(this objc.ID, _ objc.SEL) objc.ID {
+	elements, ok := windowReferenceWithR(nativeWindowReference(this), func(window *IosWindowState) objc.ID {
+		return window.a11yAdapter.AccessibilityElements()
+	})
+	if !ok {
+		return objc.Nil
+	}
+	return elements
+}
+
+func metalViewAccessibilityElementCount(this objc.ID, _ objc.SEL) objc.NSInteger {
+	count, ok := windowReferenceWithR(nativeWindowReference(this), func(window *IosWindowState) objc.NSInteger {
+		return window.a11yAdapter.AccessibilityElementCount()
+	})
+	if !ok {
+		return 0
+	}
+	return count
+}
+
+func metalViewAccessibilityElementAtIndex(this objc.ID, _ objc.SEL, index objc.NSInteger) objc.ID {
+	element, ok := windowReferenceWithR(nativeWindowReference(this), func(window *IosWindowState) objc.ID {
+		return window.a11yAdapter.AccessibilityElementAtIndex(index)
+	})
+	if !ok {
+		return objc.Nil
+	}
+	return element
+}
+
+func metalViewIndexOfAccessibilityElement(this objc.ID, _ objc.SEL, element objc.ID) objc.NSInteger {
+	index, ok := windowReferenceWithR(nativeWindowReference(this), func(window *IosWindowState) objc.NSInteger {
+		return window.a11yAdapter.IndexOfAccessibilityElement(element)
+	})
+	if !ok {
+		return objc.NSNotFound
+	}
+	return index
 }
 
 func metalViewHandleTouches(this objc.ID, touches objc.ID, event objc.ID) {
@@ -288,6 +338,7 @@ type IosWindowState struct {
 	modifiers                 gpui.Modifiers
 	rendererMu                sync.Mutex
 	renderer                  *apple.MetalRenderer
+	a11yAdapter               *iosA11yAdapter
 	dispatchDepth             int
 	dropped                   bool
 	nativeReleased            bool
@@ -645,6 +696,7 @@ func iosWindowStateWithInputHandlerR[R any](s *IosWindowState, callback func(han
 func (s *IosWindowState) notifyActiveStatusChange(isActive bool) {
 	slog.Info(fmt.Sprintf("GPUI iOS: Window active status changed to: %t", isActive))
 
+	s.a11yAdapter.UpdateViewFocusState(isActive)
 	s.activeStatusCallback.with(func(callback *func(active bool)) { (*callback)(isActive) })
 }
 
@@ -698,6 +750,7 @@ func (s *IosWindowState) handleLayoutChange() {
 	s.resizeCallback.with(func(callback *func(size gpui.Size[gpui.Pixels], scaleFactor float32)) {
 		(*callback)(newSize, newScale)
 	})
+	s.a11yAdapter.UpdateWindowBounds(newScale)
 }
 
 func (s *IosWindowState) endDispatch() {
@@ -741,6 +794,11 @@ func (w *IosWindow) Close() {
 	for _, observer := range observers {
 		objc.SendVoid(center, objc.Sel("removeObserver:"), observer.ID())
 		observer.Release()
+	}
+
+	if adapter := s.a11yAdapter; adapter != nil {
+		s.a11yAdapter = nil
+		adapter.Close()
 	}
 
 	nativeWindowReference(s.viewController.ID()).set(nil)
@@ -959,4 +1017,32 @@ func (w *IosWindow) TextInputStateChanged(change gpui.TextInputStateChange) {
 // SetTextInputConfiguration applies the focused field's keyboard configuration.
 func (w *IosWindow) SetTextInputConfiguration(configuration gpui.TextInputConfiguration) {
 	textInputSetConfiguration(w.state.textInputView.ID(), configuration)
+}
+
+// A11yInit attaches the iOS UIAccessibility adapter to the window.
+func (w *IosWindow) A11yInit(callbacks gpui.A11yCallbacks) {
+	if w.closed {
+		return
+	}
+	if prev := w.state.a11yAdapter; prev != nil {
+		w.state.a11yAdapter = nil
+		prev.Close()
+	}
+	w.state.a11yAdapter = newIosA11yAdapter(w.state.view.ID(), w.state.scaleFactor, w.IsActive(), callbacks)
+}
+
+// A11yTreeUpdate applies treeUpdate when the accessibility adapter is active.
+func (w *IosWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
+	if w.closed {
+		return
+	}
+	w.state.a11yAdapter.UpdateIfActive(func() a11y.TreeUpdate { return treeUpdate })
+}
+
+// A11yUpdateWindowBounds refreshes cached accessibility element frames for the current scale factor.
+func (w *IosWindow) A11yUpdateWindowBounds() {
+	if w.closed {
+		return
+	}
+	w.state.a11yAdapter.UpdateWindowBounds(w.state.scaleFactor)
 }
