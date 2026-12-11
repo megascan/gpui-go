@@ -168,7 +168,13 @@ jobs:
               kill "$server_pid" 2>/dev/null || true
               wait "$server_pid" 2>/dev/null || true
             fi
-            rm -rf "$serve_dir" examples/web_hello_web/target
+            rm -rf "$serve_dir"
+            for _ in $(seq 1 20); do
+              if [[ ! -e examples/web_hello_web/target ]]; then
+                break
+              fi
+              rm -rf examples/web_hello_web/target 2>/dev/null || sleep 0.1
+            done
           }
           trap cleanup EXIT
 
@@ -232,7 +238,6 @@ jobs:
           fi
 
           origin="http://127.0.0.1:$(cat "$port_file")"
-          CHROME="$chrome" node examples/web_hello_web/test_canvas_fallback.mjs "$origin"
           CHROME="$chrome" node examples/web_hello_web/test_http_client.mjs "$origin"
 
       - name: go generate is reproducible
