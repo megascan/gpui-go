@@ -279,6 +279,9 @@ func TestPathWinding_SceneReplayIsolatesArenas(t *testing.T) {
 }
 
 func TestPathWinding_BinIntoSteadyStateZeroAllocs(t *testing.T) {
+	if raceDetectorEnabled {
+		t.Skip("sync.Pool randomly drops pooled pathBinners under -race")
+	}
 	paths := []Path{
 		pathWindingTestSquare(t, 10., 20., 300., 220.),
 		pathWindingTestCurved(t),
