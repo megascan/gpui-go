@@ -648,3 +648,546 @@ func TestFocusTrap_SurvivesCachedViewReplay(t *testing.T) {
 		}
 	})
 }
+
+func TestTabStop_ResumeAndPauseMultiRangeTrap(t *testing.T) {
+	var focusMap testFocusHandles
+	var tabMap tabStopMap
+
+	outside := focusMap.handle(true, 0)
+	dialog1 := focusMap.handle(true, 0)
+	dialog2 := focusMap.handle(true, 0)
+	between := focusMap.handle(true, 0)
+	popover1 := focusMap.handle(true, 0)
+	popover2 := focusMap.handle(true, 0)
+
+	tabMap.insert(&outside)
+	trapID := tabMap.beginTrap()
+	tabMap.insert(&dialog1)
+	tabMap.insert(&dialog2)
+	tabMap.endTrap()
+	tabMap.insert(&between)
+
+	tabMap.resumeTrap(trapID)
+	tabMap.insert(&popover1)
+	tabMap.insert(&popover2)
+	tabMap.pauseTrap()
+
+	check := func(label string, got Option[FocusID], want FocusID) {
+		t.Helper()
+		if got != Some(want) {
+			t.Fatalf("%s: got %v, want %v", label, got, want)
+		}
+	}
+
+	check("next from outside", nextID(&tabMap, Some(outside.id)), dialog1.id)
+	check("next dialog1->dialog2", nextID(&tabMap, Some(dialog1.id)), dialog2.id)
+	check("next dialog2->popover1", nextID(&tabMap, Some(dialog2.id)), popover1.id)
+	check("next popover1->popover2", nextID(&tabMap, Some(popover1.id)), popover2.id)
+	check("next wrap popover2->dialog1", nextID(&tabMap, Some(popover2.id)), dialog1.id)
+
+	check("prev wrap dialog1->popover2", prevID(&tabMap, Some(dialog1.id)), popover2.id)
+	check("prev popover2->popover1", prevID(&tabMap, Some(popover2.id)), popover1.id)
+	check("prev popover1->dialog2", prevID(&tabMap, Some(popover1.id)), dialog2.id)
+	check("prev dialog2->dialog1", prevID(&tabMap, Some(dialog2.id)), dialog1.id)
+
+	if !tabMap.containsInTrap(popover1.id, trapID) {
+		t.Fatal("containsInTrap(popover1) = false, want true")
+	}
+	if tabMap.containsInTrap(between.id, trapID) {
+		t.Fatal("containsInTrap(between) = true, want false")
+	}
+}
+
+type focusTrapDeferredOverlayView struct {
+	outside1    FocusHandle
+	outside2    FocusHandle
+	dialog1     FocusHandle
+	dialog2     FocusHandle
+	popover1    FocusHandle
+	popover2    FocusHandle
+	submenu1    FocusHandle
+	submenu2    FocusHandle
+	nestedTrap1 FocusHandle
+	nestedTrap2 FocusHandle
+	showSubmenu bool
+	showNested  bool
+}
+
+func (v *focusTrapDeferredOverlayView) Drop(*App) {
+	v.outside1.Release()
+	v.outside2.Release()
+	v.dialog1.Release()
+	v.dialog2.Release()
+	v.popover1.Release()
+	v.popover2.Release()
+	v.submenu1.Release()
+	v.submenu2.Release()
+	v.nestedTrap1.Release()
+	v.nestedTrap2.Release()
+}
+
+func (v *focusTrapDeferredOverlayView) Render(*Window, *Context[focusTrapDeferredOverlayView]) IntoElement {
+	popover := NewDiv().
+		Child(NewDiv().H(Px(20)).TrackFocus(v.popover1)).
+		Child(NewDiv().H(Px(20)).TrackFocus(v.popover2))
+	if v.showSubmenu {
+		popover = popover.Child(NewDeferred(
+			NewDiv().
+				Child(NewDiv().H(Px(20)).TrackFocus(v.submenu1)).
+				Child(NewDiv().H(Px(20)).TrackFocus(v.submenu2)),
+		))
+	}
+
+	dialog := NewDiv().FocusTrap().
+		Child(NewDiv().H(Px(20)).TrackFocus(v.dialog1)).
+		Child(NewDeferred(popover)).
+		Child(NewDiv().H(Px(20)).TrackFocus(v.dialog2))
+	if v.showNested {
+		dialog = dialog.Child(NewDeferred(
+			NewDiv().FocusTrap().
+				Child(NewDiv().H(Px(20)).TrackFocus(v.nestedTrap1)).
+				Child(NewDiv().H(Px(20)).TrackFocus(v.nestedTrap2)),
+		))
+	}
+
+	return NewDiv().SizeFull().
+		Child(NewDiv().H(Px(20)).TrackFocus(v.outside1)).
+		Child(dialog).
+		Child(NewDiv().H(Px(20)).TrackFocus(v.outside2))
+}
+
+func TestFocusTrap_DeferredPopoverAndCascadingSubmenu(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusTrapDeferredOverlayView]) *focusTrapDeferredOverlayView {
+			return &focusTrapDeferredOverlayView{
+				outside1:    cx.FocusHandle().WithTabStop(true),
+				outside2:    cx.FocusHandle().WithTabStop(true),
+				dialog1:     cx.FocusHandle().WithTabStop(true),
+				dialog2:     cx.FocusHandle().WithTabStop(true),
+				popover1:    cx.FocusHandle().WithTabStop(true),
+				popover2:    cx.FocusHandle().WithTabStop(true),
+				submenu1:    cx.FocusHandle().WithTabStop(true),
+				submenu2:    cx.FocusHandle().WithTabStop(true),
+				nestedTrap1: cx.FocusHandle().WithTabStop(true),
+				nestedTrap2: cx.FocusHandle().WithTabStop(true),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		focused := func() FocusID {
+			return cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			})
+		}
+
+		ids := cx.UpdateR(func(_ *Window, cx *App) struct {
+			d1, d2, p1, p2, s1, s2, n1, n2 FocusID
+		} {
+			r := view.Read(cx)
+			return struct{ d1, d2, p1, p2, s1, s2, n1, n2 FocusID }{
+				r.dialog1.id, r.dialog2.id,
+				r.popover1.id, r.popover2.id,
+				r.submenu1.id, r.submenu2.id,
+				r.nestedTrap1.id, r.nestedTrap2.id,
+			}
+		})
+
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).outside1, cx) })
+		cx.RunUntilParked()
+
+		var forward []FocusID
+		for range 5 {
+			cx.SimulateKeystrokes("tab")
+			forward = append(forward, focused())
+		}
+		wantForward := []FocusID{ids.d1, ids.d2, ids.p1, ids.p2, ids.d1}
+		if !slices.Equal(forward, wantForward) {
+			t.Fatalf("forward tab across dialog + deferred popover = %v, want %v", forward, wantForward)
+		}
+
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).popover1, cx) })
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.p2 {
+			t.Fatalf("tab from popover1 = %v, want popover2 %v", got, ids.p2)
+		}
+		cx.SimulateKeystrokes("shift-tab")
+		if got := focused(); got != ids.p1 {
+			t.Fatalf("shift-tab from popover2 = %v, want popover1 %v", got, ids.p1)
+		}
+		cx.SimulateKeystrokes("shift-tab")
+		if got := focused(); got != ids.d2 {
+			t.Fatalf("shift-tab from popover1 = %v, want dialog2 %v", got, ids.d2)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *focusTrapDeferredOverlayView, cx *Context[focusTrapDeferredOverlayView]) {
+				v.showSubmenu = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).popover2, cx) })
+		cx.RunUntilParked()
+
+		var cascade []FocusID
+		for range 3 {
+			cx.SimulateKeystrokes("tab")
+			cascade = append(cascade, focused())
+		}
+		wantCascade := []FocusID{ids.s1, ids.s2, ids.d1}
+		if !slices.Equal(cascade, wantCascade) {
+			t.Fatalf("tab across cascading deferred submenu = %v, want %v", cascade, wantCascade)
+		}
+
+		cx.SimulateKeystrokes("shift-tab")
+		if got := focused(); got != ids.s2 {
+			t.Fatalf("shift-tab wrap into cascading submenu = %v, want submenu2 %v", got, ids.s2)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *focusTrapDeferredOverlayView, cx *Context[focusTrapDeferredOverlayView]) {
+				v.showNested = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		var nested []FocusID
+		for range 3 {
+			cx.SimulateKeystrokes("tab")
+			nested = append(nested, focused())
+		}
+		wantNested := []FocusID{ids.n1, ids.n2, ids.n1}
+		if !slices.Equal(nested, wantNested) {
+			t.Fatalf("tab with nested deferred modal trap = %v, want %v", nested, wantNested)
+		}
+	})
+}
+
+type focusTrapAutoFocusDeferredView struct {
+	outside   FocusHandle
+	inline1   FocusHandle
+	deferred1 FocusHandle
+	deferred2 FocusHandle
+	hasInline bool
+	active    bool
+}
+
+func (v *focusTrapAutoFocusDeferredView) Drop(*App) {
+	v.outside.Release()
+	v.inline1.Release()
+	v.deferred1.Release()
+	v.deferred2.Release()
+}
+
+func (v *focusTrapAutoFocusDeferredView) Render(*Window, *Context[focusTrapAutoFocusDeferredView]) IntoElement {
+	dialog := NewDiv().
+		ID("dialog").
+		FocusTrapOptions(FocusTrapOptions{
+			Active:    v.active,
+			AutoFocus: true,
+		})
+	if v.hasInline {
+		dialog = dialog.Child(NewDiv().ID("inline1").H(Px(20)).TrackFocus(v.inline1))
+	}
+	dialog = dialog.Child(NewDeferred(
+		NewDiv().
+			Child(NewDiv().ID("def1").H(Px(20)).TrackFocus(v.deferred1)).
+			Child(NewDiv().ID("def2").H(Px(20)).TrackFocus(v.deferred2)),
+	))
+	return NewDiv().SizeFull().
+		Child(NewDiv().ID("outside").H(Px(20)).TrackFocus(v.outside)).
+		Child(dialog)
+}
+
+func TestFocusTrap_AutoFocusPreservesAndFallsBackToDeferred(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusTrapAutoFocusDeferredView]) *focusTrapAutoFocusDeferredView {
+			return &focusTrapAutoFocusDeferredView{
+				outside:   cx.FocusHandle().WithTabStop(true),
+				inline1:   cx.FocusHandle().WithTabStop(true),
+				deferred1: cx.FocusHandle().WithTabStop(true),
+				deferred2: cx.FocusHandle().WithTabStop(true),
+				hasInline: false,
+				active:    false,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		focused := func() FocusID {
+			return cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			})
+		}
+
+		ids := cx.UpdateR(func(_ *Window, cx *App) struct{ outside, inline1, def1, def2 FocusID } {
+			r := view.Read(cx)
+			return struct{ outside, inline1, def1, def2 FocusID }{r.outside.id, r.inline1.id, r.deferred1.id, r.deferred2.id}
+		})
+
+		cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).outside, cx) })
+		cx.RunUntilParked()
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *focusTrapAutoFocusDeferredView, cx *Context[focusTrapAutoFocusDeferredView]) {
+				v.active = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		if got := focused(); got != ids.def1 {
+			t.Fatalf("auto-focus with only deferred tab stops = %v, want deferred1 %v", got, ids.def1)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != ids.def2 {
+			t.Fatalf("tab between deferred tab stops = %v, want deferred2 %v", got, ids.def2)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *focusTrapAutoFocusDeferredView, cx *Context[focusTrapAutoFocusDeferredView]) {
+				v.active = false
+				v.hasInline = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		cx.Update(func(window *Window, cx *App) {
+			window.Focus(view.Read(cx).deferred2, cx)
+			view.Update(cx, func(v *focusTrapAutoFocusDeferredView, cx *Context[focusTrapAutoFocusDeferredView]) {
+				v.active = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		if got := focused(); got != ids.def2 {
+			t.Fatalf("auto-focus overrode focus already in deferred overlay: got %v, want deferred2 %v", got, ids.def2)
+		}
+	})
+}
+
+type focusTrapCachedDeferredModal struct {
+	a, b, pop1, pop2 FocusHandle
+	renders          int
+}
+
+func (v *focusTrapCachedDeferredModal) Drop(*App) {
+	v.a.Release()
+	v.b.Release()
+	v.pop1.Release()
+	v.pop2.Release()
+}
+
+func (v *focusTrapCachedDeferredModal) Render(*Window, *Context[focusTrapCachedDeferredModal]) IntoElement {
+	v.renders++
+	return NewDiv().SizeFull().FocusTrap().
+		Child(NewDiv().H(Px(20)).TrackFocus(v.a)).
+		Child(NewDeferred(
+			NewDiv().
+				Child(NewDiv().H(Px(20)).TrackFocus(v.pop1)).
+				Child(NewDiv().H(Px(20)).TrackFocus(v.pop2)),
+		)).
+		Child(NewDiv().H(Px(20)).TrackFocus(v.b))
+}
+
+type focusTrapCachedDeferredRoot struct {
+	outside FocusHandle
+	modal   Entity[focusTrapCachedDeferredModal]
+	counter Entity[revealCounter]
+}
+
+func (r *focusTrapCachedDeferredRoot) Drop(*App) {
+	r.outside.Release()
+	r.modal.Release()
+	r.counter.Release()
+}
+
+func (r *focusTrapCachedDeferredRoot) Render(*Window, *Context[focusTrapCachedDeferredRoot]) IntoElement {
+	var modalStyle, counterStyle StyleRefinement
+	divTestStyled(&modalStyle).W(Px(200))
+	divTestStyled(&modalStyle).H(Px(100))
+	divTestStyled(&counterStyle).H(Px(10))
+	return NewDiv().Size(Px(300)).Flex().FlexCol().
+		Child(NewDiv().H(Px(20)).TrackFocus(r.outside)).
+		Child(r.counter.Clone().Cached(counterStyle)).
+		Child(r.modal.Clone().Cached(modalStyle))
+}
+
+func TestFocusTrap_DeferredOverlaySurvivesCachedViewReplay(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		root, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusTrapCachedDeferredRoot]) *focusTrapCachedDeferredRoot {
+			return &focusTrapCachedDeferredRoot{
+				outside: cx.FocusHandle().WithTabStop(true),
+				modal: cx.New(func(cx *Context[focusTrapCachedDeferredModal]) *focusTrapCachedDeferredModal {
+					return &focusTrapCachedDeferredModal{
+						a:    cx.FocusHandle().WithTabStop(true),
+						b:    cx.FocusHandle().WithTabStop(true),
+						pop1: cx.FocusHandle().WithTabStop(true),
+						pop2: cx.FocusHandle().WithTabStop(true),
+					}
+				}),
+				counter: cx.New(func(*Context[revealCounter]) *revealCounter { return &revealCounter{} }),
+			}
+		})
+		defer root.Release()
+		cx.RunUntilParked()
+
+		var modal Entity[focusTrapCachedDeferredModal]
+		var idA, idB, idPop1, idPop2 FocusID
+		rendersBefore := 0
+		cx.Update(func(_ *Window, cx *App) {
+			modal = root.Read(cx).modal.Clone()
+			rendersBefore = modal.Read(cx).renders
+			m := modal.Read(cx)
+			idA, idB, idPop1, idPop2 = m.a.id, m.b.id, m.pop1.id, m.pop2.id
+		})
+		defer modal.Release()
+
+		for pass := range 2 {
+			cx.Update(func(_ *Window, cx *App) {
+				root.Read(cx).counter.Update(cx, func(c *revealCounter, cx *Context[revealCounter]) {
+					c.n++
+					cx.Notify()
+				})
+			})
+			cx.RunUntilParked()
+
+			if got := cx.UpdateR(func(_ *Window, cx *App) int { return modal.Read(cx).renders }); got != rendersBefore {
+				t.Fatalf("pass %d: modal re-rendered (%d -> %d) instead of reusing cached paint", pass, rendersBefore, got)
+			}
+		}
+
+		var got []FocusID
+		for range 5 {
+			cx.SimulateKeystrokes("tab")
+			got = append(got, cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			}))
+		}
+		want := []FocusID{idA, idB, idPop1, idPop2, idA}
+		if !slices.Equal(got, want) {
+			t.Fatalf("tab sequence after cached replay = %v, want %v", got, want)
+		}
+
+		cx.SimulateKeystrokes("shift-tab")
+		if gotPrev := cx.UpdateR(func(window *Window, cx *App) FocusID {
+			h, ok := window.Focused(cx)
+			if !ok {
+				return 0
+			}
+			defer h.Release()
+			return h.id
+		}); gotPrev != idPop2 {
+			t.Fatalf("shift-tab wrap after cached replay = %v, want pop2 %v", gotPrev, idPop2)
+		}
+	})
+}
+
+type focusTrapInertDeferredView struct {
+	outside  FocusHandle
+	dialog1  FocusHandle
+	inertDef FocusHandle
+}
+
+func (v *focusTrapInertDeferredView) Drop(*App) {
+	v.outside.Release()
+	v.dialog1.Release()
+	v.inertDef.Release()
+}
+
+type inertTestWrapper struct {
+	child AnyElement
+}
+
+func (e *inertTestWrapper) ElementID() (ElementID, bool)    { return ElementID{}, false }
+func (e *inertTestWrapper) SourceLocation() *SourceLocation { return nil }
+func (e *inertTestWrapper) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, struct{}) {
+	return e.child.RequestLayout(window, cx), struct{}{}
+}
+func (e *inertTestWrapper) Prepaint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, window *Window, cx *App) struct{} {
+	return window.withInert(true, func(window *Window) struct{} {
+		e.child.Prepaint(window, cx)
+		return struct{}{}
+	})
+}
+func (e *inertTestWrapper) Paint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, _ *struct{}, window *Window, cx *App) {
+	window.withInert(true, func(window *Window) struct{} {
+		e.child.Paint(window, cx)
+		return struct{}{}
+	})
+}
+func (e *inertTestWrapper) IntoAnyElement() AnyElement {
+	return NewAnyElement[struct{}, struct{}](e)
+}
+
+func (v *focusTrapInertDeferredView) Render(*Window, *Context[focusTrapInertDeferredView]) IntoElement {
+	return NewDiv().SizeFull().
+		Child(NewDiv().H(Px(20)).TrackFocus(v.outside)).
+		Child(NewDiv().FocusTrap().
+			Child(NewDiv().H(Px(20)).TrackFocus(v.dialog1)).
+			Child(&inertTestWrapper{
+				child: NewDeferred(
+					NewDiv().FocusTrap().
+						Child(NewDiv().H(Px(20)).TrackFocus(v.inertDef)),
+				).IntoAnyElement(),
+			}))
+}
+
+func TestFocusTrap_InertDeferredOverlayIgnored(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusTrapInertDeferredView]) *focusTrapInertDeferredView {
+			return &focusTrapInertDeferredView{
+				outside:  cx.FocusHandle().WithTabStop(true),
+				dialog1:  cx.FocusHandle().WithTabStop(true),
+				inertDef: cx.FocusHandle().WithTabStop(true),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		focused := func() FocusID {
+			return cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			})
+		}
+
+		dialog1ID := cx.UpdateR(func(_ *Window, cx *App) FocusID { return view.Read(cx).dialog1.id })
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != dialog1ID {
+			t.Fatalf("first tab = %v, want dialog1 %v", got, dialog1ID)
+		}
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != dialog1ID {
+			t.Fatalf("second tab reached inert deferred overlay: got %v, want dialog1 %v", got, dialog1ID)
+		}
+	})
+}
