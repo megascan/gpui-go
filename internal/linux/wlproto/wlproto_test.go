@@ -286,11 +286,12 @@ func TestWire_RoundTrip(t *testing.T) {
 	}
 	s.send(4, 0, new(wire).u32(uint32(WlKeyboardKeymapFormatXkbV1)).u32(13), int(file.Fd()))
 	_ = file.Close()
-	s.send(4, 1, new(wire).u32(11).u32(7).arr([]byte{30, 0, 0, 0, 31, 0, 0, 0}))
 	dispatch(t, d)
 	if keymapFormat != WlKeyboardKeymapFormatXkbV1 || string(keymap) != "xkb_keymap {}" {
 		t.Fatalf("keymap %d %q", keymapFormat, keymap)
 	}
+	s.send(4, 1, new(wire).u32(11).u32(7).arr([]byte{30, 0, 0, 0, 31, 0, 0, 0}))
+	dispatch(t, d)
 	if enterSurface != surface || !bytes.Equal(enterKeys, []byte{30, 0, 0, 0, 31, 0, 0, 0}) {
 		t.Fatalf("enter %v %v", enterSurface, enterKeys)
 	}
