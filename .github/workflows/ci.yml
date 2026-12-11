@@ -3,13 +3,16 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, dev, feat/port]
+    branches: [main, dev]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * *'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -20,13 +23,256 @@ env:
   GOTOOLCHAIN: local
 
 jobs:
-  test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: linux (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      run_native: ${{ steps.scope.outputs.run_native }}
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Determine native tier scope
+        id: scope
+        run: |
+          if [[ "${{ github.event_name }}" != "pull_request" ]]; then
+            echo "run_native=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "run_native=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only HEAD^1 HEAD)"
+          if echo "$changed" | grep -qvE '^(docs/|.*\.md$)'; then
+            echo "run_native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_native=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: go mod verify
+        env:
+          GOFLAGS: -mod=readonly
+        run: go mod verify
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Install Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev libwayland-client0 libwayland-cursor0 wayland-protocols \
+            weston xcursor-themes \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
+            libvulkan1 libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+            libpipewire-0.3-dev \
+            xvfb dbus dbus-x11
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test (Linux, Xvfb, private bus)
+        env:
+          GPUI_TEST_DISPLAY: '1'
+        run: xvfb-run -a dbus-run-session -- go test ./...
+
+      - name: go test (gpui_profiler)
+        run: go test -tags gpui_profiler .
+
+      - name: go test (Linux, headless Wayland)
+        run: |
+          set -euo pipefail
+          runtime_dir="$(mktemp -d)"
+          chmod 700 "$runtime_dir"
+          weston_pid=""
+          cleanup() {
+            if [[ -n "$weston_pid" ]]; then
+              kill "$weston_pid" 2>/dev/null || true
+              wait "$weston_pid" 2>/dev/null || true
+            fi
+            rm -rf "$runtime_dir"
+          }
+          trap cleanup EXIT
+
+          export XDG_RUNTIME_DIR="$runtime_dir"
+          export WAYLAND_DISPLAY="wayland-ci"
+          export GPUI_TEST_DISPLAY="1"
+
+          weston --backend=headless --socket="$WAYLAND_DISPLAY" --no-config --idle-time=0 >"$runtime_dir/weston.log" 2>&1 &
+          weston_pid=$!
+
+          for _ in $(seq 1 50); do
+            if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+              break
+            fi
+            if ! kill -0 "$weston_pid" 2>/dev/null; then
+              cat "$runtime_dir/weston.log" >&2
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+            echo "weston socket did not appear" >&2
+            cat "$runtime_dir/weston.log" >&2
+            exit 1
+          fi
+
+          dbus-run-session -- go test -v ./platform/linux/wayland/...
+
+      - name: example builds (Linux)
+        run: go build -o /dev/null ./examples/...
+
+      - name: Cross vet and test build
+        run: |
+          for t in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 js/wasm; do
+            echo "== $t"
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./...
+            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go test -c -o /dev/null ./...
+          done
+
+      - name: wasm tests
+        run: |
+          if [ -d platform/web ]; then
+            pkgs=./platform/web/...
+            if [ -d render/wgpu/internal/gpu/webgl2 ]; then pkgs="$pkgs ./render/wgpu/internal/gpu/webgl2/..."; fi
+            GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" $pkgs
+          fi
+
+      - name: web builds, queue, and headless Chromium tests
+        run: |
+          set -euo pipefail
+          GOOS=js GOARCH=wasm go build ./render/... ./platform/web/...
+
+          serve_dir="$(mktemp -d)"
+          server_pid=""
+          cleanup() {
+            if [[ -n "$server_pid" ]]; then
+              kill "$server_pid" 2>/dev/null || true
+              wait "$server_pid" 2>/dev/null || true
+            fi
+            rm -rf "$serve_dir"
+            for _ in $(seq 1 20); do
+              if [[ ! -e examples/web_hello_web/target ]]; then
+                break
+              fi
+              rm -rf examples/web_hello_web/target 2>/dev/null || sleep 0.1
+            done
+          }
+          trap cleanup EXIT
+
+          cp examples/web_hello_web/index.html examples/web_hello_web/gallery.js "$serve_dir/"
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$serve_dir/wasm_exec.js"
+          GOOS=js GOARCH=wasm go build -o "$serve_dir/gpui-web-examples.wasm" ./examples/web_hello_web
+          GOOS=js GOARCH=wasm go build -o "$serve_dir/input.wasm" ./examples/input
+
+          node examples/web_hello_web/test_queue.mjs "$serve_dir/gpui-web-examples.wasm"
+
+          chrome="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+          if [[ -z "$chrome" ]]; then
+            echo "Chrome/Chromium binary not found on PATH" >&2
+            exit 1
+          fi
+
+          port_file="$serve_dir/port"
+          SERVE_DIR="$serve_dir" PORT_FILE="$port_file" node -e '
+            const http = require("node:http");
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const root = process.env.SERVE_DIR;
+            const mime = {
+              ".html": "text/html; charset=utf-8",
+              ".js": "application/javascript; charset=utf-8",
+              ".mjs": "application/javascript; charset=utf-8",
+              ".wasm": "application/wasm",
+              ".ttf": "font/ttf",
+              ".css": "text/css; charset=utf-8",
+            };
+            const server = http.createServer((req, res) => {
+              const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+              const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+              let filePath = path.resolve(root, rel);
+              if (!filePath.startsWith(path.resolve(root) + path.sep) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+                filePath = path.join(root, "index.html");
+              }
+              const ext = path.extname(filePath);
+              res.writeHead(200, { "Content-Type": mime[ext] || "application/octet-stream" });
+              fs.createReadStream(filePath).pipe(res);
+            });
+            server.listen(0, "127.0.0.1", () => {
+              fs.writeFileSync(process.env.PORT_FILE, String(server.address().port));
+            });
+          ' &
+          server_pid=$!
+
+          for _ in $(seq 1 50); do
+            if [[ -s "$port_file" ]]; then
+              break
+            fi
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "local HTTP server exited early" >&2
+              exit 1
+            fi
+            sleep 0.1
+          done
+          if [[ ! -s "$port_file" ]]; then
+            echo "local HTTP server did not start" >&2
+            exit 1
+          fi
+
+          origin="http://127.0.0.1:$(cat "$port_file")"
+          CHROME="$chrome" node examples/web_hello_web/test_http_client.mjs "$origin"
+
+      - name: go generate is reproducible
+        run: |
+          go generate ./...
+          git diff --exit-code
+          test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
+
+      - name: go test -race (non-display packages)
+        run: go test -race $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
+
+      - name: paritycheck
+        run: go run ./internal/cmd/paritycheck -all-done -rescan -lint
+
+      - name: repository hygiene
+        run: test ! -e stubs.go && test ! -e DOCS
+
+      - name: govulncheck (advisory)
+        continue-on-error: true
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        env:
+          GOFLAGS: -mod=readonly
+        with:
+          go-version-input: '1.27.x'
+          check-latest: false
+          cache: false
+          repo-checkout: false
+          go-package: './...'
+
+  macos:
+    name: macos (macos-15)
+    needs: [linux]
+    if: needs.linux.outputs.run_native == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - name: Keep line endings
         run: git config --global core.autocrlf false
@@ -45,23 +291,60 @@ jobs:
           GOFLAGS: -mod=readonly
         run: go mod verify
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: runner.os == 'Linux'
-        with:
-          node-version: '22'
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
 
-      - name: Install Linux packages
-        if: runner.os == 'Linux'
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
+      - name: example builds (macOS)
+        run: go build -o /dev/null ./examples/...
+
+      - name: iOS vet (ios/arm64, iphonesimulator SDK)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libwayland-dev libwayland-client0 wayland-protocols \
-            libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
-            libvulkan1 libvulkan-dev mesa-vulkan-drivers vulkan-tools \
-            libpipewire-0.3-dev \
-            xvfb dbus dbus-x11
+          set -euo pipefail
+          sdk_path="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          clang="$(xcrun --sdk iphonesimulator --find clang)"
+          target="arm64-apple-ios15.0-simulator"
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="$clang" \
+            CGO_CFLAGS="-isysroot $sdk_path -target $target" \
+            CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
+            go vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform
+
+      - name: iOS simulator build
+        run: |
+          set -euo pipefail
+          target_dir="$(mktemp -d)"
+          trap 'rm -rf "$target_dir"' EXIT
+          GPUI_TARGET_DIR="$target_dir" bash examples/ios_ios/build-simulator.sh
+
+  windows:
+    name: windows (windows-2022)
+    needs: [linux]
+    if: needs.linux.outputs.run_native == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: go mod verify
+        env:
+          GOFLAGS: -mod=readonly
+        run: go mod verify
 
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
@@ -70,68 +353,7 @@ jobs:
         run: go vet ./...
 
       - name: go test
-        if: runner.os != 'Linux'
         run: go test ./...
 
-      - name: example builds (macOS, Windows)
-        if: runner.os == 'macOS' || runner.os == 'Windows'
+      - name: example builds (Windows)
         run: go build -o /dev/null ./examples/...
-
-      - name: go test (Linux, Xvfb, private bus)
-        if: runner.os == 'Linux'
-        env:
-          GPUI_TEST_DISPLAY: '1'
-        run: xvfb-run -a dbus-run-session -- go test ./...
-
-      - name: Cross vet and test build
-        if: runner.os == 'Linux'
-        run: |
-          for t in darwin/arm64 windows/amd64 windows/arm64 js/wasm; do
-            echo "== $t"
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./...
-            GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go test -c -o /dev/null ./...
-          done
-
-      - name: wasm tests
-        if: runner.os == 'Linux'
-        run: |
-          if [ -d platform/web ]; then
-            pkgs=./platform/web/...
-            if [ -d render/wgpu/internal/gpu/webgl2 ]; then pkgs="$pkgs ./render/wgpu/internal/gpu/webgl2/..."; fi
-            GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" $pkgs
-          fi
-
-      - name: web example build
-        if: runner.os == 'Linux'
-        run: |
-          if [ -d examples/web_hello_web ]; then
-            GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web
-          fi
-
-      - name: go generate is reproducible
-        if: runner.os == 'Linux'
-        run: |
-          go generate ./...
-          git diff --exit-code
-          test -z "$(git status --porcelain)" || { git status --porcelain; exit 1; }
-
-      - name: go test -race (non-display packages)
-        if: runner.os == 'Linux'
-        run: go test -race $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
-
-      - name: paritycheck
-        if: runner.os == 'Linux'
-        run: go run ./internal/cmd/paritycheck -lint
-
-      - name: govulncheck (advisory)
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-        env:
-          GOFLAGS: -mod=readonly
-        with:
-          go-version-input: '1.27.x'
-          check-latest: false
-          cache: false
-          repo-checkout: false
-          go-package: './...'
