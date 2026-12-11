@@ -51,7 +51,7 @@ Folded: M1-linux-platform, M1-linux-screencap, M1-wayland-window, M3-a11y-atspi-
 ## M4-windows-a11y-node
 
 - YOU: on Windows x64, once M4-windows-a11y wires the adapter, hover a gpui example with Inspect.exe or Accessibility Insights and check the hovered element is found (IRawElementProviderFragmentRoot::ElementProviderFromPoint through the D-WINFLOAT trampoline).
-- YOU: on Windows x64, set a slider's value through Inspect.exe's RangeValue pattern (IRangeValueProvider::SetValue) and check the example receives the new value.
+- CONFIRMED (30f9e72, Windows 11 x64): set a slider's value through Inspect.exe's RangeValue pattern (IRangeValueProvider::SetValue) and check the example receives the new value.
 - YOU: on an ARM64 Windows device (CI has no arm64 runner), repeat both checks and also TextPattern.RangeFromPoint on a text input (UiaPoint is passed in D0/D1 there).
 
 ## M0-exit
@@ -150,7 +150,7 @@ Folded: M1-linux-platform, M1-linux-screencap, M1-wayland-window, M3-a11y-atspi-
 - YOU: on Windows, move a running example between monitors with different scale factors (or change display scaling in Settings): the window rescales without blur or wrong size.
 - YOU: on Windows with Narrator on, `go run ./examples/a11y`: Narrator reads the window, buttons and labels and announces focus changes.
 - YOU: on Windows, `GPUI_TEST_DISPLAY=1 go test ./platform/windows/ ./internal/win/...`: window, DirectX/HLSL and screen-capture tests pass on real hardware.
-- YOU: GitHub Actions is blocked on the account (billing / spending limit). Fix billing, then re-run CI on feat/port so the windows-latest job runs; the Windows packages still need to be committed and pushed by the next exit/CI stage.
+- YOU: GitHub Actions is blocked on the account (billing / spending limit). Fix billing, then re-run CI on feat/port so the windows-latest job runs.
 
 ## ANTIALIAS (feat/default-antialias)
 
