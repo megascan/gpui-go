@@ -1482,6 +1482,24 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if count, ok := i.aria.columnCount.Get(); ok {
 		node.SetColumnCount(count)
 	}
+	if required, ok := i.aria.required.Get(); ok && required {
+		node.SetRequired()
+	}
+	if invalid, ok := i.aria.invalid.Get(); ok {
+		node.SetInvalid(invalid)
+	}
+	if current, ok := i.aria.current.Get(); ok {
+		node.SetAriaCurrent(current)
+	}
+	if busy, ok := i.aria.busy.Get(); ok && busy {
+		node.SetBusy()
+	}
+	if liveAtomic, ok := i.aria.liveAtomic.Get(); ok && liveAtomic {
+		node.SetLiveAtomic()
+	}
+	if sort, ok := i.aria.sortDirection.Get(); ok {
+		node.SetSortDirection(sort)
+	}
 	if len(i.clickListeners) != 0 {
 		node.AddAction(a11y.ActionClick)
 	}
@@ -1491,6 +1509,18 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	for _, entry := range i.a11yActionListeners {
 		node.AddAction(entry.action)
 	}
+}
+
+func (i *Interactivity) a11yPendingRelations() (a11yPendingRelations, bool) {
+	if len(i.aria.labelledBy) == 0 && len(i.aria.describedBy) == 0 && len(i.aria.controls) == 0 && i.aria.errorMessage.IsNone() {
+		return a11yPendingRelations{}, false
+	}
+	return a11yPendingRelations{
+		labelledBy:   i.aria.labelledBy,
+		describedBy:  i.aria.describedBy,
+		controls:     i.aria.controls,
+		errorMessage: i.aria.errorMessage,
+	}, true
 }
 
 // InteractiveElementState is the per-frame state of an interactive element, used for tracking

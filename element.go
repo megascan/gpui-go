@@ -368,13 +368,20 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 					withA11y.WriteA11yInfo(&node)
 					window.a11y.nodeBounds[nodeID] = bounds
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
-					if gpuiutil.DebugAssertions && pushedA11yNode {
-						window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
-							synthetic:      false,
-							view:           a11yViewTypeName(window),
-							elementID:      lastElementIDDebug(globalID),
-							sourceLocation: d.Element.SourceLocation(),
-						})
+					if pushedA11yNode {
+						if interactive, ok := any(d.Element).(InteractiveElement); ok {
+							if rels, ok := interactive.Interactivity().a11yPendingRelations(); ok {
+								window.a11y.nodes.recordPendingRelations(nodeID, rels)
+							}
+						}
+						if gpuiutil.DebugAssertions {
+							window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
+								synthetic:      false,
+								view:           a11yViewTypeName(window),
+								elementID:      lastElementIDDebug(globalID),
+								sourceLocation: d.Element.SourceLocation(),
+							})
+						}
 					}
 				}
 			}
