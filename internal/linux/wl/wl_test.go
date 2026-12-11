@@ -270,3 +270,64 @@ func TestEventQueue_DestroyAfterDisconnectIsNoop(t *testing.T) {
 		t.Fatal("Destroy touched a queue of a disconnected display")
 	}
 }
+
+func TestBuildMessages_TypesPopulated(t *testing.T) {
+	target := &Interface{Name: "test_target", Version: 1}
+	iface := &Interface{
+		Name:    "test_types",
+		Version: 2,
+		Methods: []Message{
+			{Name: "no_args", Signature: "", Since: 1},
+			{Name: "bind", Signature: "usun", Since: 1},
+			{Name: "short_types", Signature: "?osun", Since: 2, Types: []*Interface{target}},
+		},
+		Events: []Message{
+			{Name: "error", Signature: "ous", Since: 1},
+		},
+	}
+	iface.C()
+	c := iface.c
+	if c == nil {
+		t.Fatal("cInterface is nil")
+	}
+	methods := unsafe.Slice(c.methods, c.methodCount)
+
+	if methods[0].types == nil {
+		t.Fatal("zero-arg message has nil types")
+	}
+	if *methods[0].types != nil {
+		t.Fatalf("zero-arg sentinel entry = %v, want nil", *methods[0].types)
+	}
+
+	if methods[1].types == nil {
+		t.Fatal("empty-Types message has nil types")
+	}
+	for j, entry := range unsafe.Slice(methods[1].types, 4) {
+		if entry != nil {
+			t.Fatalf("bind types[%d] = %v, want nil", j, entry)
+		}
+	}
+
+	if methods[2].types == nil {
+		t.Fatal("short-Types message has nil types")
+	}
+	shortTypes := unsafe.Slice(methods[2].types, 4)
+	if shortTypes[0] != target.c || shortTypes[0] == nil {
+		t.Fatalf("short_types types[0] = %v, want %v", shortTypes[0], target.c)
+	}
+	for j := 1; j < 4; j++ {
+		if shortTypes[j] != nil {
+			t.Fatalf("short_types types[%d] = %v, want nil", j, shortTypes[j])
+		}
+	}
+
+	events := unsafe.Slice(c.events, c.eventCount)
+	if events[0].types == nil {
+		t.Fatal("event with empty Types has nil types")
+	}
+	for j, entry := range unsafe.Slice(events[0].types, 3) {
+		if entry != nil {
+			t.Fatalf("error types[%d] = %v, want nil", j, entry)
+		}
+	}
+}
