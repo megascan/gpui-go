@@ -21,7 +21,7 @@ There is no tagged release yet, and the API may still change.
 
 ## Install
 
-Requires Go 1.27.3 or newer.
+Requires Go 1.27.5 or newer.
 
 There are no version tags yet, so track the `dev` branch:
 

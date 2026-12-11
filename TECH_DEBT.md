@@ -8,7 +8,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 |---|---|---|
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
-| GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
+| GO-DIRECTIVE | go.mod | `go 1.27.5` instead of `go 1.27` (security floor for Go 1.27.5 stdlib CVEs) |
 | CI-BILLING | .github | Actions jobs are not started (billing / spending limit, macos-14 runner config) |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
@@ -87,7 +87,7 @@ Go wasm is single-threaded; revisit if Go gains wasm threads.
 
 ## GO-DIRECTIVE
 
-github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line cannot be lower than that; go.mod says `go 1.27.3` rather than the planned `go 1.27`. CI's `1.27.x` satisfies it. Drop when the module moves to a newer Go anyway.
+go.mod declares `go 1.27.5` rather than the planned `go 1.27` as a security floor for seven standard library CVEs fixed in Go 1.27.5 (previously `go 1.27.3`, forced by github.com/xo/okage v0.20.1). CI's `^1.27.5` enforces it. Drop when the module moves to a newer Go anyway.
 
 ## CI-BILLING
 
