@@ -833,11 +833,20 @@ type layoutLine struct {
 	w          float32
 	maxAscent  float32
 	maxDescent float32
-	glyphs     []layoutGlyph
 }
 
-func (l *shapeLine) layout(fontSize float32) layoutLine {
-	var ranges []vlRange
+func (l *shapeLine) glyphCount() int {
+	total := 0
+	for i := range l.spans {
+		for j := range l.spans[i].words {
+			total += len(l.spans[i].words[j].glyphs)
+		}
+	}
+	return total
+}
+
+func (l *shapeLine) layout(fontSize float32, emit func(layoutGlyph)) layoutLine {
+	ranges := make([]vlRange, 0, len(l.spans))
 	var w float32
 	for spanIndex := range l.spans {
 		span := &l.spans[spanIndex]
@@ -867,7 +876,6 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 		x = lineWidth
 	}
 	var y, maxAscent, maxDescent float32
-	var glyphs []layoutGlyph
 	order := reorder(ranges)
 	if l.rtl {
 		slices.Reverse(order)
@@ -881,7 +889,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 						x -= xAdvance
 					}
 					yAdvance := float32(fontSize * glyph.yAdvance)
-					glyphs = append(glyphs, layoutGlyph{
+					emit(layoutGlyph{
 						start:    glyph.start,
 						end:      glyph.end,
 						fontID:   glyph.fontID,
@@ -903,7 +911,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 			}
 		}
 	}
-	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent, glyphs: glyphs}
+	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent}
 }
 
 func commonFallback() []string {
