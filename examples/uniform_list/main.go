@@ -12,12 +12,12 @@ import (
 type UniformListExample struct{}
 
 // Render renders the view.
-func (*UniformListExample) Render(_ *gpui.Window, cx *gpui.Context[UniformListExample]) gpui.IntoElement {
+func (*UniformListExample) Render(_ *gpui.Window, _ *gpui.Context[UniformListExample]) gpui.IntoElement {
 	return gpui.NewDiv().SizeFull().Bg(gpui.Rgb(0xffffff)).Child(
 		gpui.NewUniformList(
 			"entries",
 			50,
-			cx.Processor(func(_ *UniformListExample, visibleRange gpui.Range, _ *gpui.Window, _ *gpui.Context[UniformListExample]) []*gpui.Stateful[*gpui.Div] {
+			func(visibleRange gpui.Range, _ *gpui.Window, _ *gpui.App) []*gpui.Stateful[*gpui.Div] {
 				var items []*gpui.Stateful[*gpui.Div]
 				for ix := visibleRange.Start; ix < visibleRange.End; ix++ {
 					item := ix + 1
@@ -33,7 +33,7 @@ func (*UniformListExample) Render(_ *gpui.Window, cx *gpui.Context[UniformListEx
 					)
 				}
 				return items
-			}),
+			},
 		).HFull(),
 	)
 }

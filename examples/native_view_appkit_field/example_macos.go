@@ -139,6 +139,20 @@ func NewExample(window *gpui.Window, cx *gpui.Context[Example]) *Example {
 	}
 }
 
+// Drop cancels the watch task and releases native view handles.
+func (e *Example) Drop(_ *gpui.App) {
+	if e.watch != nil {
+		e.watch.Cancel()
+	}
+	e.webView.Release()
+	if e.appkitField != nil {
+		e.appkitField.Release()
+	}
+	if e.webViewObject != nil {
+		e.webViewObject.Release()
+	}
+}
+
 func (e *Example) focusAppkitField() {
 	nsWindow := objc.Send[objc.ID](e.appkitField.ID(), objc.Sel("window"))
 	accepted := objc.Send[bool](nsWindow, objc.Sel("makeFirstResponder:"), e.appkitField.ID())
