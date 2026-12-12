@@ -135,6 +135,7 @@ type TextInput struct {
 	scrollToCaret bool
 	targetX       gpui.Option[gpui.Pixels]
 	a11yRuns      []a11yRunEntry
+	a11yCache     *a11yRunCache
 
 	selecting   bool
 	selectMode  selectMode
@@ -504,8 +505,12 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 				})
 		}
 	}
+	if t.a11yCache == nil {
+		t.a11yCache = &a11yRunCache{}
+	}
+	a11yCache := t.a11yCache
 	el = el.A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {
-		buildA11yTextRuns(snap, builder)
+		buildA11yTextRuns(snap, builder, a11yCache)
 	})
 	if t.placeholder != "" {
 		el = el.AriaPlaceholder(gpui.SharedString(t.placeholder))

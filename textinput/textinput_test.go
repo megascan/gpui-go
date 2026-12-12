@@ -903,3 +903,562 @@ func TestTextInput_A11yTextRunsSelectionAndActions(t *testing.T) {
 		check(t, "caret on trailing empty line", hasSel && sel.Focus.Node == children[3] && sel.Focus.CharacterIndex == 0, true)
 	})
 }
+
+func assertA11yRunTreesEqual(t *testing.T, label string, got, want a11y.TreeUpdate) {
+	t.Helper()
+	_, gotInput, gotByID := findInputA11yNode(t, got)
+	_, wantInput, wantByID := findInputA11yNode(t, want)
+
+	gotDir, gotHasDir := gotInput.TextDirection()
+	wantDir, wantHasDir := wantInput.TextDirection()
+	if gotHasDir != wantHasDir || gotDir != wantDir {
+		t.Fatalf("%s: TextDirection got=(%v,%v) want=(%v,%v)", label, gotDir, gotHasDir, wantDir, wantHasDir)
+	}
+	gotSel, gotHasSel := gotInput.TextSelection()
+	wantSel, wantHasSel := wantInput.TextSelection()
+	if gotHasSel != wantHasSel || gotSel != wantSel {
+		t.Fatalf("%s: TextSelection got=(%+v,%v) want=(%+v,%v)", label, gotSel, gotHasSel, wantSel, wantHasSel)
+	}
+
+	gotChildren := gotInput.Children()
+	wantChildren := wantInput.Children()
+	if len(gotChildren) != len(wantChildren) {
+		t.Fatalf("%s: children count got=%d want=%d", label, len(gotChildren), len(wantChildren))
+	}
+	for i := range gotChildren {
+		if gotChildren[i] != wantChildren[i] {
+			t.Fatalf("%s: child[%d] id got=%v want=%v", label, i, gotChildren[i], wantChildren[i])
+		}
+		gn := gotByID[gotChildren[i]]
+		wn := wantByID[wantChildren[i]]
+		if gn == nil || wn == nil {
+			t.Fatalf("%s: child[%d] missing node", label, i)
+		}
+		if gn.Role() != wn.Role() {
+			t.Fatalf("%s: child[%d] role got=%v want=%v", label, i, gn.Role(), wn.Role())
+		}
+		gv, gok := gn.Value()
+		wv, wok := wn.Value()
+		if gok != wok || gv != wv {
+			t.Fatalf("%s: child[%d] value got=(%q,%v) want=(%q,%v)", label, i, gv, gok, wv, wok)
+		}
+		gb, gbok := gn.Bounds()
+		wb, wbok := wn.Bounds()
+		if gbok != wbok || gb != wb {
+			t.Fatalf("%s: child[%d] bounds got=(%+v,%v) want=(%+v,%v)", label, i, gb, gbok, wb, wbok)
+		}
+		if !slicesEqual(gn.CharacterLengths(), wn.CharacterLengths()) {
+			t.Fatalf("%s: child[%d] CharacterLengths mismatch", label, i)
+		}
+		gp, gpok := gn.CharacterPositions()
+		wp, wpok := wn.CharacterPositions()
+		if gpok != wpok || !slicesEqual(gp, wp) {
+			t.Fatalf("%s: child[%d] CharacterPositions mismatch", label, i)
+		}
+		gw, gwok := gn.CharacterWidths()
+		ww, wwok := wn.CharacterWidths()
+		if gwok != wwok || !slicesEqual(gw, ww) {
+			t.Fatalf("%s: child[%d] CharacterWidths mismatch", label, i)
+		}
+		if !slicesEqual(gn.WordStarts(), wn.WordStarts()) {
+			t.Fatalf("%s: child[%d] WordStarts got=%v want=%v", label, i, gn.WordStarts(), wn.WordStarts())
+		}
+		gPrev, gPrevOK := gn.PreviousOnLine()
+		wPrev, wPrevOK := wn.PreviousOnLine()
+		if gPrevOK != wPrevOK || gPrev != wPrev {
+			t.Fatalf("%s: child[%d] PreviousOnLine got=(%v,%v) want=(%v,%v)", label, i, gPrev, gPrevOK, wPrev, wPrevOK)
+		}
+		gNext, gNextOK := gn.NextOnLine()
+		wNext, wNextOK := wn.NextOnLine()
+		if gNextOK != wNextOK || gNext != wNext {
+			t.Fatalf("%s: child[%d] NextOnLine got=(%v,%v) want=(%v,%v)", label, i, gNext, gNextOK, wNext, wNextOK)
+		}
+	}
+}
+
+func slicesEqual[T comparable](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func TestLineXCursor_MatchesXForIndex(t *testing.T) {
+	mono := &gpui.LineLayout{
+		Width: gpui.Px(100),
+		Len:   10,
+		Runs: []gpui.ShapedRun{
+			{
+				Glyphs: []gpui.ShapedGlyph{
+					{Index: 0, Position: gpui.NewPoint(gpui.Px(0), 0)},
+					{Index: 2, Position: gpui.NewPoint(gpui.Px(15), 0)},
+					{Index: 4, Position: gpui.NewPoint(gpui.Px(32), 0)},
+				},
+			},
+			{
+				Glyphs: []gpui.ShapedGlyph{
+					{Index: 4, Position: gpui.NewPoint(gpui.Px(35), 0)},
+					{Index: 7, Position: gpui.NewPoint(gpui.Px(60), 0)},
+					{Index: 9, Position: gpui.NewPoint(gpui.Px(85), 0)},
+				},
+			},
+		},
+	}
+	cur := newLineXCursor(mono)
+	check(t, "monotonic detected", cur.unordered, false)
+	for idx := 0; idx <= 12; idx++ {
+		check(t, "mono forward", cur.xForIndex(idx), mono.XForIndex(idx))
+	}
+	check(t, "mono backward", cur.xForIndex(3), mono.XForIndex(3))
+
+	bidi := &gpui.LineLayout{
+		Width: gpui.Px(90),
+		Len:   8,
+		Runs: []gpui.ShapedRun{
+			{
+				Glyphs: []gpui.ShapedGlyph{
+					{Index: 0, Position: gpui.NewPoint(gpui.Px(0), 0)},
+					{Index: 6, Position: gpui.NewPoint(gpui.Px(20), 0)},
+					{Index: 4, Position: gpui.NewPoint(gpui.Px(40), 0)},
+					{Index: 2, Position: gpui.NewPoint(gpui.Px(60), 0)},
+				},
+			},
+		},
+	}
+	bidiCur := newLineXCursor(bidi)
+	check(t, "bidi detected unordered", bidiCur.unordered, true)
+	for idx := 0; idx <= 10; idx++ {
+		check(t, "bidi exact", bidiCur.xForIndex(idx), bidi.XForIndex(idx))
+	}
+
+	nilCur := newLineXCursor(nil)
+	check(t, "nil layout", nilCur.xForIndex(5), gpui.Pixels(0))
+}
+
+func TestTextInput_A11yEquivalenceAndCache(t *testing.T) {
+	runCases := []struct {
+		name string
+		opts Options
+	}{
+		{
+			name: "single-line",
+			opts: Options{Text: "hello world gpui textinput"},
+		},
+		{
+			name: "soft-wrapped-multiline",
+			opts: Options{
+				Multiline: true,
+				Text:      "one two three four five six seven eight nine ten\nsecond paragraph with more wrapping words here\n",
+				Style: Style{
+					Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
+						return el.W(gpui.Px(90)).H(gpui.Px(120))
+					},
+				},
+			},
+		},
+		{
+			name: "masked",
+			opts: Options{Text: "a👍🏽b secret", Password: true},
+		},
+		{
+			name: "empty",
+			opts: Options{Text: ""},
+		},
+		{
+			name: "multi-chunk",
+			opts: Options{Text: strings.Repeat("word ", 140)},
+		},
+		{
+			name: "rtl-bidi",
+			opts: Options{Text: "hello שלום مرحبا world"},
+		},
+	}
+
+	for _, tcCase := range runCases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			gpui.RunTest(t, func(tc *gpui.TestRun) {
+				f := newFixture(tc, tcCase.opts)
+				defer f.release()
+				f.cx.ActivateA11y()
+				firstUpdate, ok := f.cx.LastA11yTreeUpdate()
+				check(t, "first a11y update", ok, true)
+
+				var cachedBefore []a11y.NodeEntry
+				f.read(func(in *TextInput, _ *host) {
+					if tcCase.opts.Text == "" {
+						if in.a11yCache != nil && in.a11yCache.valid {
+							t.Fatalf("empty text should not populate cache")
+						}
+					} else {
+						if in.a11yCache == nil || !in.a11yCache.valid {
+							t.Fatalf("expected valid a11yCache after first frame")
+						}
+						cachedBefore = in.a11yCache.nodes
+					}
+				})
+
+				f.cx.Executor().AdvanceClock(BlinkInterval)
+				f.cx.RunUntilParked()
+				blinkUpdate, ok := f.cx.LastA11yTreeUpdate()
+				check(t, "blink a11y update", ok, true)
+				assertA11yRunTreesEqual(t, tcCase.name+"/blink", blinkUpdate, firstUpdate)
+
+				if tcCase.opts.Text != "" {
+					f.read(func(in *TextInput, _ *host) {
+						if len(in.a11yCache.nodes) == 0 || &in.a11yCache.nodes[0] != &cachedBefore[0] {
+							t.Fatalf("expected cache hit on blink frame to preserve cached node slice")
+						}
+					})
+				}
+
+				var snap frameSnapshot
+				f.cx.Update(func(window *gpui.Window, cx *gpui.App) {
+					in := f.input(cx)
+					display, dmap := buildDisplay(in.model.Text(), in.mask)
+					snap = frameSnapshot{
+						ok:           true,
+						multiline:    in.multiline,
+						rawText:      in.model.Text(),
+						displayText:  display,
+						dmap:         dmap,
+						line:         in.line,
+						wrappedLines: in.wrappedLines,
+						visLines:     in.visLines,
+						lineHeight:   in.lineHeight,
+						bounds:       in.textBounds,
+						scroll:       in.scroll,
+						scrollY:      in.scrollY,
+						scaleFactor:  window.ScaleFactor(),
+						anchor:       in.model.Anchor(),
+						head:         in.model.Head(),
+					}
+				})
+
+				_, inputNode, byID := findInputA11yNode(t, blinkUpdate)
+				if tcCase.opts.Text != "" && !tcCase.opts.Multiline && snap.line.LineLayout != nil {
+					scale := snap.scaleFactor
+					if scale <= 0 {
+						scale = 1
+					}
+					starts := splitA11yChars(snap.displayText)
+					charIdx := 0
+					for _, childID := range inputNode.Children() {
+						rn := byID[childID]
+						pos, _ := rn.CharacterPositions()
+						widths, _ := rn.CharacterWidths()
+						baseX := snap.line.XForIndex(starts[charIdx])
+						for i := range pos {
+							ds := starts[charIdx]
+							de := len(snap.displayText)
+							if charIdx+1 < len(starts) {
+								de = starts[charIdx+1]
+							}
+							x0 := snap.line.XForIndex(ds)
+							x1 := snap.line.XForIndex(de)
+							if x1 < x0 {
+								x1 = x0
+							}
+							wantPos := float32(x0-baseX) * scale
+							wantW := float32(x1-x0) * scale
+							if pos[i] != wantPos || widths[i] != wantW {
+								t.Fatalf("%s: char %d metric mismatch got=(%v,%v) want=(%v,%v)", tcCase.name, charIdx, pos[i], widths[i], wantPos, wantW)
+							}
+							charIdx++
+						}
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestTextInput_A11yCacheSelectionOnlyAndEdgeCases(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newFixture(tc, Options{Text: "alpha beta gamma"})
+		defer f.release()
+		f.cx.ActivateA11y()
+		firstUpdate, ok := f.cx.LastA11yTreeUpdate()
+		check(t, "initial update", ok, true)
+		inputID, firstNode, _ := findInputA11yNode(t, firstUpdate)
+		runID := firstNode.Children()[0]
+
+		var cachedNodes []a11y.NodeEntry
+		f.read(func(in *TextInput, _ *host) {
+			check(t, "cache populated", in.a11yCache != nil && in.a11yCache.valid, true)
+			cachedNodes = in.a11yCache.nodes
+		})
+
+		f.cx.SimulateKeystrokes("shift-left shift-left shift-left")
+		selUpdate, ok := f.cx.LastA11yTreeUpdate()
+		check(t, "selection update", ok, true)
+		_, selNode, _ := findInputA11yNode(t, selUpdate)
+		sel, hasSel := selNode.TextSelection()
+		check(t, "selection updated on cache hit", hasSel && sel.Anchor.Node == runID && sel.Anchor.CharacterIndex == 16 && sel.Focus.CharacterIndex == 13, true)
+		f.read(func(in *TextInput, _ *host) {
+			if len(in.a11yCache.nodes) == 0 || &in.a11yCache.nodes[0] != &cachedNodes[0] {
+				t.Fatalf("expected cache hit on selection-only frame")
+			}
+		})
+
+		f.cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionSetTextSelection,
+			TargetNode: inputID,
+			TargetTree: a11y.TreeIDRoot(),
+			Data: a11y.ActionDataSetTextSelection(a11y.TextSelection{
+				Anchor: a11y.TextPosition{Node: runID, CharacterIndex: 6},
+				Focus:  a11y.TextPosition{Node: runID, CharacterIndex: 10},
+			}),
+		})
+		a, h := f.selection()
+		check(t, "a11y selection after cache hit anchor", a, 6)
+		check(t, "a11y selection after cache hit head", h, 10)
+	})
+
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newFixture(tc, Options{Text: "a👍🏽b", Password: true})
+		defer f.release()
+		f.cx.ActivateA11y()
+		f.read(func(in *TextInput, _ *host) {
+			check(t, "emoji masked raw offsets", slicesEqual(in.a11yRuns[0].charRawOffsets, []int{0, 1, len("a👍🏽"), len("a👍🏽b")}), true)
+		})
+		f.cx.Update(func(_ *gpui.Window, cx *gpui.App) {
+			f.host(cx).input.Update(cx, func(in *TextInput, cx *gpui.Context[TextInput]) {
+				in.SetText("abc", cx)
+			})
+		})
+		f.cx.RunUntilParked()
+		f.read(func(in *TextInput, _ *host) {
+			check(t, "ascii masked raw offsets updated", slicesEqual(in.a11yRuns[0].charRawOffsets, []int{0, 1, 2, 3}), true)
+		})
+	})
+
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		cache := &a11yRunCache{}
+		hostID := "host-a"
+		var snap *frameSnapshot
+		view, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[a11yBenchHost]) *a11yBenchHost {
+			return &a11yBenchHost{
+				id: func() string { return hostID },
+				run: func(builder *gpui.A11ySubtreeBuilder) {
+					if snap != nil {
+						buildA11yTextRuns(snap, builder, cache)
+					}
+				},
+			}
+		})
+		defer view.Release()
+		vcx.RunUntilParked()
+		vcx.ActivateA11y()
+
+		monoLayout := &gpui.LineLayout{
+			Width: gpui.Px(30),
+			Len:   3,
+			Runs: []gpui.ShapedRun{{
+				Glyphs: []gpui.ShapedGlyph{
+					{Index: 0, Position: gpui.NewPoint(gpui.Px(0), 0)},
+					{Index: 1, Position: gpui.NewPoint(gpui.Px(10), 0)},
+					{Index: 2, Position: gpui.NewPoint(gpui.Px(20), 0)},
+				},
+			}},
+		}
+		snap = &frameSnapshot{
+			ok:          true,
+			rawText:     "abc",
+			displayText: "abc",
+			dmap:        displayMap{rawLen: 3, dispLen: 3},
+			line:        gpui.ShapedLine{LineLayout: monoLayout, Text: "abc"},
+			lineHeight:  gpui.Px(16),
+			bounds:      gpui.NewBounds(gpui.NewPoint(gpui.Px(0), gpui.Px(0)), gpui.NewSize(gpui.Px(100), gpui.Px(20))),
+			scaleFactor: 1,
+		}
+		vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+			window.Refresh()
+			cx.RefreshWindows()
+		})
+		check(t, "cache valid on host-a", cache.valid, true)
+		firstID := cache.key.firstID
+
+		hostID = "host-b"
+		vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+			window.Refresh()
+			cx.RefreshWindows()
+		})
+		check(t, "cache valid on host-b", cache.valid, true)
+		if cache.key.firstID == firstID {
+			t.Fatalf("expected firstID to change when parent ID changed")
+		}
+
+		snap = &frameSnapshot{
+			ok:           true,
+			multiline:    true,
+			rawText:      "abc",
+			displayText:  "abc",
+			dmap:         displayMap{rawLen: 3, dispLen: 3},
+			wrappedLines: []gpui.WrappedLine{{WrappedLineLayout: &gpui.WrappedLineLayout{UnwrappedLayout: nil}}},
+			visLines:     []visualLine{{paraIdx: 0, dispStart: 0, dispEnd: 3, localStart: 0, localEnd: 3}},
+			lineHeight:   gpui.Px(16),
+			bounds:       gpui.NewBounds(gpui.NewPoint(gpui.Px(0), gpui.Px(0)), gpui.NewSize(gpui.Px(100), gpui.Px(20))),
+			scaleFactor:  1,
+		}
+		vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+			window.Refresh()
+			cx.RefreshWindows()
+		})
+		check(t, "nil UnwrappedLayout invalidates cache", cache.valid, false)
+	})
+}
+
+type a11yBenchHost struct {
+	id  func() string
+	run func(builder *gpui.A11ySubtreeBuilder)
+}
+
+func (h *a11yBenchHost) Render(_ *gpui.Window, _ *gpui.Context[a11yBenchHost]) gpui.IntoElement {
+	elemID := "bench-a11y-host"
+	if h.id != nil {
+		elemID = h.id()
+	}
+	return gpui.NewDiv().
+		ID(gpui.NewElementID(elemID)).
+		Role(a11y.RoleTextInput).
+		SizeFull().
+		A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {
+			if h.run != nil {
+				h.run(builder)
+			}
+		})
+}
+
+func makeBenchText(n int) string {
+	const word = "alpha beta gamma delta epsilon zeta eta theta "
+	var b strings.Builder
+	b.Grow(n)
+	for b.Len() < n {
+		rem := n - b.Len()
+		if rem >= len(word) {
+			b.WriteString(word)
+		} else {
+			b.WriteString(word[:rem])
+		}
+	}
+	return b.String()
+}
+
+func captureFrameSnapshot(b *testing.B, opts Options) (*gpui.TestAppContext, *gpui.VisualTestContext, gpui.Entity[host], *frameSnapshot) {
+	b.Helper()
+	dispatcher := gpui.NewTestDispatcher(0)
+	tcx := gpui.TestAppContextBuild(dispatcher, gpui.None[string]())
+	view, vcx := tcx.AddWindowView(func(_ *gpui.Window, cx *gpui.Context[host]) *host {
+		input := cx.New(func(cx *gpui.Context[TextInput]) *TextInput { return New(cx, opts) })
+		return &host{input: input}
+	})
+	vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+		view.Read(cx).input.Read(cx).Focus(window, cx)
+	})
+	vcx.RunUntilParked()
+	vcx.ActivateA11y()
+
+	var snap frameSnapshot
+	vcx.Update(func(window *gpui.Window, cx *gpui.App) {
+		in := view.Read(cx).input.Read(cx)
+		display, dmap := buildDisplay(in.model.Text(), in.mask)
+		snap = frameSnapshot{
+			ok:           true,
+			multiline:    in.multiline,
+			rawText:      in.model.Text(),
+			displayText:  display,
+			dmap:         dmap,
+			line:         in.line,
+			wrappedLines: in.wrappedLines,
+			visLines:     in.visLines,
+			lineHeight:   in.lineHeight,
+			bounds:       in.textBounds,
+			scroll:       in.scroll,
+			scrollY:      in.scrollY,
+			contentW:     in.contentW,
+			contentH:     in.contentH,
+			scaleFactor:  window.ScaleFactor(),
+			anchor:       in.model.Anchor(),
+			head:         in.model.Head(),
+		}
+	})
+	return tcx, vcx, view, &snap
+}
+
+func BenchmarkBuildA11yTextRuns(b *testing.B) {
+	cases := []struct {
+		name      string
+		chars     int
+		multiline bool
+	}{
+		{name: "SingleLine_4000", chars: 4000, multiline: false},
+		{name: "SingleLine_16000", chars: 16000, multiline: false},
+		{name: "MultilineWrapped_4000", chars: 4000, multiline: true},
+		{name: "MultilineWrapped_16000", chars: 16000, multiline: true},
+	}
+
+	for _, tc := range cases {
+		for _, cached := range []bool{false, true} {
+			mode := "Cold"
+			if cached {
+				mode = "Cached"
+			}
+			b.Run(tc.name+"/"+mode, func(b *testing.B) {
+				opts := Options{
+					Text:      makeBenchText(tc.chars),
+					Multiline: tc.multiline,
+				}
+				if tc.multiline {
+					opts.Style = Style{
+						Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
+							return el.W(gpui.Px(320)).H(gpui.Px(200))
+						},
+					}
+				}
+				tcx, _, view, snap := captureFrameSnapshot(b, opts)
+				benchView, benchVCX := tcx.AddWindowView(func(_ *gpui.Window, _ *gpui.Context[a11yBenchHost]) *a11yBenchHost {
+					return &a11yBenchHost{}
+				})
+				benchVCX.RunUntilParked()
+				benchVCX.ActivateA11y()
+				defer func() {
+					benchView.Release()
+					view.Release()
+					tcx.Update(func(cx *gpui.App) { cx.Quit() })
+					tcx.RunUntilParked()
+				}()
+
+				var cache *a11yRunCache
+				if cached {
+					cache = &a11yRunCache{}
+				}
+				benchVCX.Update(func(_ *gpui.Window, cx *gpui.App) {
+					benchView.Update(cx, func(h *a11yBenchHost, _ *gpui.Context[a11yBenchHost]) {
+						h.run = func(builder *gpui.A11ySubtreeBuilder) {
+							buildA11yTextRuns(snap, builder, cache)
+						}
+					})
+				})
+				if cached {
+					benchVCX.Update(func(window *gpui.Window, cx *gpui.App) {
+						window.Refresh()
+						cx.RefreshWindows()
+					})
+				}
+				b.ResetTimer()
+				for range b.N {
+					benchVCX.Update(func(window *gpui.Window, cx *gpui.App) {
+						window.Refresh()
+						cx.RefreshWindows()
+					})
+				}
+				b.StopTimer()
+			})
+		}
+	}
+}
