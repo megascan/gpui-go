@@ -36,6 +36,7 @@ type trackedWindow struct {
 	handle         SafeHwnd
 	frameSignal    *gpui.PlatformFrameSignal
 	frameRequested *atomic.Bool
+	inner          *WindowsWindowInner
 }
 
 func (w *trackedWindow) asRaw() HWND {
@@ -62,7 +63,8 @@ type WindowsPlatform struct {
 	inner                     *windowsPlatformInner
 	rawWindowHandles          *trackedWindows
 	initialWindowing          gpui.Option[gpui.WindowingRequest]
-	vsyncStop                 *atomic.Bool
+	vsyncStop                 chan struct{}
+	vsyncDone                 chan struct{}
 	cloakHook                 win32.HWINEVENTHOOK
 	headless                  bool
 	icon                      win32.HICON
@@ -89,6 +91,65 @@ type windowsPlatformInner struct {
 	validationNumber uintptr
 	mainReceiver     *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
 	dispatcher       *WindowsDispatcher
+	pendingDevicesMu sync.Mutex
+	pendingDevices   []*DirectXDevices
+}
+
+var (
+	oleUninitializeFn               = com.OleUninitialize
+	unhookWinEventFn                = win32.UnhookWinEvent
+	unregisterSuspendResumeNotifyFn = win32.UnregisterSuspendResumeNotification
+	unregisterPowerSettingNotifyFn  = win32.UnregisterPowerSettingNotification
+	newDirectXDevicesFn             = NewDirectXDevices
+	cloneDirectXDevicesFn           = func(d *DirectXDevices) *DirectXDevices { return d.Clone() }
+	releaseDirectXDevicesFn         = func(d *DirectXDevices) { d.Release() }
+	checkDeviceLostFn               = checkDeviceLost
+	newVSyncProviderFn              = NewVSyncProvider
+	gpuDeviceLostInitialDelay       = 350 * time.Millisecond
+	gpuDeviceLostRedrawDelay        = 200 * time.Millisecond
+	windowHandleDeviceLostFn        = func(w *WindowsWindowInner, d *DirectXDevices) { w.handleDeviceLostDevices(d) }
+	windowForceRedrawFn             = func(w *WindowsWindowInner, hwnd HWND) { w.drawWindow(hwnd, true) }
+)
+
+func (i *windowsPlatformInner) trackPendingDevices(devices *DirectXDevices) {
+	if i == nil || devices == nil {
+		return
+	}
+	i.pendingDevicesMu.Lock()
+	i.pendingDevices = append(i.pendingDevices, devices)
+	i.pendingDevicesMu.Unlock()
+}
+
+func (i *windowsPlatformInner) releasePendingDevices(devices *DirectXDevices) {
+	if devices == nil {
+		return
+	}
+	if i == nil {
+		releaseDirectXDevicesFn(devices)
+		return
+	}
+	i.pendingDevicesMu.Lock()
+	idx := slices.Index(i.pendingDevices, devices)
+	if idx >= 0 {
+		i.pendingDevices = slices.Delete(i.pendingDevices, idx, idx+1)
+	}
+	i.pendingDevicesMu.Unlock()
+	if idx >= 0 {
+		releaseDirectXDevicesFn(devices)
+	}
+}
+
+func (i *windowsPlatformInner) releaseAllPendingDevices() {
+	if i == nil {
+		return
+	}
+	i.pendingDevicesMu.Lock()
+	pending := i.pendingDevices
+	i.pendingDevices = nil
+	i.pendingDevicesMu.Unlock()
+	for _, devices := range pending {
+		releaseDirectXDevicesFn(devices)
+	}
 }
 
 // WindowsPlatformState is the platform state the platform window procedure mutates.
@@ -433,63 +494,98 @@ func (p *WindowsPlatform) attachGPU() error {
 	return nil
 }
 
-func (p *WindowsPlatform) detachGPU() {
-	if stop := p.vsyncStop; stop != nil {
-		p.vsyncStop = nil
-		stop.Store(true)
-		p.rawWindowHandles.wakeVsync()
+func (p *WindowsPlatform) stopVsyncThread() {
+	stop := p.vsyncStop
+	done := p.vsyncDone
+	p.vsyncStop = nil
+	p.vsyncDone = nil
+	if stop != nil {
+		close(stop)
+		if p.rawWindowHandles != nil {
+			p.rawWindowHandles.wakeVsync()
+		}
 	}
-	p.inner.state.vsyncDevices = nil
+	if done != nil {
+		<-done
+	}
+	if p.inner != nil {
+		p.inner.state.vsyncDevices = nil
+	}
+}
+
+func (p *WindowsPlatform) detachGPU() {
+	p.stopVsyncThread()
+	if p.inner == nil {
+		return
+	}
+	p.inner.releaseAllPendingDevices()
 	devices := p.inner.state.directxDevices
 	p.inner.state.directxDevices = nil
 	if devices != nil {
-		devices.Release()
+		releaseDirectXDevicesFn(devices)
 	}
 }
 
 func (p *WindowsPlatform) beginVsyncThread() {
-	if p.inner.state.directxDevices == nil {
+	if p.inner == nil || p.inner.state.directxDevices == nil {
 		return
 	}
-	directxDevice := p.inner.state.directxDevices.Clone()
-	stop := &atomic.Bool{}
+	p.stopVsyncThread()
+	directxDevice := cloneDirectXDevicesFn(p.inner.state.directxDevices)
+	stop := make(chan struct{})
+	done := make(chan struct{})
 	p.vsyncStop = stop
+	p.vsyncDone = done
 	p.inner.state.vsyncDevices = directxDevice
-	platformWindow := SafeHwndFrom(p.handle)
-	validationNumber := p.inner.validationNumber
+	inner := p.inner
+	foregroundExecutor := p.foregroundExecutor
 	allWindows := p.rawWindowHandles
 	invalidateDevices := p.invalidateDevices
 
 	go func() {
-		defer directxDevice.Release()
-		vsyncProvider := NewVSyncProvider()
+		defer close(done)
+		defer releaseDirectXDevicesFn(directxDevice)
+		vsyncProvider := newVSyncProviderFn()
 		idle := false
 		for {
 			if idle {
-				<-allWindows.wake
-				if stop.Load() || allWindows.dropped.Load() {
+				select {
+				case <-allWindows.wake:
+				case <-stop:
+					return
+				}
+				if isCanceled(stop) || allWindows.dropped.Load() {
 					break
 				}
 			}
 			idle = true
 			signalSource := vsyncProvider.WaitForVsync()
 			signalAt, hasSignal := gpui.PlatformFrameSignalCapture(scheduler.InstantNow)
-			if stop.Load() {
+			if isCanceled(stop) || allWindows.dropped.Load() {
 				break
 			}
-			if checkDeviceLost(directxDevice.Device) || invalidateDevices.Swap(false) {
-				if err := handleGpuDeviceLost(directxDevice, platformWindow.AsRaw(), validationNumber, allWindows, stop); err != nil {
+			if checkDeviceLostFn(directxDevice.Device) || invalidateDevices.Swap(false) {
+				if err := handleGpuDeviceLost(directxDevice, inner, foregroundExecutor, allWindows, stop); err != nil {
+					if isCanceled(stop) || allWindows.dropped.Load() {
+						break
+					}
 					slog.Error(fmt.Sprintf("Device lost: %v", err))
 					invalidateDevices.Store(true)
 					idle = false
 					continue
 				}
+				if isCanceled(stop) || allWindows.dropped.Load() {
+					break
+				}
 			}
-			if allWindows.dropped.Load() {
+			if isCanceled(stop) || allWindows.dropped.Load() {
 				break
 			}
 			allWindows.mu.RLock()
 			for i := range allWindows.windows {
+				if isCanceled(stop) || allWindows.dropped.Load() {
+					break
+				}
 				hwnd := &allWindows.windows[i]
 				if !isWindowShown(hwnd.asRaw()) {
 					hwnd.frameSignal.Take()
@@ -807,6 +903,7 @@ func (p *WindowsPlatform) OpenWindow(handle gpui.AnyWindowHandle, options gpui.W
 		handle:         SafeHwndFrom(hwnd),
 		frameSignal:    window.inner.state.frameSignal,
 		frameRequested: window.inner.state.frameRequested,
+		inner:          window.inner,
 	})
 	p.rawWindowHandles.mu.Unlock()
 	if window.inner.state.frameRequested.Load() {
@@ -1211,40 +1308,70 @@ func (p *WindowsPlatform) UpdateJumpList(menus []gpui.MenuItem, entries [][]stri
 	return p.updateJumpList(menus, entries)
 }
 
+func (p *WindowsPlatform) finalizeTrackedWindows() {
+	if p.rawWindowHandles == nil {
+		return
+	}
+	p.rawWindowHandles.mu.Lock()
+	remaining := p.rawWindowHandles.windows
+	p.rawWindowHandles.windows = nil
+	p.rawWindowHandles.mu.Unlock()
+	for i := range remaining {
+		inner := remaining[i].inner
+		if inner == nil {
+			inner, _ = windowFromHwnd(remaining[i].asRaw())
+		}
+		if inner != nil {
+			inner.closeForPlatformShutdown()
+		}
+	}
+}
+
 // Close is the platform's drop: it stops vsync, unregisters power notifications, destroys the
-// platform window and uninitializes OLE. It is idempotent.
+// platform window, closes the dispatcher, finalizes remaining windows, releases COM objects,
+// and uninitializes OLE. It is idempotent.
 func (p *WindowsPlatform) Close() {
 	if p.closed {
 		return
 	}
 	p.closed = true
-	if stop := p.vsyncStop; stop != nil {
-		p.vsyncStop = nil
-		stop.Store(true)
-		p.rawWindowHandles.wakeVsync()
-	}
+	p.stopVsyncThread()
 	if hook := p.cloakHook; hook != 0 {
 		p.cloakHook = 0
-		gpuiutil.LogErr(win32.UnhookWinEvent(hook))
+		gpuiutil.LogErr(unhookWinEventFn(hook))
 	}
-	p.inner.state.vsyncDevices = nil
 	if notification, ok := p.suspendResumeNotification.Take().Get(); ok {
-		gpuiutil.LogErr(win32.UnregisterSuspendResumeNotification(notification))
+		gpuiutil.LogErr(unregisterSuspendResumeNotifyFn(notification))
 	}
 	if notification, ok := p.powerSavingNotification.Take().Get(); ok {
-		gpuiutil.LogErr(win32.UnregisterPowerSettingNotification(notification))
+		gpuiutil.LogErr(unregisterPowerSettingNotifyFn(notification))
 	}
-	if err := win32.DestroyWindow(p.handle); err != nil {
-		gpuiutil.LogErr(fmt.Errorf("Destroying platform window: %w", err))
+	if p.handle != 0 {
+		if err := destroyWindowFn(p.handle); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("Destroying platform window: %w", err))
+		}
+		p.handle = 0
 	}
-	p.rawWindowHandles.dropped.Store(true)
-	p.rawWindowHandles.wakeVsync()
-	com.OleUninitialize()
-	if devices := p.inner.state.directxDevices; devices != nil {
-		p.inner.state.directxDevices = nil
-		devices.Release()
+	if p.rawWindowHandles != nil {
+		p.rawWindowHandles.dropped.Store(true)
+		p.rawWindowHandles.wakeVsync()
 	}
-	p.inner.mainReceiver.Close()
+	if p.inner != nil {
+		if p.inner.dispatcher != nil {
+			p.inner.dispatcher.Close()
+		}
+		if p.inner.mainReceiver != nil {
+			p.inner.mainReceiver.Close()
+		}
+	}
+	p.finalizeTrackedWindows()
+	if p.inner != nil {
+		p.inner.releaseAllPendingDevices()
+		if devices := p.inner.state.directxDevices; devices != nil {
+			p.inner.state.directxDevices = nil
+			releaseDirectXDevicesFn(devices)
+		}
+	}
 	if closer, ok := p.textSystem.(interface{ Close() }); ok {
 		closer.Close()
 	}
@@ -1252,6 +1379,7 @@ func (p *WindowsPlatform) Close() {
 		p.dropTargetHelper.Release()
 		p.dropTargetHelper = nil
 	}
+	oleUninitializeFn()
 }
 
 func newWindowsPlatformInner(context *platformWindowCreateContext) (*windowsPlatformInner, error) {
@@ -1544,15 +1672,43 @@ func (i *windowsPlatformInner) handlePowerBroadcast(wparam win32.WPARAM, lparam 
 	return gpui.Some[uintptr](1)
 }
 
+func (i *windowsPlatformInner) liveWindowFromTracked(tracked trackedWindow) (*WindowsWindowInner, bool) {
+	if i == nil || i.rawWindowHandles == nil || i.rawWindowHandles.dropped.Load() {
+		return nil, false
+	}
+	i.rawWindowHandles.mu.RLock()
+	found := false
+	var inner *WindowsWindowInner
+	for j := range i.rawWindowHandles.windows {
+		if i.rawWindowHandles.windows[j].asRaw() == tracked.asRaw() {
+			found = true
+			inner = i.rawWindowHandles.windows[j].inner
+			break
+		}
+	}
+	i.rawWindowHandles.mu.RUnlock()
+	if !found {
+		return nil, false
+	}
+	if inner != nil {
+		return inner, true
+	}
+	return windowFromHwnd(tracked.asRaw())
+}
+
+func (i *windowsPlatformInner) handleDeviceLostDevices(directxDevices *DirectXDevices) {
+	if current := i.state.directxDevices; current != nil {
+		i.state.directxDevices = cloneDirectXDevicesFn(directxDevices)
+		releaseDirectXDevicesFn(current)
+	}
+}
+
 func (i *windowsPlatformInner) handleDeviceLost(lparam win32.LPARAM) gpui.Option[uintptr] {
 	directxDevices := lparamPtr[DirectXDevices](lparam)
 	if directxDevices != i.state.vsyncDevices {
 		return gpui.Some[uintptr](1)
 	}
-	if current := i.state.directxDevices; current != nil {
-		i.state.directxDevices = directxDevices.Clone()
-		current.Release()
-	}
+	i.handleDeviceLostDevices(directxDevices)
 	return gpui.Some[uintptr](0)
 }
 
@@ -1836,6 +1992,9 @@ func shouldAutoHideScrollbars() (bool, error) {
 }
 
 func checkDeviceLost(device *d3d.ID3D11Device) bool {
+	if device == nil {
+		return false
+	}
 	if err := device.GetDeviceRemovedReason(); err != nil {
 		slog.Error(fmt.Sprintf("DirectX device lost detected: %v", err))
 		return true
@@ -1866,45 +2025,100 @@ func isWindowStationVisible() bool {
 	return err == nil && flags.DwFlags&win32.WSF_VISIBLE != 0
 }
 
-func handleGpuDeviceLost(directxDevices *DirectXDevices, platformWindow HWND, validationNumber uintptr, allWindows *trackedWindows, stop *atomic.Bool) error {
-	time.Sleep(350 * time.Millisecond)
+func handleGpuDeviceLost(
+	directxDevices *DirectXDevices,
+	inner *windowsPlatformInner,
+	foregroundExecutor gpui.ForegroundExecutor,
+	allWindows *trackedWindows,
+	stop <-chan struct{},
+) error {
+	if isCanceled(stop) || allWindows.dropped.Load() {
+		return nil
+	}
+	if !sleepOrCancel(gpuDeviceLostInitialDelay, stop) {
+		return nil
+	}
+	if isCanceled(stop) || allWindows.dropped.Load() {
+		return nil
+	}
 
-	recovered, err := tryToRecoverFromDeviceLost(func() (*DirectXDevices, error) {
-		devices, err := NewDirectXDevices()
+	recovered, err := tryToRecoverFromDeviceLostCancelable(stop, func() (*DirectXDevices, error) {
+		devices, err := newDirectXDevicesFn()
 		if err != nil {
 			return nil, fmt.Errorf("Failed to recreate new DirectX devices after device lost: %w", err)
 		}
 		return devices, nil
 	})
 	if err != nil {
+		if errors.Is(err, errVsyncStopped) || isCanceled(stop) || allWindows.dropped.Load() {
+			return nil
+		}
 		return err
 	}
-	directxDevices.Release()
+	if isCanceled(stop) || allWindows.dropped.Load() {
+		releaseDirectXDevicesFn(recovered)
+		return nil
+	}
+	releaseDirectXDevicesFn(directxDevices)
 	*directxDevices = *recovered
 	slog.Info("DirectX devices successfully recreated.")
 
-	lparam := win32.LPARAM(uintptr(unsafe.Pointer(directxDevices)))
-	if win32.SendMessageW(platformWindow, WM_GPUI_GPU_DEVICE_LOST, win32.WPARAM(validationNumber), lparam) != 0 {
-		runtime.KeepAlive(directxDevices)
+	if isCanceled(stop) || allWindows.dropped.Load() {
 		return nil
 	}
 
-	if !allWindows.dropped.Load() {
+	handoff := cloneDirectXDevicesFn(directxDevices)
+	inner.trackPendingDevices(handoff)
+	foregroundExecutor.DispatchCallback(func() {
+		defer inner.releasePendingDevices(handoff)
+		if allWindows.dropped.Load() || isCanceled(stop) || inner == nil || inner.state.vsyncDevices != directxDevices {
+			return
+		}
+		inner.handleDeviceLostDevices(handoff)
 		allWindows.mu.RLock()
 		windows := slices.Clone(allWindows.windows)
 		allWindows.mu.RUnlock()
 		for i := range windows {
-			if stop.Load() {
+			if allWindows.dropped.Load() || isCanceled(stop) {
 				break
 			}
-			win32.SendMessageW(windows[i].asRaw(), WM_GPUI_GPU_DEVICE_LOST, win32.WPARAM(validationNumber), lparam)
+			win, ok := inner.liveWindowFromTracked(windows[i])
+			if !ok || win.state.released || win.state.destroyed || win.state.rendererDestroyed {
+				continue
+			}
+			windowHandleDeviceLostFn(win, handoff)
 		}
-		time.Sleep(200 * time.Millisecond)
-		for i := range windows {
-			win32.SendMessageW(windows[i].asRaw(), WM_GPUI_FORCE_UPDATE_WINDOW, win32.WPARAM(validationNumber), 0)
-		}
+	})
+
+	if isCanceled(stop) || allWindows.dropped.Load() {
+		return nil
 	}
-	runtime.KeepAlive(directxDevices)
+	if !sleepOrCancel(gpuDeviceLostRedrawDelay, stop) {
+		return nil
+	}
+	if isCanceled(stop) || allWindows.dropped.Load() {
+		return nil
+	}
+
+	foregroundExecutor.DispatchCallback(func() {
+		if allWindows.dropped.Load() || isCanceled(stop) || inner == nil || inner.state.vsyncDevices != directxDevices {
+			return
+		}
+		allWindows.mu.RLock()
+		windows := slices.Clone(allWindows.windows)
+		allWindows.mu.RUnlock()
+		for i := range windows {
+			if allWindows.dropped.Load() || isCanceled(stop) {
+				break
+			}
+			win, ok := inner.liveWindowFromTracked(windows[i])
+			if !ok || win.state.released || win.state.destroyed || win.state.rendererDestroyed {
+				continue
+			}
+			windowForceRedrawFn(win, windows[i].asRaw())
+		}
+	})
+
 	return nil
 }
 
