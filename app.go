@@ -1372,6 +1372,15 @@ func (cx *App) Shutdown() {
 	}
 
 	cx.dropWindows()
+	releaseActiveDrag(cx.activeDrag.Take())
+	if drag, ok := cx.platformOwnedDrag.Take().Get(); ok {
+		if suspended, ok := drag.state.(platformOwnedDragStateSuspended); ok {
+			suspended.drag.View.Release()
+		}
+	}
+	if cx.loadingAssets != nil {
+		cx.loadingAssets.clear(cx)
+	}
 	clear(cx.windowHandles)
 	cx.flushEffects()
 	cx.quitting = true

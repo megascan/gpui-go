@@ -356,3 +356,69 @@ func TestApp_RestartPreservesPathAndArguments(t *testing.T) {
 		})
 	})
 }
+
+func TestApp_ShutdownReleasesDragsAndLoadingAssets(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		var (
+			weakActiveDrag   WeakEntity[windowTestEmptyView]
+			weakPlatformDrag WeakEntity[windowTestEmptyView]
+		)
+		sender, receiver := scheduler.Oneshot[testLoadResult]()
+		inFlight := newTestAssetSource(91, receiver)
+
+		cx.Update(func(cx *App) {
+			activeView := cx.New(func(*Context[windowTestEmptyView]) *windowTestEmptyView { return &windowTestEmptyView{} })
+			weakActiveDrag = activeView.Downgrade()
+			cx.activeDrag = Some(AnyDrag{
+				Value: "active",
+				View:  AnyViewFromEntity(activeView),
+			})
+
+			platformView := cx.New(func(*Context[windowTestEmptyView]) *windowTestEmptyView { return &windowTestEmptyView{} })
+			weakPlatformDrag = platformView.Downgrade()
+			cx.platformOwnedDrag = Some(platformOwnedDrag{
+				sourceWindow: WindowID(1),
+				state: platformOwnedDragStateSuspended{
+					drag: AnyDrag{
+						Value: "platform",
+						View:  AnyViewFromEntity(platformView),
+					},
+				},
+			})
+
+			if _, ok := cx.FetchAsset[testAsset](inFlight); ok {
+				t.Fatal("in-flight asset ready before send")
+			}
+		})
+		cx.RunUntilParked()
+
+		cx.Update(func(cx *App) {
+			cx.Shutdown()
+			if cx.activeDrag.IsSome() {
+				t.Fatal("expected activeDrag to be cleared by Shutdown")
+			}
+			if cx.platformOwnedDrag.IsSome() {
+				t.Fatal("expected platformOwnedDrag to be cleared by Shutdown")
+			}
+			if len(cx.loadingAssets.entries) != 0 {
+				t.Fatalf("loadingAssets entries = %d, want 0", len(cx.loadingAssets.entries))
+			}
+		})
+		cx.RunUntilParked()
+
+		if _, ok := weakActiveDrag.Upgrade(); ok {
+			t.Fatal("expected activeDrag view to be released by Shutdown")
+		}
+		if _, ok := weakPlatformDrag.Upgrade(); ok {
+			t.Fatal("expected suspended platformOwnedDrag view to be released by Shutdown")
+		}
+		if err := sender.Send(okLoad(1)); err == nil {
+			t.Fatal("expected cancelled in-flight load to close its receiver")
+		}
+		cx.RunUntilParked()
+		if n := inFlight.completionCount.Load(); n != 0 {
+			t.Fatalf("in-flight asset completion count after Shutdown = %d, want 0", n)
+		}
+	})
+}
