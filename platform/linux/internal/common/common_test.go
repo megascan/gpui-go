@@ -303,3 +303,42 @@ func TestPlatformReadFdWithTimeout_ReadsPayloadLargerThanPipeCapacity(t *testing
 		t.Fatalf("read %d bytes", len(got))
 	}
 }
+
+func TestLinuxDispatcher_PumpMainThreadRespectsAppBorrow(t *testing.T) {
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eventLoop.Close()
+	common, mainReceiver, powerReceiver := NewLinuxCommon(eventLoop.GetSignal())
+	defer common.Close()
+	defer mainReceiver.Close()
+	defer powerReceiver.Close()
+
+	var ran atomic.Bool
+	common.ForegroundExecutor.DispatchCallback(func() {
+		ran.Store(true)
+	})
+
+	var cell gpui.AppCell
+	borrow := cell.BorrowMut()
+	if common.dispatcher.PumpMainThread() {
+		borrow.Release()
+		t.Fatal("PumpMainThread must not run while App is borrowed")
+	}
+	if ran.Load() {
+		borrow.Release()
+		t.Fatal("callback ran while App was borrowed")
+	}
+	borrow.Release()
+
+	if !common.dispatcher.PumpMainThread() {
+		t.Fatal("PumpMainThread must run queued main-thread runnable when App is not borrowed")
+	}
+	if !ran.Load() {
+		t.Fatal("queued callback did not run")
+	}
+	if common.dispatcher.PumpMainThread() {
+		t.Fatal("PumpMainThread must return false when main queue is empty")
+	}
+}

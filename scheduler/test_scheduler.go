@@ -107,6 +107,11 @@ func (s *TestScheduler) blockUntil(sessionID *SessionID, future Future[struct{}]
 		sh.mu.Lock()
 		sh.state.blockedSessions = append(sh.state.blockedSessions, *sessionID)
 		sh.mu.Unlock()
+		defer func() {
+			sh.mu.Lock()
+			sh.state.blockedSessions = sh.state.blockedSessions[:len(sh.state.blockedSessions)-1]
+			sh.mu.Unlock()
+		}()
 	}
 
 	var deadline *Instant
@@ -124,6 +129,18 @@ func (s *TestScheduler) blockUntil(sessionID *SessionID, future Future[struct{}]
 		maxTicks = s.rng.randomRangeInclusive(ticks.Start, ticks.End)
 	}
 	cx := NewContext(waker)
+
+	sh.mu.Lock()
+	draining := sh.state.draining > 0
+	sh.mu.Unlock()
+	if draining {
+		if _, ok := future.Poll(cx); ok {
+			return true
+		}
+		s.DrainTasks()
+		_, ok := future.Poll(cx)
+		return ok
+	}
 
 	completed := false
 	for range maxTicks {
@@ -156,12 +173,6 @@ func (s *TestScheduler) blockUntil(sessionID *SessionID, future Future[struct{}]
 				break
 			}
 		}
-	}
-
-	if sessionID != nil {
-		sh.mu.Lock()
-		sh.state.blockedSessions = sh.state.blockedSessions[:len(sh.state.blockedSessions)-1]
-		sh.mu.Unlock()
 	}
 
 	return completed
@@ -434,23 +445,40 @@ func (s *TestScheduler) stepFiltered(backgroundOnly bool) bool {
 // entities alive.
 func (s *TestScheduler) DrainTasks() {
 	sh := s.state
+	sh.mu.Lock()
+	sh.state.draining++
+	sh.mu.Unlock()
+	defer func() {
+		sh.mu.Lock()
+		sh.state.draining--
+		sh.mu.Unlock()
+	}()
 	for {
 		sh.mu.Lock()
-		if len(sh.state.runnables) == 0 && len(sh.state.timers) == 0 {
+		if len(sh.state.timers) > 0 {
+			t := sh.state.timers[0]
+			sh.state.timers[0] = scheduledTimer{}
+			sh.state.timers = sh.state.timers[1:]
+			if len(sh.state.timers) == 0 {
+				sh.state.timers = nil
+			}
 			sh.mu.Unlock()
-			break
-		}
-		runnables := sh.state.runnables
-		timers := sh.state.timers
-		sh.state.runnables = nil
-		sh.state.timers = nil
-		sh.mu.Unlock()
-		for _, t := range timers {
 			t.notify.Close()
+			continue
 		}
-		for _, r := range runnables {
+		if len(sh.state.runnables) > 0 {
+			r := sh.state.runnables[0]
+			sh.state.runnables[0] = scheduledRunnable{}
+			sh.state.runnables = sh.state.runnables[1:]
+			if len(sh.state.runnables) == 0 {
+				sh.state.runnables = nil
+			}
+			sh.mu.Unlock()
 			r.runnable.Close()
+			continue
 		}
+		sh.mu.Unlock()
+		break
 	}
 }
 
@@ -823,6 +851,7 @@ type schedulerState struct {
 	parkingAllowedOnce   bool
 	finished             bool
 	unparked             bool
+	draining             int
 }
 
 type traceID int
