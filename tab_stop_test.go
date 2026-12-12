@@ -283,3 +283,181 @@ func TestTabStop_SiblingNestedGroupsOutOfOrder(t *testing.T) {
 		tabStop(4, 1).
 		assert()
 }
+
+func TestTabStop_BoundedBoundaryExit(t *testing.T) {
+	var focusMap testFocusHandles
+	var tabMap tabStopMap
+
+	nonStopBefore := focusMap.handle(false, 0)
+	first := focusMap.handle(true, 1)
+	second := focusMap.handle(true, 2)
+	nonStopAfter := focusMap.handle(false, 3)
+
+	tabMap.insert(&nonStopBefore)
+	tabMap.insert(&first)
+	tabMap.insert(&second)
+	tabMap.insert(&nonStopAfter)
+
+	if h, ok, exited := tabMap.nextBounded(None[FocusID]()); !ok || exited || h.id != first.id {
+		t.Fatalf("nextBounded(None) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, first.id)
+	}
+	if h, ok, exited := tabMap.prevBounded(None[FocusID]()); !ok || exited || h.id != second.id {
+		t.Fatalf("prevBounded(None) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, second.id)
+	}
+	if h, ok, exited := tabMap.nextBounded(Some(first.id)); !ok || exited || h.id != second.id {
+		t.Fatalf("nextBounded(first) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, second.id)
+	}
+	if _, ok, exited := tabMap.nextBounded(Some(second.id)); ok || !exited {
+		t.Fatalf("nextBounded(second) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+	if _, ok, exited := tabMap.nextBounded(Some(nonStopAfter.id)); ok || !exited {
+		t.Fatalf("nextBounded(nonStopAfter) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+	if h, ok, exited := tabMap.prevBounded(Some(second.id)); !ok || exited || h.id != first.id {
+		t.Fatalf("prevBounded(second) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, first.id)
+	}
+	if _, ok, exited := tabMap.prevBounded(Some(first.id)); ok || !exited {
+		t.Fatalf("prevBounded(first) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+	if _, ok, exited := tabMap.prevBounded(Some(nonStopBefore.id)); ok || !exited {
+		t.Fatalf("prevBounded(nonStopBefore) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+
+	if h, ok := tabMap.next(Some(second.id)); !ok || h.id != first.id {
+		t.Fatalf("desktop cyclic next(second) = (%v, %v), want (%v, true)", h.id, ok, first.id)
+	}
+	if h, ok := tabMap.prev(Some(first.id)); !ok || h.id != second.id {
+		t.Fatalf("desktop cyclic prev(first) = (%v, %v), want (%v, true)", h.id, ok, second.id)
+	}
+
+	var singleMap tabStopMap
+	only := focusMap.handle(true, 0)
+	singleMap.insert(&only)
+	if _, ok, exited := singleMap.nextBounded(Some(only.id)); ok || !exited {
+		t.Fatalf("single nextBounded(only) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+	if _, ok, exited := singleMap.prevBounded(Some(only.id)); ok || !exited {
+		t.Fatalf("single prevBounded(only) = (ok=%v, exited=%v), want (false, true)", ok, exited)
+	}
+
+	var emptyMap tabStopMap
+	nonStopOnly := focusMap.handle(false, 0)
+	emptyMap.insert(&nonStopOnly)
+	if _, ok, exited := emptyMap.nextBounded(Some(nonStopOnly.id)); ok || exited {
+		t.Fatalf("non-tab-stop only nextBounded = (ok=%v, exited=%v), want (false, false)", ok, exited)
+	}
+	if _, ok, exited := emptyMap.prevBounded(Some(nonStopOnly.id)); ok || exited {
+		t.Fatalf("non-tab-stop only prevBounded = (ok=%v, exited=%v), want (false, false)", ok, exited)
+	}
+}
+
+func TestTabStop_BoundedModalTrapWrapsCyclically(t *testing.T) {
+	var focusMap testFocusHandles
+	var tabMap tabStopMap
+
+	outside := focusMap.handle(true, 0)
+	trapFirst := focusMap.handle(true, 0)
+	trapLast := focusMap.handle(true, 1)
+
+	tabMap.insert(&outside)
+	tabMap.beginTrap()
+	tabMap.insert(&trapFirst)
+	tabMap.insert(&trapLast)
+	tabMap.endTrap()
+
+	if h, ok, exited := tabMap.nextBounded(Some(trapFirst.id)); !ok || exited || h.id != trapLast.id {
+		t.Fatalf("trap nextBounded(first) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, trapLast.id)
+	}
+	if h, ok, exited := tabMap.nextBounded(Some(trapLast.id)); !ok || exited || h.id != trapFirst.id {
+		t.Fatalf("trap nextBounded(last) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, trapFirst.id)
+	}
+	if h, ok, exited := tabMap.prevBounded(Some(trapFirst.id)); !ok || exited || h.id != trapLast.id {
+		t.Fatalf("trap prevBounded(first) = (%v, %v, %v), want (%v, true, false)", h.id, ok, exited, trapLast.id)
+	}
+}
+
+func TestTabStop_WebWindowBoundaryBlursAndPropagates(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tc.Cx().SetPlatformInfo(PlatformInfo{Os: OperatingSystemLinux, Target: PlatformTargetWeb})
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusTrapDivView]) *focusTrapDivView {
+			return &focusTrapDivView{
+				outside1: cx.FocusHandle().WithTabStop(true),
+				outside2: cx.FocusHandle().WithTabStop(true),
+				inside1:  cx.FocusHandle().WithTabStop(true),
+				inside2:  cx.FocusHandle().WithTabStop(true),
+				trapped:  false,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		ids := cx.UpdateR(func(_ *Window, cx *App) struct{ o1, i1, i2, o2 FocusID } {
+			r := view.Read(cx)
+			return struct{ o1, i1, i2, o2 FocusID }{r.outside1.id, r.inside1.id, r.inside2.id, r.outside2.id}
+		})
+
+		focused := func() FocusID {
+			return cx.UpdateR(func(window *Window, cx *App) FocusID {
+				h, ok := window.Focused(cx)
+				if !ok {
+					return 0
+				}
+				defer h.Release()
+				return h.id
+			})
+		}
+
+		dispatchTab := func(shift bool) DispatchEventResult {
+			mods := Modifiers{}
+			if shift {
+				mods = ModifiersShift()
+			}
+			return cx.UpdateR(func(window *Window, cx *App) DispatchEventResult {
+				return window.DispatchEvent(KeyDownEvent{
+					Keystroke: Keystroke{Key: "tab", Modifiers: mods},
+				}, cx)
+			})
+		}
+
+		res := dispatchTab(false)
+		if res.Propagate || focused() != ids.o1 {
+			t.Fatalf("first tab on web: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.o1)
+		}
+
+		res = dispatchTab(true)
+		if !res.Propagate || focused() != 0 {
+			t.Fatalf("shift-tab before first on web: propagate=%v focused=%v, want true/0", res.Propagate, focused())
+		}
+
+		res = dispatchTab(true)
+		if res.Propagate || focused() != ids.o2 {
+			t.Fatalf("shift-tab re-entry on web: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.o2)
+		}
+
+		res = dispatchTab(false)
+		if !res.Propagate || focused() != 0 {
+			t.Fatalf("tab past last on web: propagate=%v focused=%v, want true/0", res.Propagate, focused())
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *focusTrapDivView, cx *Context[focusTrapDivView]) {
+				v.trapped = true
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		if res := dispatchTab(false); res.Propagate || focused() != ids.i1 {
+			t.Fatalf("web modal tab 1: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.i1)
+		}
+		if res := dispatchTab(false); res.Propagate || focused() != ids.i2 {
+			t.Fatalf("web modal tab 2: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.i2)
+		}
+		if res := dispatchTab(false); res.Propagate || focused() != ids.i1 {
+			t.Fatalf("web modal tab wrap: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.i1)
+		}
+		if res := dispatchTab(true); res.Propagate || focused() != ids.i2 {
+			t.Fatalf("web modal shift-tab wrap: propagate=%v focused=%v, want false/%v", res.Propagate, focused(), ids.i2)
+		}
+	})
+}

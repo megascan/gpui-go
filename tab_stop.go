@@ -177,47 +177,95 @@ func (m *tabStopMap) clear() {
 }
 
 func (m *tabStopMap) next(focusedID Option[FocusID]) (FocusHandle, bool) {
+	handle, ok, _ := m.nextStep(focusedID, true)
+	return handle, ok
+}
+
+func (m *tabStopMap) nextBounded(focusedID Option[FocusID]) (FocusHandle, bool, bool) {
+	return m.nextStep(focusedID, false)
+}
+
+func (m *tabStopMap) nextStep(focusedID Option[FocusID], allowWrap bool) (FocusHandle, bool, bool) {
 	m.ensureSorted()
 	trap, hasTrap := m.activeTrap()
 	start := 0
+	hasFocusedPosition := false
 	if id, ok := focusedID.Get(); ok {
 		if position, ok := m.byID[id]; ok {
 			if !hasTrap || trap.contains(m.nodes[position].nodeInsertionIndex) {
 				start = position + 1
+				hasFocusedPosition = true
 			}
 		}
 	}
-	for i := 0; i < len(m.nodes); i++ {
-		node := &m.nodes[(start+i)%len(m.nodes)]
+	for i := start; i < len(m.nodes); i++ {
+		node := &m.nodes[i]
 		if node.tabStop && (!hasTrap || trap.contains(node.nodeInsertionIndex)) {
-			return m.focusHandleForOrder(node)
+			handle, ok := m.focusHandleForOrder(node)
+			return handle, ok, false
 		}
 	}
-	return FocusHandle{}, false
+	if !allowWrap && !hasTrap && hasFocusedPosition {
+		for i := 0; i < start && i < len(m.nodes); i++ {
+			if m.nodes[i].tabStop {
+				return FocusHandle{}, false, true
+			}
+		}
+		return FocusHandle{}, false, false
+	}
+	for i := 0; i < start && i < len(m.nodes); i++ {
+		node := &m.nodes[i]
+		if node.tabStop && (!hasTrap || trap.contains(node.nodeInsertionIndex)) {
+			handle, ok := m.focusHandleForOrder(node)
+			return handle, ok, false
+		}
+	}
+	return FocusHandle{}, false, false
 }
 
 func (m *tabStopMap) prev(focusedID Option[FocusID]) (FocusHandle, bool) {
+	handle, ok, _ := m.prevStep(focusedID, true)
+	return handle, ok
+}
+
+func (m *tabStopMap) prevBounded(focusedID Option[FocusID]) (FocusHandle, bool, bool) {
+	return m.prevStep(focusedID, false)
+}
+
+func (m *tabStopMap) prevStep(focusedID Option[FocusID], allowWrap bool) (FocusHandle, bool, bool) {
 	m.ensureSorted()
 	trap, hasTrap := m.activeTrap()
 	end := len(m.nodes)
+	hasFocusedPosition := false
 	if id, ok := focusedID.Get(); ok {
 		if position, ok := m.byID[id]; ok {
 			if !hasTrap || trap.contains(m.nodes[position].nodeInsertionIndex) {
 				end = position
+				hasFocusedPosition = true
 			}
 		}
 	}
 	for i := end - 1; i >= 0; i-- {
 		if m.nodes[i].tabStop && (!hasTrap || trap.contains(m.nodes[i].nodeInsertionIndex)) {
-			return m.focusHandleForOrder(&m.nodes[i])
+			handle, ok := m.focusHandleForOrder(&m.nodes[i])
+			return handle, ok, false
 		}
+	}
+	if !allowWrap && !hasTrap && hasFocusedPosition {
+		for i := len(m.nodes) - 1; i >= end; i-- {
+			if m.nodes[i].tabStop {
+				return FocusHandle{}, false, true
+			}
+		}
+		return FocusHandle{}, false, false
 	}
 	for i := len(m.nodes) - 1; i >= end; i-- {
 		if m.nodes[i].tabStop && (!hasTrap || trap.contains(m.nodes[i].nodeInsertionIndex)) {
-			return m.focusHandleForOrder(&m.nodes[i])
+			handle, ok := m.focusHandleForOrder(&m.nodes[i])
+			return handle, ok, false
 		}
 	}
-	return FocusHandle{}, false
+	return FocusHandle{}, false, false
 }
 
 func (m *tabStopMap) ensureSorted() {
