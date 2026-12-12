@@ -517,3 +517,80 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 		t.Fatalf("state after deactivation = %v", kind)
 	}
 }
+
+func adapterObjectPaths(b *Bus, adapterID int) []dbus.ObjectPath {
+	if b == nil {
+		return nil
+	}
+	prefix := fmt.Sprintf("%s%d/", accessiblePathPrefix, adapterID)
+	b.server.mu.Lock()
+	defer b.server.mu.Unlock()
+	var paths []dbus.ObjectPath
+	for path := range b.server.objects {
+		if strings.HasPrefix(string(path), prefix) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func TestBus_AdapterReleaseRemovesObjectServerEntries(t *testing.T) {
+	if privateBusAddress == "" {
+		t.Skip("dbus-daemon is not available")
+	}
+	status, _ := startFakeServices(t)
+
+	activation := &testActivation{activated: make(chan struct{}, 4)}
+	action := &testAction{requests: make(chan a11y.ActionRequest, 4)}
+	deactivation := &testDeactivation{deactivated: make(chan struct{}, 4)}
+	adapter := NewAdapter(activation, action, deactivation)
+	defer adapter.Release()
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "activation")
+
+	deadline := time.Now().Add(10 * time.Second)
+	var beforePaths []dbus.ObjectPath
+	for time.Now().Before(deadline) {
+		beforePaths = adapterObjectPaths(currentActiveBus(), adapter.id)
+		if len(beforePaths) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(beforePaths) != 2 {
+		t.Fatalf("exported adapter object paths before release = %v, want 2", beforePaths)
+	}
+
+	adapter.Release()
+
+	var afterPaths []dbus.ObjectPath
+	for time.Now().Before(deadline) {
+		afterPaths = adapterObjectPaths(currentActiveBus(), adapter.id)
+		if len(afterPaths) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(afterPaths) != 0 {
+		t.Fatalf("exported adapter object paths after release = %v, want empty", afterPaths)
+	}
+
+	b := currentActiveBus()
+	if b == nil {
+		t.Fatal("active bus unexpectedly nil")
+	}
+	b.server.mu.Lock()
+	_, hasRoot := b.server.objects[rootPath]
+	_, hasCache := b.server.objects[cachePath()]
+	b.server.mu.Unlock()
+	if !hasRoot || !hasCache {
+		t.Fatalf("root=%v cache=%v, want both retained after adapter release", hasRoot, hasCache)
+	}
+
+	if err := status.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+}
