@@ -174,11 +174,17 @@ func (cx *Context[T]) ListenerValue[E any](listener func(this *T, event E, windo
 }
 
 // Processor converts a function on this entity into a window callback that produces a value.
-// The callback holds a strong handle to the entity, as upstream's closure does.
+// The callback holds a weak handle to the entity and returns the zero value of R if invoked
+// after the entity has been released.
 func (cx *Context[T]) Processor[E, R any](f func(this *T, event E, window *Window, cx *Context[T]) R) func(event E, window *Window, cx *App) R {
-	view := cx.Entity()
+	view := cx.WeakEntity()
 	return func(e E, window *Window, cx *App) R {
-		return view.UpdateR(cx, func(view *T, cx *Context[T]) R { return f(view, e, window, cx) })
+		res, err := view.UpdateR(cx, func(view *T, cx *Context[T]) R { return f(view, e, window, cx) })
+		if err != nil {
+			var zero R
+			return zero
+		}
+		return res
 	}
 }
 

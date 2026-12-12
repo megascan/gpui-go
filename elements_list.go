@@ -74,6 +74,11 @@ func (s ListState) Release() {
 	}
 }
 
+// DropElementState releases all focus handles held by this list state when evicted from element state.
+func (s ListState) DropElementState() {
+	s.Release()
+}
+
 type listStateInner struct {
 	lastLayoutBounds         Option[Bounds[Pixels]]
 	lastPadding              Option[Edges[Pixels]]

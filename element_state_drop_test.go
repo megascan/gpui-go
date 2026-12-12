@@ -604,3 +604,302 @@ func TestListState_ReleaseDropsFocusHandlesAndIsIdempotent(t *testing.T) {
 		}
 	})
 }
+
+type discardedBuildersView struct {
+	viewDrops    int
+	anyViewDrops int
+	weakFocus    WeakFocusHandle
+}
+
+func (v *discardedBuildersView) Render(window *Window, cx *Context[discardedBuildersView]) IntoElement {
+	childEntity := cx.App.New(func(cx *Context[dropTestTrackedView]) *dropTestTrackedView {
+		cx.OnRelease(func(*dropTestTrackedView, *App) { v.viewDrops++ }).Detach()
+		return &dropTestTrackedView{}
+	})
+	_ = childEntity.IntoAnyElement()
+
+	anyChild := cx.App.New(func(cx *Context[dropTestTrackedView]) *dropTestTrackedView {
+		cx.OnRelease(func(*dropTestTrackedView, *App) { v.anyViewDrops++ }).Detach()
+		return &dropTestTrackedView{}
+	})
+	_ = AnyViewFromEntity(anyChild).IntoAnyElement()
+
+	fh := cx.FocusHandle()
+	v.weakFocus = fh.Downgrade()
+	_ = NewDiv().TrackFocus(fh)
+	fh.Release()
+
+	nv, err := NewNativeView(1, window, cx.App)
+	if err != nil {
+		panic(err)
+	}
+	_ = nv.IntoElement()
+
+	return NewDiv().SizeFull()
+}
+
+func TestBuilderDrops_DiscardedInRenderReleaseAtArenaClear(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(*Window, *Context[discardedBuildersView]) *discardedBuildersView {
+			return &discardedBuildersView{}
+		})
+		platformWindow := cx.testWindow(window.AnyWindowHandle)
+
+		var viewDropsBeforeClear, anyViewDropsBeforeClear, attachedBeforeClear int
+		var focusLiveBeforeClear bool
+		divTestUpdateWindow(cx, window.AnyWindowHandle, func(w *Window, cx *App) {
+			root, ok := w.Root[discardedBuildersView]()
+			if !ok {
+				t.Fatal("missing root view")
+			}
+			entity := root.Expect("root view type")
+			defer entity.Release()
+			entity.Update(cx, func(v *discardedBuildersView, _ *Context[discardedBuildersView]) {
+				v.viewDrops = 0
+				v.anyViewDrops = 0
+			})
+
+			clearNeeded := w.Draw(cx)
+			v := entity.Read(cx)
+			viewDropsBeforeClear = v.viewDrops
+			anyViewDropsBeforeClear = v.anyViewDrops
+			attachedBeforeClear = platformWindow.AttachedNativeViewCount()
+			if fh, ok := v.weakFocus.Upgrade(); ok {
+				focusLiveBeforeClear = true
+				fh.Release()
+			}
+			clearNeeded.Clear(cx)
+		})
+		cx.Update(func(*App) {})
+
+		if viewDropsBeforeClear != 0 || anyViewDropsBeforeClear != 0 {
+			t.Fatalf("view drops before clear = (%d, %d), want (0, 0)", viewDropsBeforeClear, anyViewDropsBeforeClear)
+		}
+		if attachedBeforeClear != 1 {
+			t.Fatalf("attached native views before clear = %d, want 1", attachedBeforeClear)
+		}
+		if !focusLiveBeforeClear {
+			t.Fatal("tracked focus handle released before ArenaClearNeeded.Clear")
+		}
+
+		windowTestMust(window.Update(cx, func(v *discardedBuildersView, _ *Window, _ *Context[discardedBuildersView]) {
+			if v.viewDrops != 1 || v.anyViewDrops != 1 {
+				t.Fatalf("view drops after clear = (%d, %d), want (1, 1)", v.viewDrops, v.anyViewDrops)
+			}
+			if fh, ok := v.weakFocus.Upgrade(); ok {
+				fh.Release()
+				t.Fatal("tracked focus handle still live after ArenaClearNeeded.Clear")
+			}
+		}))
+		if got := platformWindow.AttachedNativeViewCount(); got != 0 {
+			t.Fatalf("attached native views after clear = %d, want 0", got)
+		}
+	})
+}
+
+type trackFocusOverwriteView struct {
+	h1                   FocusHandle
+	h2                   FocusHandle
+	firstReleasedInPlace bool
+}
+
+func (v *trackFocusOverwriteView) Drop(*App) {
+	v.h1.Release()
+	v.h2.Release()
+}
+
+func (v *trackFocusOverwriteView) Render(_ *Window, cx *Context[trackFocusOverwriteView]) IntoElement {
+	temp1 := cx.FocusHandle()
+	weak1 := temp1.Downgrade()
+	div := NewDiv().TrackFocus(temp1)
+	temp1.Release()
+
+	div = div.TrackFocus(v.h2)
+	if fh, ok := weak1.Upgrade(); ok {
+		fh.Release()
+	} else {
+		v.firstReleasedInPlace = true
+	}
+
+	_ = NewDiv().TrackFocus(v.h1).TrackFocus(v.h2)
+
+	return div.SizeFull()
+}
+
+func TestTrackFocus_OverwriteReleasesPreviousHandle(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(_ *Window, cx *Context[trackFocusOverwriteView]) *trackFocusOverwriteView {
+			return &trackFocusOverwriteView{
+				h1: cx.FocusHandle(),
+				h2: cx.FocusHandle(),
+			}
+		})
+		divTestDraw(cx, window.AnyWindowHandle)
+		cx.Update(func(*App) {})
+
+		windowTestMust(window.Update(cx, func(v *trackFocusOverwriteView, _ *Window, _ *Context[trackFocusOverwriteView]) {
+			if !v.firstReleasedInPlace {
+				t.Fatal("previous TrackFocus handle was not released immediately on overwrite")
+			}
+		}))
+
+		cx.Update(func(cx *App) {
+			h1 := cx.FocusHandle()
+			h2 := cx.FocusHandle()
+			weak1 := h1.Downgrade()
+			div := NewDiv().TrackFocus(h1)
+			h1.Release()
+			div = div.TrackFocus(h2)
+			h2.Release()
+			if fh, ok := weak1.Upgrade(); ok {
+				fh.Release()
+				t.Fatal("pre-draw TrackFocus overwrite did not release previous handle")
+			}
+			if fh, ok := div.Interactivity().trackedFocusHandle.Take().Get(); ok {
+				fh.Release()
+			}
+		})
+	})
+}
+
+type processorTestView struct {
+	value int
+}
+
+func (v *processorTestView) Render(_ *Window, cx *Context[processorTestView]) IntoElement {
+	_ = cx.Processor(func(this *processorTestView, delta int, _ *Window, _ *Context[processorTestView]) int {
+		return this.value + delta
+	})
+	return NewDiv().SizeFull()
+}
+
+func TestContext_Processor_WeakCaptureAndZeroAfterRelease(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(_ *Window, _ *Context[processorTestView]) *processorTestView {
+			return &processorTestView{value: 10}
+		})
+		divTestDraw(cx, window.AnyWindowHandle)
+		divTestDraw(cx, window.AnyWindowHandle)
+
+		var proc func(int, *Window, *App) int
+		var entity Entity[processorTestView]
+		cx.Update(func(cx *App) {
+			entity = cx.New(func(cx *Context[processorTestView]) *processorTestView {
+				_ = cx.Processor(func(this *processorTestView, delta int, _ *Window, _ *Context[processorTestView]) int {
+					return this.value + delta
+				})
+				proc = cx.Processor(func(this *processorTestView, delta int, _ *Window, _ *Context[processorTestView]) int {
+					return this.value + delta
+				})
+				return &processorTestView{value: 40}
+			})
+		})
+
+		divTestUpdateWindow(cx, window.AnyWindowHandle, func(w *Window, cx *App) {
+			if got := proc(2, w, cx); got != 42 {
+				t.Fatalf("live Processor returned %d, want 42", got)
+			}
+		})
+
+		entity.Release()
+		cx.Update(func(*App) {})
+
+		divTestUpdateWindow(cx, window.AnyWindowHandle, func(w *Window, cx *App) {
+			if got := proc(2, w, cx); got != 0 {
+				t.Fatalf("released Processor returned %d, want 0", got)
+			}
+		})
+	})
+}
+
+type listStateElementDropView struct {
+	mounted bool
+	weaks   []WeakFocusHandle
+}
+
+func (v *listStateElementDropView) Render(_ *Window, _ *Context[listStateElementDropView]) IntoElement {
+	if !v.mounted {
+		return NewDiv().SizeFull()
+	}
+	return NewDiv().SizeFull().Child(NewCanvas(
+		func(Bounds[Pixels], *Window, *App) struct{} { return struct{}{} },
+		func(_ Bounds[Pixels], _ struct{}, window *Window, cx *App) {
+			window.WithGlobalID(NewElementID("drop-list-state"), func(id *GlobalElementID, window *Window) struct{} {
+				return window.WithElementState(id, func(state Option[ListState], _ *Window) (struct{}, ListState) {
+					if s, ok := state.Get(); ok {
+						return struct{}{}, s
+					}
+					ls := NewListState(0, ListAlignmentTop, Px(0.))
+					f1 := cx.FocusHandle()
+					f2 := cx.FocusHandle()
+					v.weaks = []WeakFocusHandle{f1.Downgrade(), f2.Downgrade()}
+					ls.SpliceFocusable(Range{}, Some(f1), Some(f2))
+					return struct{}{}, ls
+				})
+			})
+			window.WithGlobalID(NewElementID("drop-list-state-zero"), func(id *GlobalElementID, window *Window) struct{} {
+				return window.WithElementState(id, func(state Option[ListState], _ *Window) (struct{}, ListState) {
+					if s, ok := state.Get(); ok {
+						return struct{}{}, s
+					}
+					return struct{}{}, ListState{}
+				})
+			})
+		},
+	).SizeFull())
+}
+
+func TestListState_DropElementStateOnUnmountAndWindowClose(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(_ *Window, _ *Context[listStateElementDropView]) *listStateElementDropView {
+			return &listStateElementDropView{mounted: true}
+		})
+		divTestDraw(cx, window.AnyWindowHandle)
+		cx.Update(func(*App) {})
+
+		var viewPtr *listStateElementDropView
+		windowTestMust(window.Update(cx, func(v *listStateElementDropView, _ *Window, _ *Context[listStateElementDropView]) {
+			viewPtr = v
+			for i, w := range v.weaks {
+				fh, ok := w.Upgrade()
+				if !ok {
+					t.Fatalf("list focus handle %d not live while mounted", i)
+				}
+				fh.Release()
+			}
+			v.mounted = false
+		}))
+
+		divTestDraw(cx, window.AnyWindowHandle)
+		cx.Update(func(*App) {})
+
+		for i, w := range viewPtr.weaks {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("list focus handle %d still live after unmount", i)
+			}
+		}
+
+		window2 := cx.AddWindow(func(_ *Window, _ *Context[listStateElementDropView]) *listStateElementDropView {
+			return &listStateElementDropView{mounted: true}
+		})
+		divTestDraw(cx, window2.AnyWindowHandle)
+		var view2 *listStateElementDropView
+		windowTestMust(window2.Update(cx, func(v *listStateElementDropView, w *Window, _ *Context[listStateElementDropView]) {
+			view2 = v
+			w.RemoveWindow()
+		}))
+		cx.Update(func(*App) {})
+
+		for i, w := range view2.weaks {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("list focus handle %d still live after window close", i)
+			}
+		}
+	})
+}

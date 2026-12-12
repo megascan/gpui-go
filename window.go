@@ -328,6 +328,18 @@ func withElementArena[R any](callback func(arena *elementArena) R) R {
 	return callback(fallbackElementArena)
 }
 
+func deferCurrentArenaDrop(f func()) bool {
+	if f == nil || !drawInProgress() {
+		return false
+	}
+	arena := currentElementArena.Load()
+	if arena == nil {
+		return false
+	}
+	arena.drops = append(arena.drops, f)
+	return true
+}
+
 type elementArenaScope struct {
 	entered  *elementArena
 	previous *elementArena
