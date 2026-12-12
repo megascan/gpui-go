@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -275,7 +276,6 @@ func BenchmarkWindowA11yEndFrame(b *testing.B) {
 			flag := new(atomic.Bool)
 			flag.Store(true)
 			a := newWindowA11y(flag, false, Some(SharedString("BenchWindow")))
-			// Warmup two frames so double-buffered slices and maps are allocated.
 			for range 2 {
 				populateWindowA11yFrame(&a, nodeCount)
 				benchWindowA11ySink = a.endFrame(frameInfo)
@@ -303,7 +303,6 @@ func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
 		tabStopCount: 3,
 	}
 
-	// Frame 1: push a button with provenance metadata and focus it.
 	a.beginFrame()
 	btnID := a11y.NodeID(10)
 	btn := a11y.NewNode(a11y.RoleButton)
@@ -325,7 +324,6 @@ func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
 		t.Fatal("expected debugTreeJSON to return true after endFrame")
 	}
 
-	// Validate top-level field order and rendered_at timestamp format.
 	var parsed map[string]any
 	if err := json.Unmarshal([]byte(frame1JSON), &parsed); err != nil {
 		t.Fatalf("invalid debug JSON: %v\n%s", err, frame1JSON)
@@ -362,8 +360,6 @@ func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
 		}
 	}
 
-	// Start Frame 2 and push different nodes, but do NOT call endFrame yet.
-	// DebugA11yTreeJSON called mid-frame must still return Frame 1 intact.
 	a.beginFrame()
 	otherID := a11y.NodeID(20)
 	other := a11y.NewNode(a11y.RoleTextInput)
@@ -385,7 +381,6 @@ func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
 		t.Fatalf("mid-frame debugTreeJSON diverged from frame 1:\ngot:\n%s\nwant:\n%s", midFrameJSON, frame1JSON)
 	}
 
-	// Finish Frame 2 and verify JSON now reflects Frame 2 without Frame 1's stale data.
 	a.endFrame(frameInfo)
 	frame2JSON, ok := a.debugTreeJSON()
 	if !ok {
@@ -403,7 +398,6 @@ func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
 		}
 	}
 
-	// Frame 3 reuses Frame 1's double-buffered slice and nodeInfo map; verify no stale data leaks.
 	a.beginFrame()
 	thirdID := a11y.NodeID(30)
 	third := a11y.NewNode(a11y.RoleCheckBox)
@@ -448,6 +442,8 @@ func TestA11y_EndFrameZeroAllocsAfterWarmup(t *testing.T) {
 	})
 
 	t.Run("100-node frame zero map/clone/format allocs", func(t *testing.T) {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
 		flag := new(atomic.Bool)
 		flag.Store(true)
 		a := newWindowA11y(flag, false, None[SharedString]())
@@ -455,6 +451,7 @@ func TestA11y_EndFrameZeroAllocsAfterWarmup(t *testing.T) {
 			populateWindowA11yFrame(&a, 100)
 			benchWindowA11ySink = a.endFrame(frameInfo)
 		}
+		runtime.GC()
 
 		var before, after runtime.MemStats
 		var totalAllocs uint64
@@ -466,8 +463,6 @@ func TestA11y_EndFrameZeroAllocsAfterWarmup(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			totalAllocs += after.Mallocs - before.Mallocs
 		}
-		// Only 1 alloc/run is expected: root.Children()'s defensive slice copy in repairTreeUpdate.
-		// All TreeUpdate.Clone, time.Time.Format, lastNodeInfo map, and repairTreeUpdate map allocs are eliminated.
 		if totalAllocs > runs {
 			t.Fatalf("windowA11y.endFrame allocated %d times across %d runs after warmup (%.1f/run), want <= 1/run",
 				totalAllocs, runs, float64(totalAllocs)/float64(runs))

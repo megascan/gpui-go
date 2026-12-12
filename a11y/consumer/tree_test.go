@@ -1312,7 +1312,6 @@ func TestTree_ScratchResetAfterInvalidUpdatePanic(t *testing.T) {
 	)
 	tree := NewTree(initial, true)
 
-	// Invalid update with an orphan node (99) that is neither in the tree nor a child.
 	invalid := a11y.TreeUpdate{
 		Nodes: []a11y.NodeEntry{
 			ent(99, node(a11y.RoleButton)),
@@ -1354,7 +1353,6 @@ func TestTree_MetadataDirtySyncOnSubtreeAndGraftChanges(t *testing.T) {
 		ent(1, graftNode(subID)),
 	), true)
 
-	// Push subtree: modifies treeIndexMap and subtrees.
 	tree.UpdateAndProcessChanges(treeUpdate(subID, someTree(0), 0,
 		ent(0, node(a11y.RoleDocument, 1)),
 		ent(1, node(a11y.RoleButton)),
@@ -1367,14 +1365,12 @@ func TestTree_MetadataDirtySyncOnSubtreeAndGraftChanges(t *testing.T) {
 		t.Fatal("expected state.treeIndexMap to resolve pushed subtree node")
 	}
 
-	// Update subtree focus: modifies subtrees only.
 	tree.UpdateAndProcessChanges(treeUpdate(subID, noTree(), 1), noOpHandler)
 	if tree.State().subtrees[subID].focus != tree.nextState.subtrees[subID].focus {
 		t.Fatalf("state.subtrees focus mismatch: got %v, want %v",
 			tree.State().subtrees[subID].focus, tree.nextState.subtrees[subID].focus)
 	}
 
-	// Remove graft node: modifies graftParents and subtrees.
 	tree.UpdateAndProcessChanges(rootUpdate(0,
 		ent(0, node(a11y.RoleWindow)),
 	), noOpHandler)
