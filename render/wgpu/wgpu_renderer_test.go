@@ -320,3 +320,35 @@ func TestWgpuRenderer_WebglQuadLayoutMatchesFixedDecoder(t *testing.T) {
 		t.Fatalf("quad words were %v, expected %v", words, expected)
 	}
 }
+
+func BenchmarkWgpuHeadlessRenderer_RenderScene(b *testing.B) {
+	renderer, err := NewWgpuHeadlessRenderer()
+	if err != nil {
+		if strings.Contains(err.Error(), "No usable headless GPU adapter found") {
+			b.Skipf("no GPU adapter: %v", err)
+		}
+		b.Fatal(err)
+	}
+	b.Cleanup(renderer.Destroy)
+
+	var scene gpui.Scene
+	for i := range 32 {
+		x := float32((i % 8) * 16)
+		y := float32((i / 8) * 16)
+		scene.InsertPrimitive(solidQuad(x, y, 14, 14, gpui.Blue()))
+	}
+	scene.Finish()
+	size := deviceSize(128, 64)
+
+	if err := renderer.RenderScene(&scene, size); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := renderer.RenderScene(&scene, size); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
