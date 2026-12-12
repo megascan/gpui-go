@@ -505,7 +505,7 @@ type focusHandleObject struct {
 }
 
 type focusHandleCleanup struct {
-	id      FocusID
+	id       FocusID
 	handles  weak.Pointer[focusMap]
 	leakSink weak.Pointer[scheduler.LeakSink]
 }

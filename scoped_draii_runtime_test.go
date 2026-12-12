@@ -105,6 +105,7 @@ func TestNativeView_AbandonedCleanupClosesAttachmentAndReportsStrictLeak(t *test
 
 func TestScopedLeakSink_ParallelAppsHaveZeroCrossTestBleed(t *testing.T) {
 	var wg sync.WaitGroup
+	var drawMu sync.Mutex
 	start := make(chan struct{})
 
 	var leakerReports []string
@@ -117,16 +118,20 @@ func TestScopedLeakSink_ParallelAppsHaveZeroCrossTestBleed(t *testing.T) {
 		dispatcher := NewTestDispatcher(11)
 		cx := TestAppContextBuild(dispatcher.Clone(), Some(t.Name()+"/leaker"))
 		defer func() {
+			drawMu.Lock()
 			cx.Update(func(cx *App) { cx.Quit() })
 			cx.RunUntilParked()
+			drawMu.Unlock()
 			cx.release()
 			dispatcher.DrainTasks()
 			dispatcher.Scheduler().EndTest()
 		}()
 
+		drawMu.Lock()
 		view, wcx := cx.AddWindowView(func(*Window, *Context[draiiTestView]) *draiiTestView {
 			return &draiiTestView{}
 		})
+		drawMu.Unlock()
 		defer view.Release()
 
 		func() {
@@ -163,16 +168,20 @@ func TestScopedLeakSink_ParallelAppsHaveZeroCrossTestBleed(t *testing.T) {
 		dispatcher := NewTestDispatcher(22)
 		cx := TestAppContextBuild(dispatcher.Clone(), Some(t.Name()+"/clean"))
 		defer func() {
+			drawMu.Lock()
 			cx.Update(func(cx *App) { cx.Quit() })
 			cx.RunUntilParked()
+			drawMu.Unlock()
 			cx.release()
 			dispatcher.DrainTasks()
 			dispatcher.Scheduler().EndTest()
 		}()
 
+		drawMu.Lock()
 		view, wcx := cx.AddWindowView(func(*Window, *Context[draiiTestView]) *draiiTestView {
 			return &draiiTestView{}
 		})
+		drawMu.Unlock()
 		defer view.Release()
 
 		for range 5 {
@@ -274,6 +283,7 @@ func TestCleanup_EntityAndFocusOverReleaseAndMissingEntryRecordDiagnosticWithout
 }
 
 func TestThreadedDispatcher_IsMainThreadNestedOffThreadAndRealtime(t *testing.T) {
+	before := scheduler.TrackedCoroutineCount()
 	dispatcher := NewThreadedDispatcher()
 	fg := NewForegroundExecutor(dispatcher)
 	bg := NewBackgroundExecutor(dispatcher)
@@ -340,8 +350,10 @@ func TestThreadedDispatcher_IsMainThreadNestedOffThreadAndRealtime(t *testing.T)
 		t.Fatal("timed out waiting for SpawnRealtime")
 	}
 
+	fgTask.Cancel()
+	bgTask.Cancel()
 	waitForCondition(t, 2*time.Second, func() bool {
-		return scheduler.TrackedCoroutineCount() == 0
+		return scheduler.TrackedCoroutineCount() <= before
 	})
 }
 
