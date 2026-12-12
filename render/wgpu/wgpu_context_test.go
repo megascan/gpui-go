@@ -4,6 +4,7 @@ package wgpu
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	gpui "github.com/megascan/gpui-go"
@@ -136,6 +137,7 @@ func TestWgpuContext_SortAdapters(t *testing.T) {
 type releaseCountingAdapter struct {
 	fakeAdapter
 	releases          int
+	onRelease         func()
 	failConfigure     bool
 	device            *fakeDevice
 	queue             *fakeQueue
@@ -143,14 +145,21 @@ type releaseCountingAdapter struct {
 	surfaceAlphaModes []gpu.CompositeAlphaMode
 }
 
-func (a *releaseCountingAdapter) Release() { a.releases++ }
+func (a *releaseCountingAdapter) Release() {
+	a.releases++
+	if a.onRelease != nil {
+		a.onRelease()
+	}
+}
 
 func (a *releaseCountingAdapter) Features() gpu.Features { return 0 }
 
 func (a *releaseCountingAdapter) Limits() gpu.Limits { return gpu.DownlevelDefaults() }
 
 func (a *releaseCountingAdapter) GetTextureFormatFeatures(gpu.TextureFormat) gpu.TextureFormatFeatures {
-	return gpu.TextureFormatFeatures{AllowedUsages: gpu.TextureUsagesTextureBinding | gpu.TextureUsagesCopyDst}
+	return gpu.TextureFormatFeatures{
+		AllowedUsages: gpu.TextureUsagesTextureBinding | gpu.TextureUsagesCopyDst | gpu.TextureUsagesRenderAttachment | gpu.TextureUsagesCopySrc,
+	}
 }
 
 func (a *releaseCountingAdapter) GetDownlevelCapabilities() gpu.DownlevelCapabilities {
@@ -168,6 +177,7 @@ type fakeDevice struct {
 	failConfigure bool
 	scopes        []*gpu.Error
 	releases      int
+	onRelease     func()
 }
 
 func (d *fakeDevice) Limits() gpu.Limits { return gpu.DownlevelDefaults() }
@@ -180,17 +190,41 @@ func (d *fakeDevice) PopErrorScope() *gpu.Error {
 	return err
 }
 
-func (d *fakeDevice) Release() { d.releases++ }
+func (d *fakeDevice) SetDeviceLostCallback(func(gpu.DeviceLostReason, string)) {}
+
+func (d *fakeDevice) OnUncapturedError(func(*gpu.Error)) {}
+
+func (d *fakeDevice) Release() {
+	d.releases++
+	if d.onRelease != nil {
+		d.onRelease()
+	}
+}
 
 type fakeQueue struct {
 	gpu.Queue
-	releases int
+	releases  int
+	onRelease func()
 }
 
-func (q *fakeQueue) Release() { q.releases++ }
+func (q *fakeQueue) Release() {
+	q.releases++
+	if q.onRelease != nil {
+		q.onRelease()
+	}
+}
 
 type fakeSurface struct {
 	gpu.Surface
+	releases  int
+	onRelease func()
+}
+
+func (s *fakeSurface) Release() {
+	s.releases++
+	if s.onRelease != nil {
+		s.onRelease()
+	}
 }
 
 func (s *fakeSurface) GetCapabilities(adapter gpu.Adapter) gpu.SurfaceCapabilities {
@@ -212,10 +246,31 @@ func (s *fakeSurface) Configure(device gpu.Device, _ *gpu.SurfaceConfiguration) 
 
 type fakeInstance struct {
 	gpu.Instance
-	adapters []gpu.Adapter
+	adapters         []gpu.Adapter
+	releases         int
+	onRelease        func()
+	surface          gpu.Surface
+	createSurfaceErr error
 }
 
 func (i *fakeInstance) EnumerateAdapters(gpu.Backends) []gpu.Adapter { return i.adapters }
+
+func (i *fakeInstance) CreateSurface(gpu.SurfaceTarget) (gpu.Surface, error) {
+	if i.createSurfaceErr != nil {
+		return nil, i.createSurfaceErr
+	}
+	if i.surface != nil {
+		return i.surface, nil
+	}
+	return &fakeSurface{}, nil
+}
+
+func (i *fakeInstance) Release() {
+	i.releases++
+	if i.onRelease != nil {
+		i.onRelease()
+	}
+}
 
 func newReleaseCountingAdapter(name string, formats bool, failConfigure bool) *releaseCountingAdapter {
 	a := &releaseCountingAdapter{
@@ -274,5 +329,126 @@ func TestWgpuContext_SelectAdapterReleasesEveryAdapterOnFailure(t *testing.T) {
 	}
 	if b.device.releases != 1 || b.queue.releases != 1 {
 		t.Fatal("rejected device and queue should be released")
+	}
+}
+
+func TestWgpuContext_ReleaseOrderAndIdempotency(t *testing.T) {
+	var nilCtx *WgpuContext
+	nilCtx.Release()
+
+	var order []string
+	queue := &fakeQueue{onRelease: func() { order = append(order, "queue") }}
+	device := &fakeDevice{onRelease: func() { order = append(order, "device") }}
+	adapter := &releaseCountingAdapter{onRelease: func() { order = append(order, "adapter") }}
+	instance := &fakeInstance{onRelease: func() { order = append(order, "instance") }}
+
+	ctx := &WgpuContext{
+		Instance: instance,
+		Adapter:  adapter,
+		Device:   device,
+		Queue:    queue,
+	}
+
+	ctx.Release()
+	wantOrder := []string{"queue", "device", "adapter", "instance"}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("release order = %v, want %v", order, wantOrder)
+	}
+	if ctx.Queue != nil || ctx.Device != nil || ctx.Adapter != nil || ctx.Instance != nil {
+		t.Fatal("Release must clear all handle fields")
+	}
+
+	ctx.Release()
+	if queue.releases != 1 || device.releases != 1 || adapter.releases != 1 || instance.releases != 1 {
+		t.Fatalf("expected 1 release each, got queue=%d device=%d adapter=%d instance=%d",
+			queue.releases, device.releases, adapter.releases, instance.releases)
+	}
+}
+
+func TestWgpuContext_NewHeadlessReleasesLostCachedContext(t *testing.T) {
+	prevCreate := wgpuCreateInstance
+	headless.mu.Lock()
+	prevCreated := headless.created
+	headless.mu.Unlock()
+	t.Cleanup(func() {
+		wgpuCreateInstance = prevCreate
+		headless.mu.Lock()
+		headless.created = prevCreated
+		headless.mu.Unlock()
+	})
+
+	var order []string
+	lostQueue := &fakeQueue{onRelease: func() { order = append(order, "queue") }}
+	lostDevice := &fakeDevice{onRelease: func() { order = append(order, "device") }}
+	lostAdapter := &releaseCountingAdapter{onRelease: func() { order = append(order, "adapter") }}
+	lostInstance := &fakeInstance{onRelease: func() { order = append(order, "instance") }}
+	lostErrors := &DeviceErrorState{}
+	lostErrors.lost.Store(true)
+
+	lostCtx := &WgpuContext{
+		Instance: lostInstance,
+		Adapter:  lostAdapter,
+		Device:   lostDevice,
+		Queue:    lostQueue,
+		errors:   lostErrors,
+	}
+
+	headless.mu.Lock()
+	headless.created = gpuiutil.Some(headlessContext{context: lostCtx, targetFormat: gpu.TextureFormatRgba8Unorm})
+	headless.mu.Unlock()
+
+	failedInstance := &fakeInstance{}
+	wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance {
+		return failedInstance
+	}
+
+	if _, _, err := wgpuContextNewHeadless(); err == nil {
+		t.Fatal("expected error when no headless adapter is available")
+	}
+	wantOrder := []string{"queue", "device", "adapter", "instance"}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("lost context release order = %v, want %v", order, wantOrder)
+	}
+	if failedInstance.releases != 1 {
+		t.Fatalf("failed instance released %d times, want 1", failedInstance.releases)
+	}
+	headless.mu.Lock()
+	_, stillCached := headless.created.Get()
+	headless.mu.Unlock()
+	if stillCached {
+		t.Fatal("headless.created should be cleared after releasing lost context")
+	}
+
+	goodAdapter := newReleaseCountingAdapter("headless-good", true, false)
+	goodInstance := &fakeInstance{adapters: []gpu.Adapter{goodAdapter}}
+	createCalls := 0
+	wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance {
+		createCalls++
+		return goodInstance
+	}
+
+	ctx1, format1, err := wgpuContextNewHeadless()
+	if err != nil {
+		t.Fatalf("wgpuContextNewHeadless failed: %v", err)
+	}
+	if format1 != gpu.TextureFormatRgba8Unorm {
+		t.Fatalf("format = %v, want Rgba8Unorm", format1)
+	}
+	if ctx1.Instance != gpu.Instance(goodInstance) {
+		t.Fatal("expected new headless context to use goodInstance")
+	}
+	if lostQueue.releases != 1 || lostDevice.releases != 1 || lostAdapter.releases != 1 || lostInstance.releases != 1 {
+		t.Fatal("lost context was double-released")
+	}
+
+	ctx2, _, err := wgpuContextNewHeadless()
+	if err != nil {
+		t.Fatalf("second wgpuContextNewHeadless failed: %v", err)
+	}
+	if ctx2.Instance != gpu.Instance(goodInstance) {
+		t.Fatal("expected cached headless context to be reused")
+	}
+	if createCalls != 1 {
+		t.Fatalf("wgpuCreateInstance called %d times, want 1", createCalls)
 	}
 }

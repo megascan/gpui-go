@@ -3,6 +3,7 @@
 package wgpu
 
 import (
+	"errors"
 	"image"
 	"math"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"unsafe"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/shaderparity"
 	"github.com/megascan/gpui-go/render/wgpu/internal/gpu"
 )
@@ -318,5 +320,346 @@ func TestWgpuRenderer_WebglQuadLayoutMatchesFixedDecoder(t *testing.T) {
 	}
 	if !slices.Equal(words, expected) {
 		t.Fatalf("quad words were %v, expected %v", words, expected)
+	}
+}
+
+type fakeAtlasTextureView struct {
+	gpu.TextureView
+	releases  int
+	onRelease func()
+}
+
+func (v *fakeAtlasTextureView) Release() {
+	v.releases++
+	if v.onRelease != nil {
+		v.onRelease()
+	}
+}
+
+type fakeAtlasTexture struct {
+	gpu.Texture
+	view      *fakeAtlasTextureView
+	releases  int
+	onRelease func()
+}
+
+func (t *fakeAtlasTexture) CreateView(*gpu.TextureViewDescriptor) gpu.TextureView {
+	return t.view
+}
+
+func (t *fakeAtlasTexture) Release() {
+	t.releases++
+	if t.onRelease != nil {
+		t.onRelease()
+	}
+}
+
+type fakeAtlasDevice struct {
+	fakeDevice
+	createdTextures []*fakeAtlasTexture
+	onTextureRel    func()
+	onViewRel       func()
+}
+
+func (d *fakeAtlasDevice) CreateTexture(*gpu.TextureDescriptor) gpu.Texture {
+	view := &fakeAtlasTextureView{onRelease: d.onViewRel}
+	tex := &fakeAtlasTexture{view: view, onRelease: d.onTextureRel}
+	d.createdTextures = append(d.createdTextures, tex)
+	return tex
+}
+
+type fakeAtlasQueue struct {
+	fakeQueue
+}
+
+func (q *fakeAtlasQueue) WriteTexture(gpu.TexelCopyTextureInfo, []byte, gpu.TexelCopyBufferLayout, gpu.Extent3d) {
+}
+
+type fakeBindGroup struct {
+	gpu.BindGroup
+	releases  int
+	onRelease func()
+}
+
+func (b *fakeBindGroup) Release() {
+	b.releases++
+	if b.onRelease != nil {
+		b.onRelease()
+	}
+}
+
+type fakeBuffer struct {
+	gpu.Buffer
+	releases int
+}
+
+func (b *fakeBuffer) Release() { b.releases++ }
+
+type fakeSampler struct {
+	gpu.Sampler
+	releases int
+}
+
+func (s *fakeSampler) Release() { s.releases++ }
+
+type fakeBindGroupLayout struct {
+	gpu.BindGroupLayout
+	releases int
+}
+
+func (l *fakeBindGroupLayout) Release() { l.releases++ }
+
+func newFakeCoreWithAtlasTile(t *testing.T, order *[]string) (*wgpuRendererCore, *fakeBindGroup, *fakeAtlasTexture, gpui.AtlasKey) {
+	t.Helper()
+	dev := &fakeAtlasDevice{
+		onViewRel:    func() { *order = append(*order, "atlas_view") },
+		onTextureRel: func() { *order = append(*order, "atlas_texture") },
+	}
+	queue := &fakeAtlasQueue{}
+	atlas := NewWgpuAtlas(dev, queue, gpu.TextureFormatBgra8Unorm)
+	key := imageKey(42)
+	tile := insertTile(t, atlas, key, gpui.Size[gpui.DevicePixels]{Width: 8, Height: 8})
+	if len(dev.createdTextures) != 1 {
+		t.Fatalf("expected 1 atlas texture, got %d", len(dev.createdTextures))
+	}
+
+	atlasBG := &fakeBindGroup{onRelease: func() { *order = append(*order, "atlas_bind_group") }}
+	core := &wgpuRendererCore{
+		atlas: atlas,
+		resources: wgpuResources{
+			atlasTextureBindGroups: map[gpui.AtlasTextureID]cachedTextureBindGroup{
+				tile.TextureID: {textureGeneration: 1, bindGroup: atlasBG},
+			},
+			globalsBindGroup: &fakeBindGroup{},
+			globalsBuffer:    &fakeBuffer{},
+			instanceData:     instanceData{storage: &fakeBuffer{}},
+			atlasSampler:     &fakeSampler{},
+			bindGroupLayouts: wgpuBindGroupLayouts{
+				globals:   &fakeBindGroupLayout{},
+				instances: &fakeBindGroupLayout{},
+				pathTiles: &fakeBindGroupLayout{},
+				texture:   &fakeBindGroupLayout{},
+				surfaces:  &fakeBindGroupLayout{},
+			},
+		},
+	}
+	return core, atlasBG, dev.createdTextures[0], key
+}
+
+func TestWgpuRendererCore_ReleaseClearsAtlasAfterResources(t *testing.T) {
+	t.Run("WgpuRenderer.Destroy", func(t *testing.T) {
+		var order []string
+		core, atlasBG, atlasTex, key := newFakeCoreWithAtlasTile(t, &order)
+		surface := &fakeSurface{onRelease: func() { order = append(order, "surface") }}
+		r := &WgpuRenderer{
+			state: rendererState{kind: rendererStateReady, surface: surface, core: core},
+			atlas: core.atlas,
+		}
+
+		r.Destroy()
+		wantOrder := []string{"surface", "atlas_bind_group", "atlas_view", "atlas_texture"}
+		if !slices.Equal(order, wantOrder) {
+			t.Fatalf("release order = %v, want %v", order, wantOrder)
+		}
+		if _, ok := core.atlas.GetTile(key); ok {
+			t.Fatal("atlas tile should be cleared on Destroy")
+		}
+
+		r.Destroy()
+		if surface.releases != 1 || atlasBG.releases != 1 || atlasTex.view.releases != 1 || atlasTex.releases != 1 {
+			t.Fatalf("expected 1 release each, got surface=%d bg=%d view=%d tex=%d",
+				surface.releases, atlasBG.releases, atlasTex.view.releases, atlasTex.releases)
+		}
+	})
+
+	t.Run("WgpuHeadlessRenderer.Destroy", func(t *testing.T) {
+		var order []string
+		core, atlasBG, atlasTex, key := newFakeCoreWithAtlasTile(t, &order)
+		h := &WgpuHeadlessRenderer{core: core}
+
+		h.Destroy()
+		wantOrder := []string{"atlas_bind_group", "atlas_view", "atlas_texture"}
+		if !slices.Equal(order, wantOrder) {
+			t.Fatalf("release order = %v, want %v", order, wantOrder)
+		}
+		if _, ok := core.atlas.GetTile(key); ok {
+			t.Fatal("atlas tile should be cleared on headless Destroy")
+		}
+
+		h.Destroy()
+		if atlasBG.releases != 1 || atlasTex.view.releases != 1 || atlasTex.releases != 1 {
+			t.Fatalf("expected 1 release each, got bg=%d view=%d tex=%d",
+				atlasBG.releases, atlasTex.view.releases, atlasTex.releases)
+		}
+	})
+}
+
+func TestNewWgpuRenderer_ReleasesHandlesOnInitErrors(t *testing.T) {
+	prevCreate := wgpuCreateInstance
+	t.Cleanup(func() { wgpuCreateInstance = prevCreate })
+
+	window := gpui.RawWindowHandle{Kind: gpui.RawWindowHandleWayland}
+	config := WgpuSurfaceConfig{Size: deviceSize(64, 64)}
+
+	t.Run("createSurface fails with newly created instance", func(t *testing.T) {
+		inst := &fakeInstance{createSurfaceErr: errors.New("surface boom")}
+		wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance { return inst }
+
+		gpuCtx := &GPUContext{}
+		if _, err := NewWgpuRenderer(gpuCtx, window, config, gpuiutil.None[CompositorGPUHint]()); err == nil {
+			t.Fatal("expected NewWgpuRenderer to fail")
+		}
+		if inst.releases != 1 {
+			t.Fatalf("instance released %d times, want 1", inst.releases)
+		}
+	})
+
+	t.Run("NewWgpuContext fails releases surface before instance", func(t *testing.T) {
+		var order []string
+		surf := &fakeSurface{onRelease: func() { order = append(order, "surface") }}
+		inst := &fakeInstance{
+			surface:   surf,
+			onRelease: func() { order = append(order, "instance") },
+		}
+		wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance { return inst }
+
+		gpuCtx := &GPUContext{}
+		if _, err := NewWgpuRenderer(gpuCtx, window, config, gpuiutil.None[CompositorGPUHint]()); err == nil {
+			t.Fatal("expected NewWgpuRenderer to fail")
+		}
+		wantOrder := []string{"surface", "instance"}
+		if !slices.Equal(order, wantOrder) {
+			t.Fatalf("release order = %v, want %v", order, wantOrder)
+		}
+		if surf.releases != 1 || inst.releases != 1 {
+			t.Fatalf("expected 1 release each, got surface=%d instance=%d", surf.releases, inst.releases)
+		}
+	})
+
+	t.Run("reused shared context keeps instance alive on errors", func(t *testing.T) {
+		sharedInst := &fakeInstance{createSurfaceErr: errors.New("surface boom")}
+		incompatibleAdapter := newReleaseCountingAdapter("incompat", false, false)
+		gpuCtx := &GPUContext{
+			Context: &WgpuContext{
+				Instance: sharedInst,
+				Adapter:  incompatibleAdapter,
+			},
+		}
+
+		if _, err := NewWgpuRenderer(gpuCtx, window, config, gpuiutil.None[CompositorGPUHint]()); err == nil {
+			t.Fatal("expected createSurface error")
+		}
+		if sharedInst.releases != 0 {
+			t.Fatalf("shared instance released %d times, want 0", sharedInst.releases)
+		}
+
+		surf := &fakeSurface{}
+		sharedInst.createSurfaceErr = nil
+		sharedInst.surface = surf
+		if _, err := NewWgpuRenderer(gpuCtx, window, config, gpuiutil.None[CompositorGPUHint]()); err == nil {
+			t.Fatal("expected CheckCompatibleWithSurface error")
+		}
+		if surf.releases != 1 {
+			t.Fatalf("surface released %d times, want 1", surf.releases)
+		}
+		if sharedInst.releases != 0 {
+			t.Fatalf("shared instance released %d times, want 0", sharedInst.releases)
+		}
+	})
+}
+
+func TestWgpuRenderer_RecoverReleasesOldContextAndFailedInstance(t *testing.T) {
+	prevCreate := wgpuCreateInstance
+	t.Cleanup(func() { wgpuCreateInstance = prevCreate })
+
+	var order []string
+	oldSurface := &fakeSurface{onRelease: func() { order = append(order, "old_surface") }}
+	oldCore, _, oldAtlasTex, _ := newFakeCoreWithAtlasTile(t, &order)
+
+	oldQueue := &fakeQueue{onRelease: func() { order = append(order, "old_queue") }}
+	oldDevice := &fakeDevice{onRelease: func() { order = append(order, "old_device") }}
+	oldAdapter := &releaseCountingAdapter{onRelease: func() { order = append(order, "old_adapter") }}
+	oldInstance := &fakeInstance{onRelease: func() { order = append(order, "old_instance") }}
+	oldErrors := &DeviceErrorState{}
+	oldErrors.lost.Store(true)
+
+	oldCtx := &WgpuContext{
+		Instance: oldInstance,
+		Adapter:  oldAdapter,
+		Device:   oldDevice,
+		Queue:    oldQueue,
+		errors:   oldErrors,
+	}
+	gpuCtx := &GPUContext{Context: oldCtx}
+
+	renderer := &WgpuRenderer{
+		context: gpuCtx,
+		state:   rendererState{kind: rendererStateReady, surface: oldSurface, core: oldCore},
+		surfaceConfig: gpu.SurfaceConfiguration{
+			Width:       64,
+			Height:      64,
+			AlphaMode:   gpu.CompositeAlphaModeOpaque,
+			PresentMode: gpu.PresentModeFifo,
+		},
+		atlas:        oldCore.atlas,
+		deviceErrors: oldErrors,
+	}
+	sibling := &WgpuRenderer{
+		context:      gpuCtx,
+		deviceErrors: oldErrors,
+	}
+
+	var failedOrder []string
+	newSurf := &fakeSurface{onRelease: func() { failedOrder = append(failedOrder, "new_surface") }}
+	newInst := &fakeInstance{
+		surface:   newSurf,
+		onRelease: func() { failedOrder = append(failedOrder, "new_instance") },
+	}
+	wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance { return newInst }
+
+	window := gpui.RawWindowHandle{Kind: gpui.RawWindowHandleWayland}
+	if err := renderer.Recover(window); err == nil {
+		t.Fatal("expected Recover to fail when no adapters are available")
+	}
+
+	wantOldOrder := []string{
+		"old_surface",
+		"atlas_bind_group",
+		"atlas_view",
+		"atlas_texture",
+		"old_queue",
+		"old_device",
+		"old_adapter",
+		"old_instance",
+	}
+	if !slices.Equal(order, wantOldOrder) {
+		t.Fatalf("old resource release order = %v, want %v", order, wantOldOrder)
+	}
+	wantFailedOrder := []string{"new_surface", "new_instance"}
+	if !slices.Equal(failedOrder, wantFailedOrder) {
+		t.Fatalf("failed recovery release order = %v, want %v", failedOrder, wantFailedOrder)
+	}
+	if gpuCtx.Context != nil {
+		t.Fatal("gpuCtx.Context should be nil after failed recovery")
+	}
+	if oldAtlasTex.releases != 1 || oldAtlasTex.view.releases != 1 {
+		t.Fatal("old atlas texture should have been released once")
+	}
+	if !sibling.DeviceLost() {
+		t.Fatal("sibling window must still observe DeviceLost after old context release")
+	}
+
+	retrySurf := &fakeSurface{}
+	retryInst := &fakeInstance{surface: retrySurf}
+	wgpuCreateInstance = func(gpu.InstanceDescriptor) gpu.Instance { return retryInst }
+
+	if err := renderer.Recover(window); err == nil {
+		t.Fatal("expected retry Recover to fail")
+	}
+	if oldQueue.releases != 1 || oldDevice.releases != 1 || oldAdapter.releases != 1 || oldInstance.releases != 1 {
+		t.Fatal("old context was double-released on retry")
+	}
+	if retrySurf.releases != 1 || retryInst.releases != 1 {
+		t.Fatalf("retry handles released surface=%d instance=%d, want 1 each", retrySurf.releases, retryInst.releases)
 	}
 }
