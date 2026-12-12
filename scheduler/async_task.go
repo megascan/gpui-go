@@ -47,8 +47,9 @@ func (h *header) wake() {
 		h.mu.Unlock()
 		return
 	}
+	schedule := h.schedule
 	h.mu.Unlock()
-	h.schedule(&Runnable{h: h})
+	schedule(&Runnable{h: h})
 }
 
 func (h *header) takeAwaiterLocked() Waker {
@@ -124,10 +125,13 @@ func (r *Runnable) UsesCoroutine() bool {
 // Schedule hands the runnable to the task's schedule function.
 func (r *Runnable) Schedule() {
 	h := r.take()
-	if h.schedule == nil {
+	h.mu.Lock()
+	schedule := h.schedule
+	h.mu.Unlock()
+	if schedule == nil {
 		panic("scheduler: Runnable has no schedule function")
 	}
-	h.schedule(&Runnable{h: h})
+	schedule(&Runnable{h: h})
 }
 
 // Run polls the task once. It returns true if the task was woken while running and has been
@@ -137,6 +141,7 @@ func (r *Runnable) Run() bool {
 	h.mu.Lock()
 	if h.state&stateClosed != 0 {
 		h.state &^= stateScheduled
+		h.schedule = nil
 		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
 		h.impl.dropFuture()
@@ -153,6 +158,7 @@ func (r *Runnable) Run() bool {
 		}
 		h.mu.Lock()
 		h.state = h.state&^(stateRunning|stateScheduled) | stateClosed
+		h.schedule = nil
 		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
 		h.impl.dropFuture()
@@ -168,6 +174,7 @@ func (r *Runnable) Run() bool {
 		if dropOutput {
 			h.state |= stateClosed
 		}
+		h.schedule = nil
 		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
 		if dropOutput {
@@ -178,6 +185,7 @@ func (r *Runnable) Run() bool {
 	}
 	if h.state&stateClosed != 0 {
 		h.state &^= stateRunning | stateScheduled
+		h.schedule = nil
 		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
 		h.impl.dropFuture()
@@ -186,8 +194,9 @@ func (r *Runnable) Run() bool {
 	}
 	if h.state&stateScheduled != 0 {
 		h.state &^= stateRunning
+		schedule := h.schedule
 		h.mu.Unlock()
-		h.schedule(&Runnable{h: h})
+		schedule(&Runnable{h: h})
 		return true
 	}
 	h.state &^= stateRunning
@@ -204,6 +213,7 @@ func (r *Runnable) Close() {
 	h := r.take()
 	h.mu.Lock()
 	h.state = h.state&^stateScheduled | stateClosed
+	h.schedule = nil
 	aw := h.takeAwaiterLocked()
 	h.mu.Unlock()
 	h.impl.dropFuture()
@@ -227,6 +237,9 @@ func (t *rawTask[T]) poll(cx *Context) bool {
 }
 
 func (t *rawTask[T]) dropFuture() {
+	t.mu.Lock()
+	t.schedule = nil
+	t.mu.Unlock()
 	if t.dropped || t.future == nil {
 		t.dropped = true
 		return
@@ -238,6 +251,9 @@ func (t *rawTask[T]) dropFuture() {
 }
 
 func (t *rawTask[T]) dropOutput() {
+	t.mu.Lock()
+	t.schedule = nil
+	t.mu.Unlock()
 	var zero T
 	t.out = zero
 }
@@ -323,27 +339,29 @@ func (t *AsyncTask[T]) Cancel() {
 		return
 	}
 	h.state &^= stateTask
-	schedule := false
+	var schedule func(*Runnable)
 	dropOutput := false
 	var aw Waker
 	switch {
 	case h.state&(stateCompleted|stateClosed) == 0:
 		if h.state&(stateScheduled|stateRunning) == 0 {
-			schedule = true
+			schedule = h.schedule
+			h.schedule = nil
 			h.state |= stateScheduled
 		}
 		h.state |= stateClosed
 		aw = h.takeAwaiterLocked()
 	case h.state&stateCompleted != 0 && h.state&stateClosed == 0:
 		h.state |= stateClosed
+		h.schedule = nil
 		dropOutput = true
 	}
 	h.mu.Unlock()
 	if dropOutput {
 		t.raw.dropOutput()
 	}
-	if schedule {
-		h.schedule(&Runnable{h: h})
+	if schedule != nil {
+		schedule(&Runnable{h: h})
 	}
 	wakeAwaiter(aw)
 }
@@ -422,8 +440,8 @@ func (t *AsyncTask[T]) Poll(cx *Context) (T, bool) {
 	return v, true
 }
 
-func (h *header) finished() bool {
+func (h *header) isTerminal() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.state&(stateCompleted|stateClosed) != 0
+	return h.state&(stateCompleted|stateClosed) != 0 && h.state&(stateScheduled|stateRunning) == 0
 }
