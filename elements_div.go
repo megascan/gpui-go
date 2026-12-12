@@ -539,8 +539,13 @@ func newStateful[E any](element E) *Stateful[E] {
 // TrackFocus tracks handle's focus state for the element and makes it focusable.
 func (m *Interactive[S]) TrackFocus(handle FocusHandle) S {
 	i := m.self.Interactivity()
+	if prev, ok := i.trackedFocusHandle.Get(); ok {
+		prev.Release()
+	}
+	cloned := handle.Clone()
 	i.focusable = true
-	i.trackedFocusHandle = Some(handle.Clone())
+	i.trackedFocusHandle = Some(cloned)
+	i.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
 	return m.self
 }
 
@@ -1379,17 +1384,18 @@ type Interactivity struct {
 	// Active is whether the element was clicked; present only after layout.
 	Active Option[bool]
 	// Hovered is whether the element was hovered; present only after paint if a hitbox was created.
-	Hovered             Option[bool]
-	tooltipID           Option[TooltipID]
-	contentSize         Size[Pixels]
-	keyContext          Option[KeyContext]
-	focusable           bool
-	trackedFocusHandle  Option[FocusHandle]
-	trackedScrollHandle Option[ScrollHandle]
-	scrollAnchor        Option[ScrollAnchor]
-	scrollOffset        *Point[Pixels]
-	ongoingScroll       *OngoingScroll
-	group               Option[SharedString]
+	Hovered                    Option[bool]
+	tooltipID                  Option[TooltipID]
+	contentSize                Size[Pixels]
+	keyContext                 Option[KeyContext]
+	focusable                  bool
+	trackedFocusHandle         Option[FocusHandle]
+	trackedFocusDropRegistered bool
+	trackedScrollHandle        Option[ScrollHandle]
+	scrollAnchor               Option[ScrollAnchor]
+	scrollOffset               *Point[Pixels]
+	ongoingScroll              *OngoingScroll
+	group                      Option[SharedString]
 	// BaseStyle is the element's style before focus, active and other modifications.
 	BaseStyle                   StyleRefinement
 	focusStyle                  *StyleRefinement

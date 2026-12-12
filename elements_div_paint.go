@@ -259,7 +259,8 @@ func (i *Interactivity) RequestLayout(globalID *GlobalElementID, inspectorID *In
 			i.ongoingScroll = es.ongoingScroll
 		}
 
-		if handle, ok := i.trackedFocusHandle.Get(); ok {
+		if handle, ok := i.trackedFocusHandle.Get(); ok && !i.trackedFocusDropRegistered {
+			i.trackedFocusDropRegistered = true
 			window.deferArenaDrop(handle.Release)
 		}
 
