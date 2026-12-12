@@ -1217,3 +1217,171 @@ func TestTree_NoOpIncrementalUpdateToGraftedSubtreeRootEmitsNoChanges(t *testing
 	eq(t, wantParent, tree.nextState.nodes[subtreeNodeID(0)].parentAndIndex)
 	check(t, tree.state.nodes[subtreeNodeID(0)].data.Equal(&tree.nextState.nodes[subtreeNodeID(0)].data))
 }
+
+func buildSteadyStateTreeUpdate(nodeCount int) a11y.TreeUpdate {
+	childCount := max(nodeCount-1, 0)
+	children := make([]a11y.NodeID, childCount)
+	entries := make([]a11y.NodeEntry, 0, nodeCount)
+	for i := range childCount {
+		id := a11y.NodeID(i + 1)
+		children[i] = id
+		n := a11y.NewNode(a11y.RoleButton)
+		n.SetLabel(fmt.Sprintf("item-%d", i+1))
+		entries = append(entries, ent(id, n))
+	}
+	root := node(a11y.RoleWindow, children...)
+	root.SetLabel("benchmark-window")
+	entries = append(entries, ent(0, root))
+
+	focus := a11y.NodeID(0)
+	if childCount > 0 {
+		focus = a11y.NodeID(1)
+	}
+	return rootUpdate(focus, entries...)
+}
+
+func BenchmarkTreeUpdateAndProcessChanges(b *testing.B) {
+	for _, nodeCount := range []int{100, 1000} {
+		b.Run(fmt.Sprintf("nodes=%d", nodeCount), func(b *testing.B) {
+			update := buildSteadyStateTreeUpdate(nodeCount)
+			tree := NewTree(update.Clone(), true)
+			tree.UpdateAndProcessChanges(update, noOpHandler)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				tree.UpdateAndProcessChanges(update, noOpHandler)
+			}
+		})
+	}
+}
+
+func TestTree_SteadyStateUpdateZeroMapAllocs(t *testing.T) {
+	t.Run("single node tree zero total allocs", func(t *testing.T) {
+		update := buildSteadyStateTreeUpdate(1)
+		tree := NewTree(update.Clone(), true)
+		h := strictHandler("unexpected callback on steady-state update")
+		tree.UpdateAndProcessChanges(update, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateAndProcessChanges(update, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("steady-state single-node UpdateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+
+	t.Run("leaf-only steady-state update zero total allocs", func(t *testing.T) {
+		initial := buildSteadyStateTreeUpdate(100)
+		tree := NewTree(initial.Clone(), true)
+		leafUpdate := a11y.TreeUpdate{
+			Nodes:  initial.Nodes[:len(initial.Nodes)-1],
+			TreeID: a11y.TreeIDRoot(),
+			Focus:  initial.Focus,
+		}
+		h := strictHandler("unexpected callback on steady-state leaf update")
+		tree.UpdateAndProcessChanges(leafUpdate, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateAndProcessChanges(leafUpdate, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("steady-state leaf UpdateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+
+	t.Run("host focus no-op zero total allocs", func(t *testing.T) {
+		update := buildSteadyStateTreeUpdate(100)
+		tree := NewTree(update.Clone(), true)
+		h := strictHandler("unexpected callback on no-op host focus")
+		tree.UpdateHostFocusStateAndProcessChanges(true, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateHostFocusStateAndProcessChanges(true, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("no-op UpdateHostFocusStateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+}
+
+func TestTree_ScratchResetAfterInvalidUpdatePanic(t *testing.T) {
+	initial := rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1)),
+		ent(1, node(a11y.RoleButton)),
+	)
+	tree := NewTree(initial, true)
+
+	// Invalid update with an orphan node (99) that is neither in the tree nor a child.
+	invalid := a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			ent(99, node(a11y.RoleButton)),
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		tree.UpdateAndProcessChanges(invalid, noOpHandler)
+	}()
+	if !panicked {
+		t.Fatal("expected invalid TreeUpdate to panic")
+	}
+
+	sc := &tree.scratch
+	if len(sc.changes.addedNodeIDs) != 0 ||
+		len(sc.changes.updatedNodeIDs) != 0 ||
+		len(sc.changes.removedNodeIDs) != 0 ||
+		len(sc.unreachable) != 0 ||
+		len(sc.seenChildIDs) != 0 ||
+		len(sc.pendingNodes) != 0 ||
+		len(sc.pendingChildren) != 0 ||
+		len(sc.pendingGrafts) != 0 ||
+		len(sc.graftsToRemove) != 0 {
+		t.Fatalf("scratch maps were not cleared after panic: %+v", sc)
+	}
+}
+
+func TestTree_MetadataDirtySyncOnSubtreeAndGraftChanges(t *testing.T) {
+	subID := treeIDFromU128(42)
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1)),
+		ent(1, graftNode(subID)),
+	), true)
+
+	// Push subtree: modifies treeIndexMap and subtrees.
+	tree.UpdateAndProcessChanges(treeUpdate(subID, someTree(0), 0,
+		ent(0, node(a11y.RoleDocument, 1)),
+		ent(1, node(a11y.RoleButton)),
+	), noOpHandler)
+
+	if _, ok := tree.State().SubtreeRoot(subID); !ok {
+		t.Fatal("expected state.subtrees to contain pushed subtree")
+	}
+	if _, ok := tree.State().NodeByTreeLocalID(1, subID); !ok {
+		t.Fatal("expected state.treeIndexMap to resolve pushed subtree node")
+	}
+
+	// Update subtree focus: modifies subtrees only.
+	tree.UpdateAndProcessChanges(treeUpdate(subID, noTree(), 1), noOpHandler)
+	if tree.State().subtrees[subID].focus != tree.nextState.subtrees[subID].focus {
+		t.Fatalf("state.subtrees focus mismatch: got %v, want %v",
+			tree.State().subtrees[subID].focus, tree.nextState.subtrees[subID].focus)
+	}
+
+	// Remove graft node: modifies graftParents and subtrees.
+	tree.UpdateAndProcessChanges(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow)),
+	), noOpHandler)
+	if _, ok := tree.State().SubtreeRoot(subID); ok {
+		t.Fatal("expected removed subtree to be cleared from state.subtrees")
+	}
+	if len(tree.State().graftParents) != 0 {
+		t.Fatalf("expected state.graftParents to be empty, got %d", len(tree.State().graftParents))
+	}
+}
