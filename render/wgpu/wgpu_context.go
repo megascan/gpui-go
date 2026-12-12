@@ -31,6 +31,29 @@ type WgpuContext struct {
 	errors             *DeviceErrorState
 }
 
+// Release releases the context's queue, device, adapter and instance in order. It is idempotent.
+func (c *WgpuContext) Release() {
+	if c == nil {
+		return
+	}
+	if c.Queue != nil {
+		c.Queue.Release()
+		c.Queue = nil
+	}
+	if c.Device != nil {
+		c.Device.Release()
+		c.Device = nil
+	}
+	if c.Adapter != nil {
+		c.Adapter.Release()
+		c.Adapter = nil
+	}
+	if c.Instance != nil {
+		c.Instance.Release()
+		c.Instance = nil
+	}
+}
+
 // DeviceErrorState holds the errors reported by wgpu's device-wide callbacks.
 //
 // A device has exactly one lost callback and one uncaptured-error callback, so this state is
@@ -184,9 +207,13 @@ var headless struct {
 func wgpuContextNewHeadless() (*WgpuContext, gpu.TextureFormat, error) {
 	headless.mu.Lock()
 	defer headless.mu.Unlock()
-	if cached, ok := headless.created.Get(); ok && !cached.context.DeviceLost() {
-		context := *cached.context
-		return &context, cached.targetFormat, nil
+	if cached, ok := headless.created.Get(); ok {
+		if !cached.context.DeviceLost() {
+			context := *cached.context
+			return &context, cached.targetFormat, nil
+		}
+		cached.context.Release()
+		headless.created = gpuiutil.None[headlessContext]()
 	}
 	context, format, err := wgpuContextCreateHeadless()
 	if err != nil {
@@ -336,10 +363,12 @@ func wgpuContextCreateDevice(adapter gpu.Adapter) (gpu.Device, gpu.Queue, bool, 
 	return device, queue, dualSourceBlending, colorAtlasTextureFormat, nil
 }
 
+var wgpuCreateInstance = createInstance
+
 // WgpuContextInstance creates the native instance (Vulkan and GL backends). wgpu-native takes
 // the display connection from each surface, so display is unused.
 func WgpuContextInstance(display gpuiutil.Option[gpui.RawWindowHandle]) gpu.Instance {
-	return createInstance(gpu.InstanceDescriptor{Backends: gpu.BackendsVulkan | gpu.BackendsGl})
+	return wgpuCreateInstance(gpu.InstanceDescriptor{Backends: gpu.BackendsVulkan | gpu.BackendsGl})
 }
 
 // CheckCompatibleWithSurface fails when the context's adapter cannot present to surface.
