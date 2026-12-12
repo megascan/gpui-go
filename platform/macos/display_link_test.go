@@ -106,3 +106,83 @@ func TestDisplayLink_InvalidHostTimestampsFallBackToReceiptTime(t *testing.T) {
 func testTimestamp(hostTime uint64) cvTimeStamp {
 	return cvTimeStamp{hostTime: hostTime, flags: Kcvtimestamphosttimevalid}
 }
+
+func TestDisplayLink_UnsubscribeFinalSubscriberDeletesEntryAndReleasesOutsideLock(t *testing.T) {
+	prevMain := isMainThread
+	prevStop := cvDisplayLinkStop
+	prevRelease := cvDisplayLinkRelease
+	t.Cleanup(func() {
+		isMainThread = prevMain
+		cvDisplayLinkStop = prevStop
+		cvDisplayLinkRelease = prevRelease
+		r := lockRegistry()
+		delete(r.displays, 0xdeadbeef)
+		unlockRegistry()
+	})
+
+	isMainThread = func() bool { return true }
+
+	const (
+		testDisplayID uint32  = 0xdeadbeef
+		fakeLink      uintptr = 0x1234
+	)
+
+	stopped := 0
+	released := 0
+	cvDisplayLinkStop = func(link uintptr) int32 {
+		if link != fakeLink {
+			t.Errorf("Stop called with link %#x, want %#x", link, fakeLink)
+		}
+		if !registryMu.TryLock() {
+			t.Error("CVDisplayLinkStop called while registryMu was held")
+		} else {
+			registryMu.Unlock()
+		}
+		stopped++
+		return 0
+	}
+	cvDisplayLinkRelease = func(link uintptr) {
+		if link != fakeLink {
+			t.Errorf("Release called with link %#x, want %#x", link, fakeLink)
+		}
+		if !registryMu.TryLock() {
+			t.Error("CVDisplayLinkRelease called while registryMu was held")
+		} else {
+			registryMu.Unlock()
+		}
+		released++
+	}
+
+	r := lockRegistry()
+	r.displays[testDisplayID] = &displayEntry{
+		link:    DisplayLink(fakeLink),
+		running: true,
+		subscribers: []displayLinkSubscriber{
+			{id: 1},
+			{id: 2},
+		},
+	}
+	unlockRegistry()
+
+	unsubscribe(testDisplayID, 1)
+	if stopped != 0 || released != 0 {
+		t.Fatalf("after first unsubscribe: stopped=%d released=%d, want 0, 0", stopped, released)
+	}
+	r = lockRegistry()
+	_, stillPresent := r.displays[testDisplayID]
+	unlockRegistry()
+	if !stillPresent {
+		t.Fatal("displayID deleted while subscriber remained")
+	}
+
+	unsubscribe(testDisplayID, 2)
+	if stopped != 1 || released != 1 {
+		t.Fatalf("after final unsubscribe: stopped=%d released=%d, want 1, 1", stopped, released)
+	}
+	r = lockRegistry()
+	_, stillPresent = r.displays[testDisplayID]
+	unlockRegistry()
+	if stillPresent {
+		t.Fatal("displayID remained in registry after final subscriber unsubscribed")
+	}
+}

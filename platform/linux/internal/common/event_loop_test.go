@@ -3,6 +3,7 @@
 package common
 
 import (
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -124,5 +125,85 @@ func TestEventLoop_RescheduledPastTimerFiresOncePerDispatch(t *testing.T) {
 	}
 	if fires != 1 {
 		t.Fatalf("timer fired %d times in one dispatch, want 1", fires)
+	}
+}
+
+func TestEventLoop_StopUnblocksIdleRunWithoutWakeup(t *testing.T) {
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eventLoop.Close()
+	signal := eventLoop.GetSignal()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- eventLoop.Run(gpui.None[time.Duration](), func() {})
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	signal.Stop()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("EventLoop.Run did not exit after LoopSignal.Stop()")
+	}
+}
+
+func TestEventLoop_PollTimeoutMillisClamping(t *testing.T) {
+	cases := []struct {
+		name        string
+		remaining   time.Duration
+		wantMS      int
+		wantClamped bool
+	}{
+		{"negative", -5 * time.Millisecond, 0, false},
+		{"zero", 0, 0, false},
+		{"sub_ms", time.Nanosecond, 1, false},
+		{"exact_ms", 10 * time.Millisecond, 10, false},
+		{"max_int32_ms", maxPollTimeout, math.MaxInt32, false},
+		{"above_max_int32_ms", maxPollTimeout + time.Millisecond, math.MaxInt32, true},
+		{"max_int64_duration", time.Duration(math.MaxInt64), math.MaxInt32, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ms, clamped := pollTimeoutMillis(tc.remaining)
+			if ms < 0 || ms > math.MaxInt32 {
+				t.Fatalf("pollTimeoutMillis(%v) = %d, out of [0, math.MaxInt32]", tc.remaining, ms)
+			}
+			if ms != tc.wantMS || clamped != tc.wantClamped {
+				t.Fatalf("pollTimeoutMillis(%v) = (%d, %v), want (%d, %v)", tc.remaining, ms, clamped, tc.wantMS, tc.wantClamped)
+			}
+		})
+	}
+}
+
+func TestEventLoop_DispatchHugeTimeoutWakesCleanly(t *testing.T) {
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eventLoop.Close()
+	signal := eventLoop.GetSignal()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- eventLoop.Dispatch(gpui.Some(time.Duration(math.MaxInt64)))
+	}()
+
+	time.Sleep(15 * time.Millisecond)
+	signal.Wakeup()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Dispatch with huge timeout did not wake cleanly")
 	}
 }

@@ -30,6 +30,7 @@ var _ gpui.Platform = (*IosPlatform)(nil)
 
 type iosPlatformState struct {
 	application              *IosApplicationState
+	dispatcher               *apple.AppleDispatcher
 	backgroundExecutor       gpui.BackgroundExecutor
 	foregroundExecutor       gpui.ForegroundExecutor
 	textSystem               gpui.PlatformTextSystem
@@ -51,6 +52,7 @@ func NewIosPlatform() *IosPlatform {
 	textSystem := apple.NewAppleTextSystem()
 	state := &iosPlatformState{
 		application:        &IosApplicationState{},
+		dispatcher:         dispatcher,
 		backgroundExecutor: gpui.NewBackgroundExecutor(dispatcher),
 		foregroundExecutor: gpui.NewForegroundExecutor(dispatcher),
 		textSystem:         textSystem,
@@ -502,6 +504,9 @@ func (p *IosPlatform) Close() {
 		state.powerModeObserver.Close()
 	}
 	state.application.Close()
+	if state.dispatcher != nil {
+		state.dispatcher.Close()
+	}
 }
 
 const safariServicesPath = "/System/Library/Frameworks/SafariServices.framework/SafariServices"

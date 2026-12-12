@@ -6,6 +6,7 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -177,8 +178,11 @@ type LoopSignal struct {
 	ping *Ping
 }
 
-// Stop makes Run return once the loop finishes waiting for events.
-func (s LoopSignal) Stop() { s.stop.Store(true) }
+// Stop stops the loop and wakes it if it is waiting for events.
+func (s LoopSignal) Stop() {
+	s.stop.Store(true)
+	s.ping.Ping()
+}
 
 // Wakeup makes the loop's current or next wait return early.
 func (s LoopSignal) Wakeup() { s.ping.Ping() }
@@ -417,11 +421,19 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 	remaining := timeout
 	for {
 		ms := -1
+		clamped := false
 		if hasTimeout {
-			ms = int((remaining + time.Millisecond - 1) / time.Millisecond)
+			ms, clamped = pollTimeoutMillis(remaining)
 		}
-		_, err := unix.Poll(inner.pollFds, ms)
+		n, err := unix.Poll(inner.pollFds, ms)
 		if err == nil {
+			if clamped && n == 0 {
+				elapsed := time.Since(now)
+				if elapsed < timeout {
+					remaining = timeout - elapsed
+					continue
+				}
+			}
 			break
 		}
 		if errors.Is(err, unix.EINTR) {
@@ -521,6 +533,18 @@ func (h loopTimerHeap) peek() (*loopTimer, bool) {
 		return nil, false
 	}
 	return h[0], true
+}
+
+const maxPollTimeout = time.Duration(math.MaxInt32) * time.Millisecond
+
+func pollTimeoutMillis(remaining time.Duration) (int, bool) {
+	if remaining <= 0 {
+		return 0, false
+	}
+	if remaining >= maxPollTimeout {
+		return math.MaxInt32, remaining > maxPollTimeout
+	}
+	return int((remaining + time.Millisecond - 1) / time.Millisecond), false
 }
 
 func (l *EventLoop) dispatchIdles() {

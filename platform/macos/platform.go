@@ -100,6 +100,7 @@ type MacPlatform struct {
 var _ gpui.Platform = (*MacPlatform)(nil)
 
 type macPlatformState struct {
+	dispatcher                     *apple.AppleDispatcher
 	backgroundExecutor             gpui.BackgroundExecutor
 	foregroundExecutor             gpui.ForegroundExecutor
 	textSystem                     gpui.PlatformTextSystem
@@ -171,6 +172,7 @@ func NewMacPlatform(headless bool) *MacPlatform {
 	findPasteboard, _ := PasteboardFind()
 	p := &MacPlatform{
 		state: macPlatformState{
+			dispatcher:          dispatcher,
 			headless:            headless,
 			activationPolicy:    gpui.ActivationPolicyRegular,
 			textSystem:          textSystem,
@@ -489,6 +491,17 @@ func (p *MacPlatform) Run(onFinishLaunching func()) {
 	p.mu.Lock()
 	p.state.applicationCreated = false
 	p.mu.Unlock()
+	p.Close()
+}
+
+// Close shuts down the platform's dispatcher and releases its worker goroutines. It is idempotent.
+func (p *MacPlatform) Close() {
+	p.mu.Lock()
+	dispatcher := p.state.dispatcher
+	p.mu.Unlock()
+	if dispatcher != nil {
+		dispatcher.Close()
+	}
 }
 
 // Quit terminates the application asynchronously, from the main queue.
@@ -1388,6 +1401,7 @@ func willTerminate(this objc.ID) {
 		}
 		platform.mu.Unlock()
 	}
+	platform.Close()
 }
 
 func onKeyboardLayoutChange(this objc.ID) {
