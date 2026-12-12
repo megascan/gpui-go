@@ -31,11 +31,14 @@ import (
 type AppleDispatcher struct {
 	gpui.PlatformDispatcherDefaults
 	backgroundSender *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	mainSender       *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	mainReceiver     *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
 }
 
 // NewAppleDispatcher returns a dispatcher with a worker pool and GCD's main queue.
 func NewAppleDispatcher() *AppleDispatcher {
 	backgroundSender, backgroundReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
+	mainSender, mainReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
 	for range max(runtime.NumCPU(), minWorkerThreads) {
 		receiver := backgroundReceiver.Clone()
 		go func() {
@@ -46,7 +49,11 @@ func NewAppleDispatcher() *AppleDispatcher {
 	}
 	backgroundReceiver.Close()
 
-	d := &AppleDispatcher{backgroundSender: backgroundSender}
+	d := &AppleDispatcher{
+		backgroundSender: backgroundSender,
+		mainSender:       mainSender,
+		mainReceiver:     mainReceiver,
+	}
 	gpui.BindPlatformDispatcherDefaults(&d.PlatformDispatcherDefaults, d)
 	return d
 }
@@ -64,9 +71,39 @@ func (d *AppleDispatcher) Dispatch(runnable gpui.RunnableVariant, priority gpui.
 	gpuiutil.LogErr(d.backgroundSender.Send(priority, runnable))
 }
 
+// PumpMainThread runs one ready main-thread runnable when called on the main thread while no App
+// is borrowed, deferring coroutines when nested inside a modal loop.
+func (d *AppleDispatcher) PumpMainThread() bool {
+	if !d.IsMainThread() || gpui.AppBorrowed() {
+		return false
+	}
+	allowCoroutines := callbackDepth() == foregroundCallbackDepth
+	if runnable, ok := popDeferredMain(allowCoroutines); ok {
+		executeRunnable(runnable)
+		return true
+	}
+	for {
+		runnable, ok, err := d.mainReceiver.TryPop()
+		if err != nil || !ok {
+			return false
+		}
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			deferredMain = append(deferredMain, runnable)
+			scheduleDeferredRetry()
+			continue
+		}
+		executeRunnable(runnable)
+		return true
+	}
+}
+
 // DispatchOnMainThread runs runnable on the main queue.
 func (d *AppleDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
-	context := runnables.Insert(runnable)
+	if err := d.mainSender.Send(priority, runnable); err != nil {
+		return
+	}
+	d.NotifyMainThreadWakers()
+	context := mainWakes.Insert(d)
 	gcd.MainQueue().ExecAsyncF(context, trampolineFunction())
 }
 
@@ -233,7 +270,7 @@ func setAudioThreadPriority() error {
 const minWorkerThreads = 2
 
 var (
-	runnables       gcd.Handles[gpui.RunnableVariant]
+	mainWakes       gcd.Handles[*AppleDispatcher]
 	trampolineOnce  sync.Once
 	trampolineFn    gcd.Function
 	profilerThreads sync.Map
@@ -260,8 +297,12 @@ func currentProfilerThread() gpui.ThreadID {
 }
 
 func trampoline(context uintptr) {
-	runnable, ok := runnables.Take(context)
+	d, ok := mainWakes.Take(context)
 	if !ok {
+		return
+	}
+	runnable, ok, err := d.mainReceiver.TryPop()
+	if err != nil || !ok {
 		return
 	}
 	handleMainRunnable(runnable)

@@ -1443,6 +1443,7 @@ type PlatformDispatcher interface {
 	DispatchAfter(duration time.Duration, runnable RunnableVariant)
 	DispatchOnMainThreadWhenIdle(runnable RunnableVariant, timeout Option[time.Duration])
 	IdleTimeRemaining() (time.Duration, bool)
+	PumpMainThread() bool
 	SpawnRealtime(f func())
 	Now() scheduler.Instant
 	IncreaseTimerResolution() TimerResolutionGuard
@@ -1451,15 +1452,31 @@ type PlatformDispatcher interface {
 	AsThreaded() *ThreadedDispatcher
 }
 
+type mainThreadNotifier interface {
+	registerMainThreadWake(wake func()) func()
+	NotifyMainThreadWakers()
+}
+
+type mainThreadWakers struct {
+	count  atomic.Int32
+	mu     sync.Mutex
+	nextID uint64
+	wakers map[uint64]func()
+}
+
 // PlatformDispatcherDefaults carries the default bodies of PlatformDispatcher's provided methods.
 // Bind it with BindPlatformDispatcherDefaults in the implementation's constructor.
 type PlatformDispatcherDefaults struct {
-	self PlatformDispatcher
+	self       PlatformDispatcher
+	mainWakers *mainThreadWakers
 }
 
 // BindPlatformDispatcherDefaults makes the provided methods dispatch to self.
 func BindPlatformDispatcherDefaults(d *PlatformDispatcherDefaults, self PlatformDispatcher) {
 	d.self = self
+	if d.mainWakers == nil {
+		d.mainWakers = &mainThreadWakers{}
+	}
 }
 
 func (d *PlatformDispatcherDefaults) bound() PlatformDispatcher {
@@ -1467,6 +1484,50 @@ func (d *PlatformDispatcherDefaults) bound() PlatformDispatcher {
 		panic(fmt.Sprintf(unboundDefaultsMessage, "PlatformDispatcherDefaults", "BindPlatformDispatcherDefaults"))
 	}
 	return d.self
+}
+
+func (d *PlatformDispatcherDefaults) registerMainThreadWake(wake func()) func() {
+	w := d.mainWakers
+	if w == nil {
+		return func() {}
+	}
+	w.mu.Lock()
+	if w.wakers == nil {
+		w.wakers = make(map[uint64]func())
+	}
+	w.nextID++
+	id := w.nextID
+	w.wakers[id] = wake
+	w.count.Store(int32(len(w.wakers)))
+	w.mu.Unlock()
+	return func() {
+		w.mu.Lock()
+		delete(w.wakers, id)
+		w.count.Store(int32(len(w.wakers)))
+		w.mu.Unlock()
+	}
+}
+
+// NotifyMainThreadWakers wakes any main-thread blockers waiting for queued main-thread work.
+func (d *PlatformDispatcherDefaults) NotifyMainThreadWakers() {
+	w := d.mainWakers
+	if w == nil || w.count.Load() == 0 {
+		return
+	}
+	w.mu.Lock()
+	var list []func()
+	for _, wake := range w.wakers {
+		list = append(list, wake)
+	}
+	w.mu.Unlock()
+	for _, wake := range list {
+		wake()
+	}
+}
+
+// PumpMainThread runs one ready main-thread runnable when safe to do so, reporting whether one ran.
+func (d *PlatformDispatcherDefaults) PumpMainThread() bool {
+	return false
 }
 
 // DispatchOnMainThreadWhenIdle runs the runnable on the main thread when it is idle; the default

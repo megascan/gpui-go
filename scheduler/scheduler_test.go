@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"weak"
@@ -940,4 +941,45 @@ func TestScheduler_SpawnDedicatedDetachedChildRunsAfterRootCompletes(t *testing.
 	if !childRan {
 		t.Fatal("detached child must complete after the root, not be cancelled with it")
 	}
+}
+
+func TestScheduler_DrainTasksHandlesNestedBlockWithoutParkingPanic(t *testing.T) {
+	s := NewTestScheduler(DefaultTestSchedulerConfig())
+	fg := s.Foreground()
+	gateTx, gateRx := Oneshot[struct{}]()
+
+	var childUnwound atomic.Bool
+	fg.Spawn(func(sc *Scope) (struct{}, error) {
+		defer childUnwound.Store(true)
+		_, _ = gateRx.Recv(sc)
+		return struct{}{}, nil
+	}).Detach()
+
+	fg.Spawn(func(sc *Scope) (struct{}, error) {
+		defer func() {
+			s.Block(nil, PollFn(func(*Context) (struct{}, bool) {
+				return struct{}{}, childUnwound.Load()
+			}), nil)
+		}()
+		_, _ = gateRx.Recv(sc)
+		return struct{}{}, nil
+	}).Detach()
+
+	s.Run()
+	s.DrainTasks()
+	gateTx.Close()
+	s.DrainTasks()
+
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected Parking forbidden panic outside DrainTasks")
+		}
+		if msg, ok := r.(string); !ok || !strings.Contains(msg, "Parking forbidden.") {
+			t.Fatalf("unexpected panic: %v", r)
+		}
+	}()
+	s.Block(nil, PollFn(func(*Context) (struct{}, bool) {
+		return struct{}{}, false
+	}), nil)
 }
