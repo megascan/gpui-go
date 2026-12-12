@@ -11,6 +11,7 @@ import (
 	"weak"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/render/wgpu"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -59,6 +60,7 @@ type webWindowInner struct {
 	browserWindow                    js.Value
 	canvas                           js.Value
 	imeMirror                        *imeMirror
+	a11y                             *webA11yBridge
 	viewport                         *WebViewport
 	hasDevicePixelSupport            bool
 	isMac                            bool
@@ -227,6 +229,29 @@ func newWebWindow(
 		state:                 mutableState,
 		touchIDs:              touchIDs{active: map[int32]gpui.TouchID{}},
 	}
+	if dom, ok := newJSA11yDOM(browserWindow); ok {
+		mirrorEl := &jsA11yElement{val: mirror.eventTarget(), tag: "textarea"}
+		inner.a11y = newWebA11yBridge(
+			dom,
+			dpr,
+			mutableState.isActive,
+			mirrorEl,
+			inner.handleKeyDown,
+			inner.handleKeyUp,
+			func(label string, isTextInput bool) {
+				if isTextInput {
+					if label == "" {
+						label = "Text input"
+					}
+					inner.imeMirror.setAriaLabel(label)
+					inner.imeMirror.setAriaHidden(false)
+				} else {
+					inner.imeMirror.setAriaHidden(true)
+					inner.imeMirror.setAriaLabel("")
+				}
+			},
+		)
+	}
 
 	rafClosure := inner.createRafClosure()
 	inner.wakeFrameLoop()
@@ -338,6 +363,9 @@ func createResizeObserverClosure(inner *webWindowInner) js.Func {
 
 		inner.state.bounds.Size = gpui.Size[gpui.Pixels]{Width: gpui.Px(logicalWidth), Height: gpui.Px(logicalHeight)}
 		inner.state.scaleFactor = dprF32
+		if inner.a11y != nil {
+			inner.a11y.setScaleFactor(dprF32)
+		}
 
 		newSize := gpui.Size[gpui.Pixels]{Width: gpui.Px(logicalWidth), Height: gpui.Px(logicalHeight)}
 
@@ -387,6 +415,9 @@ func (w *webWindowInner) refreshActiveStatus() {
 	previous := w.state.isActive
 	w.state.isActive = active
 	if previous != active {
+		if w.a11y != nil {
+			w.a11y.updateHostFocus(active)
+		}
 		withCallback(w, func(c *webWindowCallbacks) *gpui.Option[func(bool)] { return &c.activeStatusChange },
 			func(callback func(bool)) { callback(active) })
 	}
@@ -542,6 +573,7 @@ func (w *WebWindow) Close() {
 	handle.Close()
 
 	_, _ = jsCall(w.inner.canvas, "remove")
+	w.inner.a11y.Close()
 	w.inner.imeMirror.remove()
 	w.activeWindow.Take()
 	*w.lifecycle = webWindowLifecycleClosed
@@ -753,6 +785,18 @@ func (w *WebWindow) Insets() gpui.WindowInsets {
 
 // TextInputStateChanged reacts to editability transitions.
 func (w *WebWindow) TextInputStateChanged(change gpui.TextInputStateChange) {
+	switch change {
+	case gpui.TextInputStateChangeFocusGained:
+		label := "Text input"
+		if l, ok := w.inner.a11y.focusedNodeLabel(); ok && l != "" {
+			label = l
+		}
+		w.inner.imeMirror.setAriaLabel(label)
+		w.inner.imeMirror.setAriaHidden(false)
+	case gpui.TextInputStateChangeFocusLost:
+		w.inner.imeMirror.setAriaHidden(true)
+		w.inner.imeMirror.setAriaLabel("")
+	}
 	if w.inner.touchInput {
 		switch change {
 		case gpui.TextInputStateChangeFocusGained:
@@ -977,3 +1021,32 @@ func (w *WebWindow) WindowControls() gpui.WindowControls {
 
 // SetClientInset does nothing.
 func (w *WebWindow) SetClientInset(inset gpui.Pixels) {}
+
+// A11yInit attaches the semantic DOM accessibility overlay bridge to the window.
+func (w *WebWindow) A11yInit(callbacks gpui.A11yCallbacks) {
+	if w.inner.a11y != nil {
+		w.inner.a11y.init(callbacks)
+	}
+}
+
+// A11yTreeUpdate applies treeUpdate to the semantic DOM accessibility overlay when active.
+func (w *WebWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
+	if w.inner.a11y != nil {
+		w.inner.a11y.updateTree(treeUpdate)
+	}
+}
+
+// A11yUpdateWindowBounds syncs the overlay's scale factor with the window.
+func (w *WebWindow) A11yUpdateWindowBounds() {
+	if w.inner.a11y != nil {
+		w.inner.a11y.setScaleFactor(w.inner.state.scaleFactor)
+	}
+}
+
+// ActivateA11y explicitly activates the semantic DOM accessibility overlay bridge.
+func (w *WebWindow) ActivateA11y() bool {
+	if w.inner.a11y == nil {
+		return false
+	}
+	return w.inner.a11y.activate()
+}

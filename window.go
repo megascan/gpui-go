@@ -1917,7 +1917,7 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 	a11yActiveFlag := new(atomic.Bool)
 	var closeA11yChannels func()
 
-	if runtime.GOARCH != "wasm" && !accessibilityForceDisabled {
+	if !accessibilityForceDisabled {
 		initialRootNode := a11y.NewNode(a11y.RoleWindow)
 		if title, ok := initialWindowTitle.Get(); ok {
 			initialRootNode.SetLabel(string(title))
