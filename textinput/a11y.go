@@ -107,6 +107,131 @@ type a11yCharInfo struct {
 	x1        gpui.Pixels
 }
 
+type lineXCursor struct {
+	layout    *gpui.LineLayout
+	runIdx    int
+	glyphIdx  int
+	lastIndex int
+	unordered bool
+}
+
+func newLineXCursor(layout *gpui.LineLayout) lineXCursor {
+	if layout == nil {
+		return lineXCursor{}
+	}
+	unordered := false
+	prev := 0
+	first := true
+outer:
+	for _, run := range layout.Runs {
+		for _, glyph := range run.Glyphs {
+			if !first && glyph.Index < prev {
+				unordered = true
+				break outer
+			}
+			prev = glyph.Index
+			first = false
+		}
+	}
+	return lineXCursor{
+		layout:    layout,
+		unordered: unordered,
+	}
+}
+
+func (c *lineXCursor) xForIndex(index int) gpui.Pixels {
+	if c.layout == nil {
+		return 0
+	}
+	if c.unordered || index < c.lastIndex {
+		return c.layout.XForIndex(index)
+	}
+	c.lastIndex = index
+	for c.runIdx < len(c.layout.Runs) {
+		glyphs := c.layout.Runs[c.runIdx].Glyphs
+		for c.glyphIdx < len(glyphs) {
+			if glyphs[c.glyphIdx].Index >= index {
+				return glyphs[c.glyphIdx].Position.X
+			}
+			c.glyphIdx++
+		}
+		c.runIdx++
+		c.glyphIdx = 0
+	}
+	return c.layout.Width
+}
+
+type a11yRunCacheKey struct {
+	firstID      a11y.NodeID
+	multiline    bool
+	rawText      string
+	displayText  string
+	masked       bool
+	lineLayout   *gpui.LineLayout
+	visLineCount int
+	bounds       gpui.Bounds[gpui.Pixels]
+	scroll       gpui.Pixels
+	scrollY      gpui.Pixels
+	lineHeight   gpui.Pixels
+	scaleFactor  float32
+}
+
+type a11yRunCache struct {
+	valid            bool
+	key              a11yRunCacheKey
+	wrappedLayouts   []*gpui.WrappedLineLayout
+	unwrappedLayouts []*gpui.LineLayout
+	nodes            []a11y.NodeEntry
+	runs             []a11yRunEntry
+}
+
+func (c *a11yRunCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.valid = false
+	c.key = a11yRunCacheKey{}
+	c.wrappedLayouts = nil
+	c.unwrappedLayouts = nil
+	c.nodes = nil
+	c.runs = nil
+}
+
+func (c *a11yRunCache) matches(key a11yRunCacheKey, wrappedLines []gpui.WrappedLine) bool {
+	if !c.valid || c.key != key {
+		return false
+	}
+	if key.multiline {
+		if len(c.wrappedLayouts) != len(wrappedLines) || len(c.unwrappedLayouts) != len(wrappedLines) {
+			return false
+		}
+		for i, wl := range wrappedLines {
+			if wl.WrappedLineLayout != c.wrappedLayouts[i] || wl.UnwrappedLayout != c.unwrappedLayouts[i] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (c *a11yRunCache) store(key a11yRunCacheKey, wrappedLines []gpui.WrappedLine, nodes []a11y.NodeEntry, runs []a11yRunEntry) {
+	c.valid = true
+	c.key = key
+	if key.multiline {
+		c.wrappedLayouts = make([]*gpui.WrappedLineLayout, len(wrappedLines))
+		c.unwrappedLayouts = make([]*gpui.LineLayout, len(wrappedLines))
+		for i, wl := range wrappedLines {
+			c.wrappedLayouts[i] = wl.WrappedLineLayout
+			c.unwrappedLayouts[i] = wl.UnwrappedLayout
+		}
+	} else {
+		c.wrappedLayouts = nil
+		c.unwrappedLayouts = nil
+	}
+	c.nodes = nodes
+	c.runs = runs
+}
+
 func scaleA11yRect(left, top, right, bottom gpui.Pixels, scale float32) a11y.Rect {
 	return a11y.Rect{
 		X0: float64(float32(left) * scale),
@@ -160,7 +285,7 @@ func wordStartCharIndices(lineStr string, charByteStarts []int) []int {
 	return out
 }
 
-func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
+func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder, cache *a11yRunCache) {
 	if !snap.ok {
 		return
 	}
@@ -175,6 +300,7 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 		lineHeight = snap.bounds.Size.Height
 	}
 	if snap.rawText == "" {
+		cache.invalidate()
 		id := builder.SyntheticNodeID(a11yRunKey{line: 0, chunk: 0})
 		node := a11y.NewNode(a11y.RoleTextRun)
 		node.SetValue("")
@@ -189,7 +315,65 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 		return
 	}
 
+	useMultiline := snap.multiline && len(snap.visLines) > 0
+	cacheable := false
+	if cache != nil {
+		if useMultiline {
+			cacheable = len(snap.wrappedLines) > 0
+			for _, wl := range snap.wrappedLines {
+				if wl.WrappedLineLayout == nil || wl.UnwrappedLayout == nil {
+					cacheable = false
+					break
+				}
+			}
+		} else {
+			cacheable = snap.line.LineLayout != nil
+		}
+	}
+
+	var cacheKey a11yRunCacheKey
+	if cacheable {
+		cacheKey = a11yRunCacheKey{
+			firstID:      builder.SyntheticNodeID(a11yRunKey{line: 0, chunk: 0}),
+			multiline:    useMultiline,
+			rawText:      snap.rawText,
+			displayText:  snap.displayText,
+			masked:       snap.dmap.masked,
+			visLineCount: len(snap.visLines),
+			bounds:       snap.bounds,
+			scroll:       snap.scroll,
+			scrollY:      snap.scrollY,
+			lineHeight:   lineHeight,
+			scaleFactor:  scale,
+		}
+		if !useMultiline {
+			cacheKey.lineLayout = snap.line.LineLayout
+		}
+		if cache.matches(cacheKey, snap.wrappedLines) {
+			for _, entry := range cache.nodes {
+				builder.PushChild(entry.ID, entry.Node)
+			}
+			snap.a11yRuns = cache.runs
+			if len(cache.runs) > 0 {
+				anchorPos := a11yPosForRawOffset(cache.runs, snap.anchor)
+				focusPos := a11yPosForRawOffset(cache.runs, snap.head)
+				parent.SetTextSelection(a11y.TextSelection{Anchor: anchorPos, Focus: focusPos})
+			}
+			return
+		}
+	} else if cache != nil {
+		cache.invalidate()
+	}
+
 	var runs []a11yRunEntry
+	var cachedNodes []a11y.NodeEntry
+	pushChild := func(id a11y.NodeID, node a11y.Node) {
+		builder.PushChild(id, node)
+		if cacheable {
+			cachedNodes = append(cachedNodes, a11y.NodeEntry{ID: id, Node: node})
+		}
+	}
+
 	originX := snap.bounds.Left() - snap.scroll
 	originY := snap.bounds.Top() - snap.scrollY
 
@@ -197,6 +381,10 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 		lineStr := snap.displayText[dispStart:dispEnd]
 		starts := splitA11yChars(lineStr)
 		chars := make([]a11yCharInfo, 0, len(starts)+1)
+		var x0 gpui.Pixels
+		if len(starts) > 0 {
+			x0 = xAt(dispStart + starts[0])
+		}
 		for i, relStart := range starts {
 			relEnd := len(lineStr)
 			if i+1 < len(starts) {
@@ -204,10 +392,10 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 			}
 			ds := dispStart + relStart
 			de := dispStart + relEnd
-			x0 := xAt(ds)
 			x1 := xAt(de)
-			if x1 < x0 {
-				x1 = x0
+			clampedX1 := x1
+			if clampedX1 < x0 {
+				clampedX1 = x0
 			}
 			chars = append(chars, a11yCharInfo{
 				dispStart: ds,
@@ -215,8 +403,9 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 				rawStart:  snap.dmap.displayToRaw(ds),
 				byteLen:   de - ds,
 				x0:        x0,
-				x1:        x1,
+				x1:        clampedX1,
 			})
+			x0 = x1
 		}
 		lineEndDisp := dispEnd
 		if hasNewline {
@@ -240,7 +429,7 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 			node.SetCharacterLengths([]uint8{})
 			node.SetCharacterPositions([]float32{})
 			node.SetCharacterWidths([]float32{})
-			builder.PushChild(id, node)
+			pushChild(id, node)
 			runs = append(runs, a11yRunEntry{
 				id:             id,
 				charRawOffsets: []int{snap.dmap.displayToRaw(dispStart)},
@@ -255,6 +444,7 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 			chunkIDs[c] = builder.SyntheticNodeID(a11yRunKey{line: lineIdx, chunk: c})
 		}
 
+		wsCursor := 0
 		for c := range numChunks {
 			cStart := c * maxA11yRunChars
 			cEnd := min(cStart+maxA11yRunChars, len(chars))
@@ -281,11 +471,13 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 				rawOffs[n] = lineEndRaw
 			}
 
+			for wsCursor < len(wsIdx) && wsIdx[wsCursor] < cStart {
+				wsCursor++
+			}
 			var chunkWords []uint8
-			for _, w := range wsIdx {
-				if w >= cStart && w < cEnd {
-					chunkWords = append(chunkWords, uint8(w-cStart))
-				}
+			for wsCursor < len(wsIdx) && wsIdx[wsCursor] < cEnd {
+				chunkWords = append(chunkWords, uint8(wsIdx[wsCursor]-cStart))
+				wsCursor++
 			}
 
 			node := a11y.NewNode(a11y.RoleTextRun)
@@ -303,7 +495,7 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 			if c+1 < numChunks {
 				node.SetNextOnLine(chunkIDs[c+1])
 			}
-			builder.PushChild(chunkIDs[c], node)
+			pushChild(chunkIDs[c], node)
 			runs = append(runs, a11yRunEntry{
 				id:             chunkIDs[c],
 				charRawOffsets: rawOffs,
@@ -311,26 +503,34 @@ func buildA11yTextRuns(snap *frameSnapshot, builder *gpui.A11ySubtreeBuilder) {
 		}
 	}
 
-	if snap.multiline && len(snap.visLines) > 0 {
+	if useMultiline {
+		curPara := -1
+		var cursor lineXCursor
 		for idx, vl := range snap.visLines {
-			wl := snap.wrappedLines[vl.paraIdx]
-			unwrapped := wl.UnwrappedLayout
+			if vl.paraIdx != curPara {
+				curPara = vl.paraIdx
+				cursor = newLineXCursor(snap.wrappedLines[vl.paraIdx].UnwrappedLayout)
+			}
 			paraStart := vl.dispStart - vl.localStart
 			startX := vl.startX
 			emitLine(idx, vl.dispStart, vl.dispEnd, vl.hasNewline, vl.y, vl.width, func(dispIdx int) gpui.Pixels {
-				if unwrapped == nil {
+				if cursor.layout == nil {
 					return 0
 				}
-				return unwrapped.XForIndex(dispIdx-paraStart) - startX
+				return cursor.xForIndex(dispIdx-paraStart) - startX
 			})
 		}
 	} else {
 		line := snap.line
+		cursor := newLineXCursor(line.LineLayout)
 		emitLine(0, 0, len(snap.displayText), false, 0, line.Width(), func(dispIdx int) gpui.Pixels {
-			return line.XForIndex(dispIdx)
+			return cursor.xForIndex(dispIdx)
 		})
 	}
 
+	if cacheable {
+		cache.store(cacheKey, snap.wrappedLines, cachedNodes, runs)
+	}
 	snap.a11yRuns = runs
 	if len(runs) > 0 {
 		anchorPos := a11yPosForRawOffset(runs, snap.anchor)
