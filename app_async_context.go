@@ -41,6 +41,30 @@ func (cx *AsyncApp) upgradeApp() (*AppCell, bool) {
 	return app, app != nil
 }
 
+// DispatchCallback enqueues fn to run directly on the main thread with a mutable *App without
+// an iter.Pull coroutine, so latency-sensitive UI state updates can execute live during Windows
+// and macOS nested native modal loops whenever the App is not borrowed. Safe to call from any
+// goroutine; if the App has been released or is quitting when the callback runs, fn is not
+// invoked.
+func (cx *AsyncApp) DispatchCallback(fn func(cx *App)) {
+	weakApp := cx.app
+	cx.foregroundExecutor.ToSend().DispatchCallback(func() {
+		cell := weakApp.Value()
+		if cell == nil {
+			return
+		}
+		lock, err := cell.tryBorrowMut(gpuiutil.CallerLocation(0))
+		if err != nil {
+			return
+		}
+		defer lock.Release()
+		if lock.quitting {
+			return
+		}
+		lock.update(fn)
+	})
+}
+
 func (cx *AsyncApp) appBorrowed() bool {
 	app, ok := cx.upgradeApp()
 	return ok && app.borrowFlag != 0

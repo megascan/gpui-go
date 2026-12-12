@@ -2,9 +2,15 @@ package gpui
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"weak"
+
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 // NativeViewID identifies a NativeView within its window.
@@ -28,7 +34,14 @@ type NativeView struct {
 
 type nativeViewHandle struct {
 	state    *nativeViewState
-	released bool
+	released atomic.Bool
+	cleanup  runtime.Cleanup
+}
+
+type nativeViewHandleCleanup struct {
+	id       NativeViewID
+	state    *nativeViewState
+	leakSink weak.Pointer[scheduler.LeakSink]
 }
 
 type nativeViewState struct {
@@ -39,8 +52,69 @@ type nativeViewState struct {
 	shownHitbox     Option[HitboxID]
 	reservedActions map[reflect.Type]struct{}
 	attachment      NativeViewAttachment
-	refs            int
-	dropped         bool
+	refs            atomic.Int64
+	dropped         atomic.Bool
+	closeOnce       sync.Once
+	leakSink        weak.Pointer[scheduler.LeakSink]
+}
+
+func newNativeViewHandle(state *nativeViewState) *nativeViewHandle {
+	h := &nativeViewHandle{state: state}
+	h.cleanup = runtime.AddCleanup(h, collectNativeViewHandle, nativeViewHandleCleanup{
+		id:       state.id,
+		state:    state,
+		leakSink: state.leakSink,
+	})
+	return h
+}
+
+func collectNativeViewHandle(c nativeViewHandleCleanup) {
+	if currentLeakDetectionMode() == leakDetectionStrict {
+		recordStrictLeak(c.leakSink, fmt.Sprintf("NativeView %v was collected without Release", c.id))
+	}
+	dropNativeViewHandle(c.state, true)
+}
+
+func atomicDecrInt64IfPositive(count *atomic.Int64) (prev int64, ok bool) {
+	for {
+		cur := count.Load()
+		if cur <= 0 {
+			return cur, false
+		}
+		if count.CompareAndSwap(cur, cur-1) {
+			return cur, true
+		}
+	}
+}
+
+func dropNativeViewHandle(state *nativeViewState, fromCleanup bool) {
+	if state == nil {
+		return
+	}
+	prev, decremented := atomicDecrInt64IfPositive(&state.refs)
+	if !decremented {
+		if fromCleanup {
+			recordStrictLeak(state.leakSink, fmt.Sprintf("Detected over-release of NativeView %v during GC cleanup", state.id))
+			return
+		}
+		panic("gpui: over-release of NativeView")
+	}
+	if prev == 1 {
+		state.dropped.Store(true)
+		state.closeOnce.Do(func() {
+			if fromCleanup {
+				defer func() {
+					if r := recover(); r != nil {
+						recordStrictLeak(state.leakSink, fmt.Sprintf("NativeView %v cleanup recovered panic: %v", state.id, r))
+					}
+				}()
+			}
+			if state.attachment != nil {
+				state.attachment.Close()
+			}
+			state.focusHandle.Release()
+		})
+	}
 }
 
 // NewNativeView attaches a platform view to the window. It fails on platforms that cannot
@@ -56,6 +130,10 @@ func NewNativeView(view uintptr, window *Window, cx *App) (NativeView, error) {
 		return NativeView{}, errors.New("this platform cannot show native views")
 	}
 	window.nextNativeViewID++
+	var sink weak.Pointer[scheduler.LeakSink]
+	if cx != nil && cx.leakSink != nil {
+		sink = weak.Make(cx.leakSink)
+	}
 	state := &nativeViewState{
 		id:              id,
 		window:          window.handle,
@@ -63,14 +141,15 @@ func NewNativeView(view uintptr, window *Window, cx *App) (NativeView, error) {
 		background:      TransparentBlack(),
 		reservedActions: make(map[reflect.Type]struct{}),
 		attachment:      attachment,
-		refs:            1,
+		leakSink:        sink,
 	}
+	state.refs.Store(1)
 	window.nativeViews = append(window.nativeViews, weak.Make(state))
-	return NativeView{handle: &nativeViewHandle{state: state}}, nil
+	return NativeView{handle: newNativeViewHandle(state)}, nil
 }
 
 func (v NativeView) state() *nativeViewState {
-	if v.handle == nil || v.handle.released {
+	if v.handle == nil || v.handle.released.Load() {
 		panic("gpui: use of a released NativeView")
 	}
 	return v.handle.state
@@ -79,24 +158,18 @@ func (v NativeView) state() *nativeViewState {
 // Clone returns a new handle to the same view.
 func (v NativeView) Clone() NativeView {
 	state := v.state()
-	state.refs++
-	return NativeView{handle: &nativeViewHandle{state: state}}
+	state.refs.Add(1)
+	return NativeView{handle: newNativeViewHandle(state)}
 }
 
 // Release drops this handle. The view is detached from its window when the last handle is
 // released. Release is idempotent.
 func (v NativeView) Release() {
-	if v.handle == nil || v.handle.released {
+	if v.handle == nil || !v.handle.released.CompareAndSwap(false, true) {
 		return
 	}
-	v.handle.released = true
-	state := v.handle.state
-	state.refs--
-	if state.refs == 0 {
-		state.dropped = true
-		state.attachment.Close()
-		state.focusHandle.Release()
-	}
+	v.handle.cleanup.Stop()
+	dropNativeViewHandle(v.handle.state, false)
 }
 
 // DropElementState releases this handle when evicted from element state.
@@ -209,7 +282,7 @@ func (e *nativeViewElement) IntoAnyElement() AnyElement {
 
 func liveNativeView(view weak.Pointer[nativeViewState]) *nativeViewState {
 	state := view.Value()
-	if state == nil || state.dropped {
+	if state == nil || state.dropped.Load() {
 		return nil
 	}
 	return state
