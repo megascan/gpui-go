@@ -79,9 +79,13 @@ type WithTimeout[T any] struct {
 // Poll polls the inner future, then the timer.
 func (w *WithTimeout[T]) Poll(cx *scheduler.Context) (scheduler.Result[T], bool) {
 	if output, ok := w.future.Poll(cx); ok {
+		w.timer.Cancel()
 		return scheduler.Result[T]{Value: output}, true
 	}
 	if _, ok := w.timer.Poll(cx); ok {
+		if cancelable, ok := w.future.(interface{ Cancel() }); ok {
+			cancelable.Cancel()
+		}
 		return scheduler.Result[T]{Err: Timeout{}}, true
 	}
 	return scheduler.Result[T]{}, false
