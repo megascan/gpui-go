@@ -2238,7 +2238,7 @@ func (w *Window) elementAliased() PaddedBool32 {
 	return PaddedBool32FromBool(w.currentElementAliased)
 }
 
-func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
+func (w *Window) reachesBorder(from sceneMark, subtreeBounds Bounds[ScaledPixels], bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
 	probe := Quad{
 		Bounds:       w.snapBounds(bounds),
 		CornerRadii:  cornerRadii.Scale(w.ScaleFactor()),
@@ -2260,16 +2260,23 @@ func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadi
 		BottomRight: radius(probe.CornerRadii.BottomRight, widths.Bottom, widths.Right),
 		BottomLeft:  radius(probe.CornerRadii.BottomLeft, widths.Bottom, widths.Left),
 	}
+	if !boundsReachesBorder(subtreeBounds, probe.Bounds, inner, innerRadii) {
+		return false
+	}
 	return w.nextFrame.scene.anyPrimitiveSince(from, func(primitive Bounds[ScaledPixels]) bool {
-		touched := primitive.Intersect(probe.Bounds)
-		if touched.IsEmpty() {
-			return false
-		}
-		return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
-			!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
+		return boundsReachesBorder(primitive, probe.Bounds, inner, innerRadii)
 	})
+}
+
+func boundsReachesBorder(rect, probeBounds, inner Bounds[ScaledPixels], innerRadii Corners[ScaledPixels]) bool {
+	touched := rect.Intersect(probeBounds)
+	if touched.IsEmpty() {
+		return false
+	}
+	return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
+		!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
 }
 
 func insideRoundedRect(p Point[ScaledPixels], rect Bounds[ScaledPixels], radii Corners[ScaledPixels]) bool {
