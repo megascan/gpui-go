@@ -212,6 +212,10 @@ func (c *LinuxCommon) Close() {
 	}
 	c.PowerSender.Close()
 	c.dispatcher.Close()
+	if c.systemNotifications != nil {
+		c.systemNotifications.Close()
+		c.systemNotifications = nil
+	}
 	c.sessionBus.close()
 	c.systemBus.close()
 }
