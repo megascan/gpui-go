@@ -3,42 +3,23 @@
 package windows
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/megascan/gpui-go/internal/shaderparity"
 	"github.com/megascan/gpui-go/internal/win/d3d"
 )
 
-var upstreamShaderHashes = map[string]string{
-	"shaders.hlsl":          "06a67a456cc23748474f9a972f940d867517792a2b5244756294caf56e0afaae",
-	"alpha_correction.hlsl": "d37b106f1266b40a0e17478455dfaac1205214f597e23fbd0a26455c49806bf4",
-}
-
 func TestDirectxShaders_MatchUpstream(t *testing.T) {
 	embedded := map[string][]byte{
-		"shaders.hlsl":          shadersHLSL,
-		"alpha_correction.hlsl": alphaCorrectionHLSL,
+		"platform/windows/shaders.hlsl":          shadersHLSL,
+		"platform/windows/alpha_correction.hlsl": alphaCorrectionHLSL,
 	}
-	refDir := filepath.Join("..", "..", "_ref", "gpui_windows", "src")
-	_, refErr := os.Stat(refDir)
-	for name, source := range embedded {
-		sum := sha256.Sum256(source)
-		if got := hex.EncodeToString(sum[:]); got != upstreamShaderHashes[name] {
-			t.Errorf("%s sha256 %s, want %s", name, got, upstreamShaderHashes[name])
-		}
-		if refErr != nil {
-			continue
-		}
-		ref, err := os.ReadFile(filepath.Join(refDir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if sha256.Sum256(ref) != sum {
-			t.Errorf("%s differs from upstream", name)
+	repoRoot := filepath.Join("..", "..")
+	for localPath, source := range embedded {
+		if err := shaderparity.VerifyBytes(repoRoot, localPath, source); err != nil {
+			t.Error(err)
 		}
 	}
 }

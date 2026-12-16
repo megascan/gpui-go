@@ -432,7 +432,8 @@ func (w nodeWrapper) state(isWindowFocused bool) StateSet {
 	}
 	if state.IsReadOnlySupported() && state.IsReadOnlyOrDisabled() {
 		atspiState.Insert(StateReadOnly)
-	} else {
+	}
+	if !state.IsDisabled() {
 		atspiState.Insert(StateEnabled | StateSensitive)
 	}
 	if w.isFocused() {
