@@ -21,17 +21,22 @@ type cosmicFont struct {
 }
 
 func newCosmicFont(db *fontDatabase, id faceID) (f *cosmicFont, ok bool) {
+	f, _, ok = newCosmicFontWithSize(db, id)
+	return f, ok
+}
+
+func newCosmicFontWithSize(db *fontDatabase, id faceID) (f *cosmicFont, estimatedBytes int, ok bool) {
 	defer func() {
 		if r := recover(); r != nil {
-			f, ok = nil, false
+			f, estimatedBytes, ok = nil, 0, false
 		}
 	}()
-	parsed, loader, err := db.loadFont(id)
+	parsed, tables, err := db.loadFontAndTables(id)
 	if err != nil {
-		return nil, false
+		return nil, 0, false
 	}
 	face := font.NewFace(parsed)
-	tables := readRawTables(loader)
+	glyphs := newSwashGlyphMetrics(tables)
 	return &cosmicFont{
 		id:      id,
 		font:    parsed,
@@ -39,10 +44,22 @@ func newCosmicFont(db *fontDatabase, id faceID) (f *cosmicFont, ok bool) {
 		shaper:  harfbuzz.NewFont(face),
 		metrics: newSkrifaMetrics(tables),
 		swash:   newSwashMetrics(tables),
-		glyphs:  newSwashGlyphMetrics(tables),
+		glyphs:  glyphs,
 		color:   newSwashColorProxy(tables),
 		bitmaps: newSwashBitmapStrikesProxy(tables),
-	}, true
+	}, estimateCosmicFontBytes(tables, glyphs.glyphCount), true
+}
+
+func estimateCosmicFontBytes(t rawTables, glyphCount uint16) int {
+	rawBytes := len(t.head) + len(t.hhea) + len(t.os2) + len(t.post) +
+		len(t.hmtx) + len(t.vhea) + len(t.vmtx) + len(t.maxp) +
+		len(t.colr) + len(t.cpal) + len(t.eblc) + len(t.ebdt) +
+		len(t.cblc) + len(t.cbdt) + len(t.sbix) + len(t.name)
+	est := rawBytes + int(glyphCount)*256
+	if est < 64<<10 {
+		est = 64 << 10
+	}
+	return est
 }
 
 func (f *cosmicFont) charmap(ch rune) (glyph uint16) {
