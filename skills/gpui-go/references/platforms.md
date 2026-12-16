@@ -12,8 +12,8 @@
 
 ## Status
 
-- Verified on Linux only. Every Linux example builds, runs and has a checked screenshot.
-- macOS, iOS, Windows and web (GOOS=js) are checked only by cross `go vet` and `go test -c` (plus Wine for some Windows tests). No real-OS run has happened yet. Treat behaviour there as unverified and say so when it matters, for example `Show` handling, menus or native views.
+- Verified on Linux (every Linux example builds, runs and has a checked screenshot) and tested on Windows 11 (the full test suite passes and the examples run; per-monitor DPI scaling, IME composition and toast banners are unconfirmed).
+- macOS, iOS and web (GOOS=js) are checked only by cross `go vet` and `go test -c`. No real-OS run has happened yet. Treat behaviour there as unverified and say so when it matters, for example `Show` handling, menus or native views.
 - On any other GOOS, `platform.Application()` panics with "gpui: the current platform is not ported yet". It does not return an error.
 
 ## Toolchain and module
@@ -57,7 +57,7 @@ func main() {
 ## Windows
 
 - No cgo: x/sys/windows plus hand-written COM, with D3D11, DirectComposition and DirectWrite. HLSL is compiled at startup with `d3dcompiler_47`.
-- There is no headless renderer, so screenshots go through a real window.
+- Headless rendering is supported via `platform.CurrentHeadlessRenderer`, which returns `DirectXHeadlessRenderer` (offscreen Direct3D 11 with WARP fallback).
 - `GPUI_DISABLE_DIRECT_COMPOSITION=1` (or `true`) disables DirectComposition. Other values are ignored.
 
 ## Web (wasm)

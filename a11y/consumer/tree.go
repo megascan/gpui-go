@@ -278,6 +278,13 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 		root = s.data.Root
 	}
 
+	expectedRootParent := gpuiutil.None[parentAndIndex]()
+	if treeID != a11y.TreeIDRoot() {
+		if graftNodeID, ok := s.graftParents[treeID]; ok {
+			expectedRootParent = gpuiutil.Some(parentAndIndex{graftNodeID, 0})
+		}
+	}
+
 	pendingNodes := map[NodeID]a11y.Node{}
 	pendingChildren := map[NodeID]parentAndIndex{}
 	pendingGrafts := map[a11y.TreeID]NodeID{}
@@ -311,8 +318,11 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 		}
 
 		if ns, ok := s.nodes[nodeID]; ok {
-			if localNodeID == root {
-				ns.parentAndIndex = gpuiutil.None[parentAndIndex]()
+			if localNodeID == root && ns.parentAndIndex != expectedRootParent {
+				ns.parentAndIndex = expectedRootParent
+				if changes != nil {
+					changes.updatedNodeIDs.insert(nodeID)
+				}
 			}
 			for _, childID := range ns.data.Children() {
 				mappedExistingChildID := mapID(childID)
@@ -345,7 +355,7 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 			delete(pendingChildren, nodeID)
 			addNode(s.nodes, pendingGrafts, changes, gpuiutil.Some(pi), nodeID, nodeData)
 		} else if localNodeID == root {
-			addNode(s.nodes, pendingGrafts, changes, gpuiutil.None[parentAndIndex](), nodeID, nodeData)
+			addNode(s.nodes, pendingGrafts, changes, expectedRootParent, nodeID, nodeData)
 		} else {
 			pendingNodes[nodeID] = nodeData
 		}
@@ -415,12 +425,19 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 		}
 	}
 
-	if newRootID, ok := newTreeRoot.Get(); ok {
-		if graftNodeID, ok := s.graftParents[treeID]; ok {
-			if rootState, ok := s.nodes[newRootID]; ok {
-				rootState.parentAndIndex = gpuiutil.Some(parentAndIndex{graftNodeID, 0})
-				if changes != nil && !changes.addedNodeIDs.contains(newRootID) {
-					changes.updatedNodeIDs.insert(newRootID)
+	if subtree, ok := s.subtrees[treeID]; ok {
+		rootID := subtree.root
+		if rootState, ok := s.nodes[rootID]; ok {
+			expected := gpuiutil.None[parentAndIndex]()
+			if treeID != a11y.TreeIDRoot() {
+				if graftNodeID, ok := s.graftParents[treeID]; ok {
+					expected = gpuiutil.Some(parentAndIndex{graftNodeID, 0})
+				}
+			}
+			if rootState.parentAndIndex != expected {
+				rootState.parentAndIndex = expected
+				if changes != nil && !changes.addedNodeIDs.contains(rootID) {
+					changes.updatedNodeIDs.insert(rootID)
 				}
 			}
 		}
@@ -431,15 +448,9 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 	s.validateGlobal()
 }
 
-func (s *State) updateHostFocusState(isHostFocused bool, changes *internalChanges) {
-	focus, _ := s.focus.toComponents()
-	update := a11y.TreeUpdate{
-		Nodes:  nil,
-		Tree:   gpuiutil.None[a11y.Tree](),
-		TreeID: a11y.TreeIDRoot(),
-		Focus:  focus,
-	}
-	s.update(update, isHostFocused, changes)
+func (s *State) updateHostFocusState(isHostFocused bool) {
+	s.isHostFocused = isHostFocused
+	s.validateGlobal()
 }
 
 // HasNode reports whether the tree contains a node with the given ID.
@@ -614,7 +625,7 @@ func (t *Tree) UpdateAndProcessChanges(update a11y.TreeUpdate, handler ChangeHan
 // UpdateHostFocusStateAndProcessChanges sets host focus and reports the changes to handler.
 func (t *Tree) UpdateHostFocusStateAndProcessChanges(isHostFocused bool, handler ChangeHandler) {
 	changes := newInternalChanges()
-	t.nextState.updateHostFocusState(isHostFocused, changes)
+	t.nextState.updateHostFocusState(isHostFocused)
 	t.processChanges(changes, handler)
 }
 
