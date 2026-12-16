@@ -23,7 +23,7 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 | `platform.CurrentPlatform(headless bool)`, `platform.CurrentHeadlessRenderer()` | For headless rendering and screenshots |
 | `(*Application).Run(func(cx *gpui.App))` | Call from `main`. Importing `platform` pins main to the OS thread |
 | Builders on `*Application` | `WithAssets(AssetSource)`, `WithQuitMode`, `WithHTTPClient`, `OnOpenURLs`, `OnReopen` |
-| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
+| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
 
 ## Application and App
 
