@@ -147,10 +147,15 @@ type lazyBus struct {
 func (b *lazyBus) get(connect func() (*godbus.Conn, error)) (*godbus.Conn, error) {
 	b.once.Do(func() {
 		if connect == nil {
+			b.mu.Lock()
 			b.err = errors.New("no D-Bus connection available")
+			b.mu.Unlock()
 			return
 		}
 		conn, err := connect()
+		if err == nil && conn == nil {
+			err = errors.New("no D-Bus connection available")
+		}
 		b.mu.Lock()
 		b.conn, b.err = conn, err
 		b.mu.Unlock()
@@ -169,6 +174,9 @@ func (b *lazyBus) close() {
 	b.mu.Lock()
 	conn := b.conn
 	b.conn = nil
+	if b.err == nil {
+		b.err = errors.New("D-Bus connection closed")
+	}
 	b.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
