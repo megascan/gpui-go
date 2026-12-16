@@ -461,8 +461,19 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 		}
 	})
 	found := waitSignals(t, signals, "org.a11y.atspi.Cache.AddAccessible", "org.a11y.atspi.Event.Object.ChildrenChanged")
-	if got := replySignatures.signal("org.a11y.atspi.Cache.AddAccessible"); got != "(so)(so)(so)iiassusau" {
+	if got := replySignatures.signal("org.a11y.atspi.Cache.AddAccessible"); got != "((so)(so)(so)iiassusau)" {
 		t.Fatalf("AddAccessible signature = %q", got)
+	}
+	addSignal := found["org.a11y.atspi.Cache.AddAccessible"]
+	if len(addSignal.Body) != 1 {
+		t.Fatalf("AddAccessible body len = %d, want 1", len(addSignal.Body))
+	}
+	var added cacheItem
+	if err := dbus.Store(addSignal.Body, &added); err != nil {
+		t.Fatalf("AddAccessible decode: %v", err)
+	}
+	if added.Object.BusName != appName || added.App != objectRef(appName, objectIDRoot()) || added.Parent != (ownedObjectAddress{BusName: appName, Path: windowPath}) || added.Index != 1 {
+		t.Fatalf("AddAccessible item = %+v", added)
 	}
 	signal = found["org.a11y.atspi.Event.Object.ChildrenChanged"]
 	if signal.Body[0] != "add" || signal.Body[1] != int32(1) {
@@ -476,8 +487,19 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 		}
 	})
 	found = waitSignals(t, signals, "org.a11y.atspi.Cache.RemoveAccessible", "org.a11y.atspi.Event.Object.ChildrenChanged")
-	if got := replySignatures.signal("org.a11y.atspi.Cache.RemoveAccessible"); got != "so" {
+	if got := replySignatures.signal("org.a11y.atspi.Cache.RemoveAccessible"); got != "(so)" {
 		t.Fatalf("RemoveAccessible signature = %q", got)
+	}
+	removeSignal := found["org.a11y.atspi.Cache.RemoveAccessible"]
+	if len(removeSignal.Body) != 1 {
+		t.Fatalf("RemoveAccessible body len = %d, want 1", len(removeSignal.Body))
+	}
+	var removed ownedObjectAddress
+	if err := dbus.Store(removeSignal.Body, &removed); err != nil {
+		t.Fatalf("RemoveAccessible decode: %v", err)
+	}
+	if removed != added.Object {
+		t.Fatalf("RemoveAccessible ref = %+v, want %+v", removed, added.Object)
 	}
 	signal = found["org.a11y.atspi.Event.Object.ChildrenChanged"]
 	if signal.Body[0] != "remove" || signal.Body[1] != int32(-1) {
