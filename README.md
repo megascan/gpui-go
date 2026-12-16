@@ -88,7 +88,7 @@ func main() {
 
 ## Examples
 
-[examples/](examples/) has about 50 programs ported from upstream, covering layout, text, images, SVG, lists, input, drag and drop, animation and window management. Run one from a checkout:
+[examples/README.md](examples/README.md) catalogs all 57 runnable programs in `examples/` (49 upstream ports and 8 Go-only additions), covering layout, text, images, SVG, lists, input, widgets, drag and drop, animation and window management. Run one from a checkout:
 
 ```sh
 go run ./examples/hello_world
@@ -96,7 +96,7 @@ go run ./examples/counter
 go run ./examples/uniform_list
 ```
 
-Some examples only build on one platform (for example `layer_shell` on Wayland, `native_view_appkit_field` on macOS, `web_hello_web` for `GOOS=js`).
+`web_hello_web` is build-tagged for `js && wasm` and only builds with `GOOS=js GOARCH=wasm`. `layer_shell` (Wayland on Linux), `ios_ios` (iOS), `native_view` and `native_view_appkit_field` (macOS) compile on all platforms using off-platform runtime stubs, and `toggle_headless` has an empty `js` stub.
 
 ## Documentation
 

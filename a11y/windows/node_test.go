@@ -3,7 +3,9 @@
 package windows
 
 import (
+	"slices"
 	"testing"
+	"unsafe"
 
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/a11y/consumer"
@@ -209,5 +211,317 @@ func TestNode_PlatformNodeReferenceCounting(t *testing.T) {
 	context.Release()
 	if com.ObjectOf(check.Interface(platformNodeSimple)) != nil {
 		t.Fatal("Release left a platform node alive")
+	}
+}
+
+func controlsTestUpdate(controls []a11y.NodeID) a11y.TreeUpdate {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetLabel("Window")
+	window.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	controller := a11y.NewNode(a11y.RoleButton)
+	controller.SetLabel("Controller")
+	if len(controls) > 0 {
+		controller.SetControls(controls)
+	}
+
+	target2 := a11y.NewNode(a11y.RoleCheckBox)
+	target2.SetLabel("Target 2")
+
+	target3 := a11y.NewNode(a11y.RoleCheckBox)
+	target3.SetLabel("Target 3")
+
+	target4 := a11y.NewNode(a11y.RoleCheckBox)
+	target4.SetLabel("Target 4")
+
+	hiddenTarget := a11y.NewNode(a11y.RoleCheckBox)
+	hiddenTarget.SetLabel("Hidden Target")
+	hiddenTarget.SetHidden()
+
+	genericTarget := a11y.NewNode(a11y.RoleGenericContainer)
+
+	tree := a11y.NewTree(0)
+	tree.ToolkitName = gpuiutil.Some("gpui")
+	return a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: controller},
+			{ID: 2, Node: target2},
+			{ID: 3, Node: target3},
+			{ID: 4, Node: target4},
+			{ID: 5, Node: hiddenTarget},
+			{ID: 6, Node: genericTarget},
+		},
+		Tree:   gpuiutil.Some(tree),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}
+}
+
+func variantControlledNodeIDs(t *testing.T, v *com.VARIANT) []consumer.NodeID {
+	t.Helper()
+	if v.VT == com.VT_EMPTY {
+		return nil
+	}
+	if v.VT != com.VT_ARRAY|com.VT_UNKNOWN {
+		t.Fatalf("unexpected VARIANT type %#x, want VT_ARRAY|VT_UNKNOWN", v.VT)
+	}
+	sa := v.Array()
+	if sa == nil {
+		t.Fatal("nil SAFEARRAY in VT_ARRAY|VT_UNKNOWN VARIANT")
+	}
+	lower, err := com.SafeArrayGetLBound(sa, 1)
+	if err != nil {
+		t.Fatalf("SafeArrayGetLBound: %v", err)
+	}
+	upper, err := com.SafeArrayGetUBound(sa, 1)
+	if err != nil {
+		t.Fatalf("SafeArrayGetUBound: %v", err)
+	}
+	ids := make([]consumer.NodeID, 0, upper-lower+1)
+	for i := lower; i <= upper; i++ {
+		var unk *com.IUnknown
+		if err := com.SafeArrayGetElement(sa, i, unsafe.Pointer(&unk)); err != nil {
+			t.Fatalf("SafeArrayGetElement(%d): %v", i, err)
+		}
+		if unk == nil {
+			t.Fatalf("nil element at index %d", i)
+		}
+		p := platformNodeOf(unk)
+		if p == nil {
+			unk.Release()
+			t.Fatalf("element %d is not a platformNode", i)
+		}
+		ids = append(ids, p.nodeID)
+		unk.Release()
+	}
+	return ids
+}
+
+func TestNode_EnqueueSimplePropertyChanges_Controls(t *testing.T) {
+	allTargetLocalIDs := []a11y.NodeID{2, 3, 4, 5, 6}
+
+	tests := []struct {
+		name        string
+		oldControls []a11y.NodeID
+		newControls []a11y.NodeID
+		wantEvent   bool
+		wantTargets []a11y.NodeID
+	}{
+		{
+			name:        "0-to-N growth",
+			oldControls: nil,
+			newControls: []a11y.NodeID{2, 3},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{2, 3},
+		},
+		{
+			name:        "1-to-N growth",
+			oldControls: []a11y.NodeID{2},
+			newControls: []a11y.NodeID{2, 3, 4},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{2, 3, 4},
+		},
+		{
+			name:        "shrinking to non-empty",
+			oldControls: []a11y.NodeID{2, 3, 4},
+			newControls: []a11y.NodeID{2},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{2},
+		},
+		{
+			name:        "shrinking to empty",
+			oldControls: []a11y.NodeID{2, 3},
+			newControls: nil,
+			wantEvent:   true,
+			wantTargets: nil,
+		},
+		{
+			name:        "same-length replacement",
+			oldControls: []a11y.NodeID{2, 3},
+			newControls: []a11y.NodeID{2, 4},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{2, 4},
+		},
+		{
+			name:        "same-length reorder",
+			oldControls: []a11y.NodeID{2, 3},
+			newControls: []a11y.NodeID{3, 2},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{3, 2},
+		},
+		{
+			name:        "unchanged empty",
+			oldControls: nil,
+			newControls: nil,
+			wantEvent:   false,
+		},
+		{
+			name:        "unchanged non-empty",
+			oldControls: []a11y.NodeID{2, 3},
+			newControls: []a11y.NodeID{2, 3},
+			wantEvent:   false,
+		},
+		{
+			name:        "filtered nodes skipped on growth",
+			oldControls: nil,
+			newControls: []a11y.NodeID{5, 2, 6, 3},
+			wantEvent:   true,
+			wantTargets: []a11y.NodeID{2, 3},
+		},
+		{
+			name:        "filtered nodes do not trigger spurious change",
+			oldControls: []a11y.NodeID{2},
+			newControls: []a11y.NodeID{5, 2, 6},
+			wantEvent:   false,
+		},
+		{
+			name:        "shrinking to only filtered nodes emits empty variant",
+			oldControls: []a11y.NodeID{2, 5},
+			newControls: []a11y.NodeID{6},
+			wantEvent:   true,
+			wantTargets: nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldTree := consumer.NewTree(controlsTestUpdate(tc.oldControls), true)
+			newTree := consumer.NewTree(controlsTestUpdate(tc.newControls), true)
+			context := newContext(WindowHandle{}, newTree, &recordingHandler{}, false)
+			defer context.Release()
+
+			oldNode, ok := oldTree.State().NodeByTreeLocalID(1, a11y.TreeIDRoot())
+			if !ok {
+				t.Fatal("old controller node missing")
+			}
+			newNode := nodeByLocalID(t, context, 1)
+
+			controllerObj := context.getOrCreatePlatformNode(newNode.ID())
+			controllerObj.Release()
+			if controllerObj.RefCount() != 1 {
+				t.Fatalf("controller refcount %d before enqueue, want 1", controllerObj.RefCount())
+			}
+
+			var oldBuf, newBuf []uint16
+			oldWrapper := nodeWrapper{node: &oldNode, stringBuffer: &oldBuf}
+			newWrapper := nodeWrapper{node: &newNode, stringBuffer: &newBuf}
+
+			var queue []queuedEvent
+			newWrapper.enqueueSimplePropertyChanges(&queue, context, controllerObj.Interface(platformNodeSimple), &oldWrapper)
+
+			var controllerEvents []*queuedEventPropertyChanged
+			for _, ev := range queue {
+				if propEv, ok := ev.(*queuedEventPropertyChanged); ok && propEv.propertyID == uiaControllerForPropertyID {
+					controllerEvents = append(controllerEvents, propEv)
+				}
+			}
+
+			if !tc.wantEvent {
+				if len(controllerEvents) != 0 {
+					t.Fatalf("got %d uiaControllerForPropertyID events, want 0", len(controllerEvents))
+				}
+				if controllerObj.RefCount() != 1 {
+					t.Fatalf("controller refcount %d, want 1", controllerObj.RefCount())
+				}
+				for _, localID := range allTargetLocalIDs {
+					id := nodeByLocalID(t, context, localID).ID()
+					if _, exists := context.platformNodes[id]; exists {
+						t.Fatalf("unexpected platform node created for unchanged target %d", localID)
+					}
+				}
+				for _, ev := range queue {
+					ev.release()
+				}
+				return
+			}
+
+			if len(controllerEvents) != 1 {
+				t.Fatalf("got %d uiaControllerForPropertyID events, want 1", len(controllerEvents))
+			}
+			ev := controllerEvents[0]
+			if ev.oldValue.VT != com.VT_EMPTY {
+				t.Fatalf("oldValue.VT = %#x, want VT_EMPTY", ev.oldValue.VT)
+			}
+			if controllerObj.RefCount() != 2 {
+				t.Fatalf("controller refcount %d while queued, want 2", controllerObj.RefCount())
+			}
+
+			var wantIDs []consumer.NodeID
+			for _, localID := range tc.wantTargets {
+				wantIDs = append(wantIDs, nodeByLocalID(t, context, localID).ID())
+			}
+			gotIDs := variantControlledNodeIDs(t, &ev.newValue)
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Fatalf("controlled targets = %v, want %v", gotIDs, wantIDs)
+			}
+
+			for _, localID := range allTargetLocalIDs {
+				id := nodeByLocalID(t, context, localID).ID()
+				obj, exists := context.platformNodes[id]
+				if slices.Contains(tc.wantTargets, localID) {
+					if !exists {
+						t.Fatalf("expected platform node for target %d", localID)
+					}
+					if obj.RefCount() != 2 {
+						t.Fatalf("target %d refcount %d while queued, want 2", localID, obj.RefCount())
+					}
+				} else if exists {
+					t.Fatalf("unexpected platform node created for target %d", localID)
+				}
+			}
+
+			for _, qev := range queue {
+				qev.release()
+			}
+
+			if controllerObj.RefCount() != 1 {
+				t.Fatalf("controller refcount %d after release, want 1", controllerObj.RefCount())
+			}
+			for _, localID := range tc.wantTargets {
+				id := nodeByLocalID(t, context, localID).ID()
+				if got := context.platformNodes[id].RefCount(); got != 1 {
+					t.Fatalf("target %d refcount %d after release, want 1", localID, got)
+				}
+			}
+		})
+	}
+}
+
+func TestNode_EnqueueSimplePropertyChanges_ControlsUnchangedPreservesExistingRefCount(t *testing.T) {
+	oldTree := consumer.NewTree(controlsTestUpdate([]a11y.NodeID{2, 3}), true)
+	newTree := consumer.NewTree(controlsTestUpdate([]a11y.NodeID{2, 3}), true)
+	context := newContext(WindowHandle{}, newTree, &recordingHandler{}, false)
+	defer context.Release()
+
+	oldNode, ok := oldTree.State().NodeByTreeLocalID(1, a11y.TreeIDRoot())
+	if !ok {
+		t.Fatal("old controller node missing")
+	}
+	newNode := nodeByLocalID(t, context, 1)
+	target2ID := nodeByLocalID(t, context, 2).ID()
+
+	controllerObj := context.getOrCreatePlatformNode(newNode.ID())
+	controllerObj.Release()
+	target2Obj := context.getOrCreatePlatformNode(target2ID)
+	target2Obj.Release()
+	if target2Obj.RefCount() != 1 {
+		t.Fatalf("target 2 refcount %d before enqueue, want 1", target2Obj.RefCount())
+	}
+
+	var oldBuf, newBuf []uint16
+	oldWrapper := nodeWrapper{node: &oldNode, stringBuffer: &oldBuf}
+	newWrapper := nodeWrapper{node: &newNode, stringBuffer: &newBuf}
+
+	var queue []queuedEvent
+	newWrapper.enqueueSimplePropertyChanges(&queue, context, controllerObj.Interface(platformNodeSimple), &oldWrapper)
+	if len(queue) != 0 {
+		for _, ev := range queue {
+			ev.release()
+		}
+		t.Fatalf("got %d queued events, want 0", len(queue))
+	}
+	if target2Obj.RefCount() != 1 {
+		t.Fatalf("target 2 refcount %d after unchanged enqueue, want 1", target2Obj.RefCount())
 	}
 }
