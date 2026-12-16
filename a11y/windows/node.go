@@ -1123,25 +1123,26 @@ func (w *nodeWrapper) enqueueSimplePropertyChanges(queue *[]queuedEvent, context
 	newNext, newStop := pullIncluded(w.node)
 	defer newStop()
 	areEqual := true
-	var controls []*com.IUnknown
+	var controlIDs []consumer.NodeID
 	for {
 		a, aok := oldNext()
 		b, bok := newNext()
-		if aok && bok {
-			areEqual = areEqual && a.ID() == b.ID()
-			controls = append(controls, context.getOrCreatePlatformNode(b.ID()).Interface(platformNodeSimple))
-		} else if !aok && !bok {
+		if !aok && !bok {
 			break
-		} else {
+		}
+		if bok {
+			controlIDs = append(controlIDs, b.ID())
+		}
+		if !aok || !bok || a.ID() != b.ID() {
 			areEqual = false
 		}
 	}
 	if !areEqual {
-		enqueuePropertyChange(queue, element, uiaControllerForPropertyID, variantEmpty(), variantFromUnknowns(controls))
-	} else {
-		for _, c := range controls {
-			c.Release()
+		controls := make([]*com.IUnknown, 0, len(controlIDs))
+		for _, id := range controlIDs {
+			controls = append(controls, context.getOrCreatePlatformNode(id).Interface(platformNodeSimple))
 		}
+		enqueuePropertyChange(queue, element, uiaControllerForPropertyID, variantEmpty(), variantFromUnknowns(controls))
 	}
 }
 
