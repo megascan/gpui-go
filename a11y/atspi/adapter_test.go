@@ -251,6 +251,59 @@ func TestAdapter_TextChangeEmitsRemovedAndInserted(t *testing.T) {
 	}
 }
 
+func TestAdapter_DisabledToggleEmitsEnabledAndSensitiveStateChanges(t *testing.T) {
+	log := &eventLog{}
+	adapter := NewAdapter(NewAppContext(gpuiutil.None[string]()), log, initialTree(), true, WindowBounds{}, noOpActionHandler{})
+	defer adapter.Release()
+
+	collectStateChanges := func(events []Event) []ObjectEventStateChanged {
+		var got []ObjectEventStateChanged
+		for _, e := range events {
+			if o, ok := e.(EventObject); ok {
+				if sc, ok := o.Event.(ObjectEventStateChanged); ok {
+					got = append(got, sc)
+				}
+			}
+		}
+		return got
+	}
+
+	assertStateChanges := func(step string, got []ObjectEventStateChanged, wantVal bool) {
+		t.Helper()
+		var sawEnabled, sawSensitive bool
+		for _, sc := range got {
+			switch sc.State {
+			case StateEnabled:
+				if sc.Value != wantVal {
+					t.Fatalf("%s: StateEnabled value = %v, want %v", step, sc.Value, wantVal)
+				}
+				sawEnabled = true
+			case StateSensitive:
+				if sc.Value != wantVal {
+					t.Fatalf("%s: StateSensitive value = %v, want %v", step, sc.Value, wantVal)
+				}
+				sawSensitive = true
+			default:
+				t.Fatalf("%s: unexpected state change %+v", step, sc)
+			}
+		}
+		if !sawEnabled || !sawSensitive {
+			t.Fatalf("%s: got %+v, want StateEnabled=%v and StateSensitive=%v", step, got, wantVal, wantVal)
+		}
+	}
+
+	button := a11y.NewNode(a11y.RoleButton)
+	button.SetDisabled()
+	log.events = nil
+	adapter.Update(update([]a11y.NodeEntry{{ID: 1, Node: button}}))
+	assertStateChanges("disable", collectStateChanges(log.events), false)
+
+	button.ClearDisabled()
+	log.events = nil
+	adapter.Update(update([]a11y.NodeEntry{{ID: 1, Node: button}}))
+	assertStateChanges("enable", collectStateChanges(log.events), true)
+}
+
 func TestAdapter_ReleaseRemovesAdapter(t *testing.T) {
 	log := &eventLog{}
 	appContext := NewAppContext(gpuiutil.None[string]())
