@@ -130,7 +130,7 @@ jobs:
         env:
           GOFLAGS: -mod=readonly
         with:
-          go-version-input: '1.27.x'
+          go-version-input: '^1.27.5'
           check-latest: false
           cache: false
           repo-checkout: false
