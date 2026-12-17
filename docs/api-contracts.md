@@ -2,53 +2,13 @@
 
 Binding for every stage that writes or calls package `gpui` (STAGES.md decision 1). Created by M0-contracts; later root stages update the sections they own. DESIGN.md sections 5 and 6 give the reasons; this file records the shapes as built.
 
-## 1. Stub protocol
+## 1. Root package layout
 
-- `stubs.go` holds forward declarations with their final names and signatures. A stub body is `panic("gpui: unimplemented <symbol>")`; unexported fields of stub structs are placeholders and may be replaced freely.
-- A stage that ports an upstream file deletes that file's symbols from `stubs.go` and writes them in the mapped Go file (PARITY F1). It may add stubs for symbols a later stage owns. A signature change to a stubbed exported symbol is a contract change: update this file in the same change and record it in `docs/port/handoff/<stage>.md`.
-- Other packages compile against stubs and never call them, in tests or in `init`. `RegisterAction` is a stub until M0-input-types, so a package that registers actions from `init` must not be linked into a test binary before then.
-- `stubs.go` is deleted by M3-root-capture. internal/taffy and the platform packages use the same protocol with a package-local `stubs.go`.
-- The only real bodies in `stubs.go` are `AnyElement.IntoAnyElement` and the mixin bind helpers (section 3), plus the final values of `DefaultWindowSize` and `profilerFeatureEnabled`; the stage that takes over the symbol keeps them unchanged.
-
-Stub owners (the stage that replaces the symbol):
-
-| Symbols | Stage |
-|---|---|
-| `WindowOptions`, `WindowParams`, `WindowBounds`, `WindowAppearance`, `WindowBackgroundAppearance`, `TextRenderingMode`, `PathPromptOptions`, `PromptLevel`, `PromptButton`, `CursorStyle`, `ClipboardItem`, `PlatformInputHandler`, `TextInputConfiguration`, `Menu`, `MenuItem`, `OwnedMenu` | M0-platform-data |
-| `Capslock`, `KeybindingKeystroke`, `KeybindingKeystrokeFromKeystroke`, `KeyDownEvent`, `ExternalDragPayload`, `RenderImageParams`, `ImageID` | M0-input-types |
-| `profilerFeatureEnabled` (const, false until the `gpui_profiler` tag files exist) | M0-profiler-core |
-| `TestDispatcher`, `ThreadedDispatcher` | M0-executors |
-| `TestWindow` | M0-test-platform |
-| `Keymap` | M0-keymap |
-| `PlatformGestures`, `GestureTuning`, `GestureKinds` | M0-gestures-spring |
-| `SystemWindowTab` | M0-app-core |
-| `RenderSvgParams`, `TimedTransformation`, `Transformation` (and their unexported `minFrameInterval`, `at`, `alphaFactor`, `intoMatrix`) | M0-elements-media |
-| `NativeViewID` | M0-window-a11y |
-| `ClickEvent`, `PlatformInput`, `Modifiers`, `Keystroke`, `KeystrokeParse`, `Action`, `ActionData`, `RegisterAction`, `Fluent`, `BindFluent`, `(Fluent).When`, `(Fluent).Map` | M0-input-types |
-| `TextSystem`, `WindowTextSystem`, `Font`, `FontRun`, `TextRun`, `FontMetrics`, `LineLayout`, `ShapedRun`, `ShapedGlyph`, `WrappedLineLayout`, `LineLayoutCache`, `FontID`, `GlyphID`, `RenderGlyphParams`, `MissingGlyphSink`, `MissingGlyph` | M0-text-system |
-| `LineWrapper`, `Boundary`, `charWidthCache`, `defaultCharWidthCache`, `newLineWrapper`, `intoCharWidths`, `lineWrapperBreakIndices` (real bodies, see section 8) | M0-line-wrapper |
-| `ShapedLine`, `WrappedLine`, `DecorationRun` | M0-text-elements |
-| `BackgroundExecutor`, `ForegroundExecutor` | M0-executors |
-| `App` (type; the stub carries the final field `entities *entityMap`, which `Entity.Read` uses), `AppCell`, `AppRef`, `AppRefMut`, `(App).FindDisplay`, `PrimaryDisplay`, `Spawn`, `OpenWindow`, `WithWindow` | M0-app-core |
-| `GpuiBorrow`, `newGpuiBorrow`, `globalLease`, `(App).SetGlobal`, `DefaultGlobal`, `leaseGlobal`, `endGlobalLease`, `Observe`, `Defer`, the unexported `App` primitives | M0-app-effects |
-| `TestAppContext`, `TestAppContextBuild`, `(TestAppContext).Update`, `RunUntilParked`, unexported `drop` | M0-test-contexts |
-| `FocusOutEvent`, `WeakFocusHandle`, `newWeakFocusHandle`, `windowFocusEvent` (`isFocusIn`, `isFocusOut`), `anyObserver`, `anyWindowFocusListener`, `FocusHandle.id`, the `Window` fields `displayObservers`, `focusListeners`, `focusLostListeners`, `boundsObservers`, `appearanceObservers`, `buttonLayoutObservers`, `visibilityObservers`, `activationObservers`, `pendingInputObservers`, `(Window).newFocusListener`, `Focus`, `Spawn`, `SpawnWithPriority`, `Prompt` | M0-window-core |
-| `(Window).OnAction` | M0-window-dispatch |
-| `ElementIDView`, `ElementIDName`, `ElementIDNamedInteger`, `NewElementID` (placeholder bodies are final for these variants), `(ElementID).Hash` / `String` / `GoString` (placeholder bodies cover Integer, Name, NamedInteger), the `Window` fields `nextFrame *frame`, `elementIDStack`, `dirtyViews`, `windowProfiler`, `a11y`, the `frame` fields `focus`, `dispatchTree`, `elementIDStack` (`push`, `pop`, `globalID`, fields `ids`, `hashes`), `prepaintStateIndex`, `paintIndex`, `(Window).deferArenaDrop` | M0-window-core |
-| `(Window).ScaleFactor`, `TextStyle`, `WithID`, `ContentMask`, `prepaintIndex`, `reusePrepaint(start, end)`, `paintIndex`, `reusePaint(start, end)`, `elementOpacity` | M0-window-paint |
-| `(Window).ComputeLayout`, `LayoutBounds`, `SetViewID`, `CurrentView`, `withRenderedView`, `IsInspectorPicking`, `inspectorEnabled`, `buildInspectorElementID` | M0-window-dispatch |
-| `windowA11y` (upstream `A11y`; fields `activeThisFrame`, `nodes`, `nodeBounds`, `viewTypeNames`), `newWindowA11y` (placeholder body makes the maps), `(windowA11y).isActive` (placeholder body returns the frame flag, false), `a11yNodeBuilder` (`push`, `pop`, `recordNodeInfo`), `nodeDebugInfo`, `nodeCreator`, `newA11ySubtreeBuilder`, `(A11ySubtreeBuilder).withCreator` | M0-window-a11y |
-| `HitboxID` (final type `uint64`, so tests build ids directly), `Window` (type), `WindowID`, `AnyWindowHandle`, `WindowHandle`, `ArenaClearNeeded`, `DispatchPhase`, `FocusHandle`, `Focusable`, `ContentMask`, `ElementID`, `ElementIDSource`, `Hitbox`, `HitboxBehavior`, `PaintQuad`, `NewQuad`, `Outline`, `DefaultWindowSize`, `WindowControlArea` | M0-window-core |
-| `(Window).RemSize`, `PaintDropShadows`, `PaintInsetShadows`, `Draw`, `WithElementState`, `PaintQuad`, `Refresh`, `OnNextFrame`, `RequestAnimationFrame`, `ReplaceRoot` | M0-window-paint |
-| `(Window).RequestLayout`, `InsertHitbox`, `DispatchKeystroke`, `DispatchEvent`, `DispatchEventResult` | M0-window-dispatch |
-| `Interactivity`, `InteractiveElement`, `Interactive`, `BindInteractive`, `InteractiveID`, `BindInteractiveID`, `StatefulInteractiveElement`, `StatefulInteractive`, `BindStatefulInteractive`, `Div`, `NewDiv` and its methods except `IntoAnyElement` | M0-div-api |
-| `(Div).IntoAnyElement`, `Stateful` and its methods | M0-div-paint |
-| `(SharedString).IntoAnyElement` | M0-text-elements |
-| `A11ySubtreeBuilder` | M0-window-a11y |
+All root `gpui` symbols are implemented in their mapped Go files (PARITY F1): `app.go` (`App`, `AppCell`, `AppRef`, `AppRefMut`, `Observe`, `Spawn`, `WithWindow`, `ToAsync`, `ForegroundExecutor`, `actionRegistry`, and all `App` primitives/delegates), `app_context.go`, `app_async_context.go`, `window.go`, `window_paint.go`, `window_dispatch.go`, `window_a11y.go`, `profiler_on.go` / `profiler_off.go` (`profilerFeatureEnabled`), `profiler_journal.go`, `profiler_hang.go`, `text_system_line_wrapper.go`, and `elements_text.go` (`WrappedLine`).
 
 ## 2. Contexts (gpui.go)
 
-`AppContext` is sealed: its primitives are unexported, so only gpui's contexts and types that embed one (`*App`, which `Context[T]` embeds; a type in another package that embeds `*App` replaces `#[derive(AppContext)]`) implement it. The primitives, in upstream's trait order:
+This section supersedes the earlier all-error primitive sketch in `DESIGN.md` section 6.2. `AppContext` is sealed: its primitives are unexported, so only gpui's contexts and types that embed one (`*App`, which `Context[T]` embeds; a type in another package that embeds `*App` replaces `#[derive(AppContext)]`) implement it. The primitives, in upstream's trait order:
 
 | Primitive | Upstream | Contract |
 |---|---|---|
@@ -79,7 +39,7 @@ Background work: `BackgroundSpawn` / `BackgroundExecutor.Spawn` take `func(s *sc
 ### 2.1 Context, AsyncApp, AsyncWindowContext (app_context.go, app_async_context.go; M0-app-contexts)
 
 - `Context[T]` is `struct{ *App; entityState WeakEntity[T] }`, built by `newContext(app, weak)`. Its own methods keep upstream's names and argument order; window-taking methods take `window *Window` where upstream takes `&mut Window`. `Emit[E](event E)` pushes `effectEmit{event: &event}`; subscribers receive `*E`. `Entity()` returns a strong handle the caller releases; every temporary strong handle inside these methods is released where Rust drops it. `Processor` keeps a strong handle in the returned closure, as upstream. `OnDrop` / `AsyncAppOnDrop` return `gpuiutil.Deferred`; run it where upstream drops the value. `OnAction(actionType reflect.Type, window, func(this *T, action any, phase, window, cx))`.
-- The window-taking `Context` methods (`ObserveIn`, `SubscribeIn`, `OnFocus*`, `OnBlur`, `ObserveWindow*`, `ObservePendingInput`, `SpawnIn*`, `OnAction`, `FocusSelf`, `FocusView`) go through the `Window` stubs listed in section 1; M0-window-core / M0-window-dispatch keep those names and signatures.
+- The window-taking `Context` methods (`ObserveIn`, `SubscribeIn`, `OnFocus*`, `OnBlur`, `ObserveWindow*`, `ObservePendingInput`, `SpawnIn*`, `OnAction`, `FocusSelf`, `FocusView`) delegate to `Window` (`window.go`, `window_dispatch.go`).
 - `AsyncApp` is `struct{ *scheduler.Scope; app weak.Pointer[AppCell]; bgExecutor; foregroundExecutor }`. Every method reaches the App through the AppCell guard with upstream's borrow kind (`readEntity`, `readWindow`: shared; the rest mutable; `updateWindow` / `withWindow` use `tryBorrowMut` and return the borrow error / false). A foreground task body is an iter.Pull coroutine that the main thread resumes synchronously (runtime/coro.go hands the locked OS thread to the coroutine), so calling into the App from the body runs on the main thread while the poller is suspended: that is how `Update` "parks and runs on the poller". It also works outside a task (`ToAsync()` in tests). Errors: "app was released", "app is quitting"; panics: "app was released before async operation completed", "Cannot as_mut with an async context. Try calling update() first".
 - `AsyncApp.Spawn` / `AsyncWindowContext.Spawn` copy the context and set the copy's `Scope` to the new task's; a context value never changes its Scope.
 - `AsyncWindowContext` is `struct{ *AsyncApp; window AnyWindowHandle }` and implements `VisualContext` (`updateWindowContext` = `update_window(self.window)`). Upstream's `update_window_entity` uses `with_window(view)`; the shared `VisualContextUpdateWindowEntity` uses the context window instead. Methods that return `Result` upstream return `error` / `(R, error)` with `R`-suffixed forms (`UpdateR`, `UpdateRootR`, `UpdateGlobalR`). `Prompt(level, message, detail Option[string], answers []PromptButton) *scheduler.OneshotReceiver[int]` returns a closed receiver when the window is gone.
@@ -225,7 +185,7 @@ func newMacWindow() *MacWindow {
 - `PlatformFrameSignal` must be created with `NewPlatformFrameSignal` and not copied; it stores nothing while `profilerFeatureEnabled` is false.
 - `GraphicalEnvironment` has one struct per OS family (`platform_cfg_freedesktop.go` for `linux || freebsd`, `platform_cfg_windows.go`, `platform_cfg_other.go` for the rest); code that reads its fields must carry the same build constraint. `GuessCompositor` and `WindowingModes` are Linux and FreeBSD only (`linux || freebsd`); `WindowButtonLayoutLinuxDefault`, `WindowButtonLayoutParse` and the unexported `format` build everywhere (Linux-only upstream). `PlatformScreenCaptureFrame` is `ScapFrame` on Linux and Windows (`platform_cfg_linux.go`, `platform_cfg_windows.go`) and a `uintptr` elsewhere: a CVImageBufferRef on macOS (the macOS back end owns its retain and release), zero on FreeBSD (`platform_cfg_freebsd.go`) and the rest (`platform_cfg_other.go`).
 - Screen capture seam: `ScapBackend` (`GetAllTargets`, `BuildCapturer`) and `ScapCapturer` (`StartCapture`, `StopCapture`, `GetNextFrame`, `Target`) mirror the zed-scap calls of `scap_screen_capture.rs`; targets are `*ScapDisplay` / `*ScapWindow`, frames the `ScapFrame*` types. Code that builds a `ScreenCaptureFrame` from a `ScapFrame` needs `//go:build linux || windows`. A back end registers once from `init` with `RegisterScapBackend` (a nil or second registration panics); the glue (M3-root-capture) reads it with the unexported `registeredScapBackend`.
-- Stub field contracts set here for later stages: `FontMetrics` (`UnitsPerEm`, `Ascent`, `Descent`, `LineGap`, `UnderlinePosition`, `UnderlineThickness`, `CapHeight`, `XHeight`, `BoundingBox`), `LineLayout`, `ShapedRun`, `ShapedGlyph`, `RenderGlyphParams`, `RenderSvgParams`, `RenderImageParams` and `Capslock.On` carry upstream's public fields; `FontID` is `uint`, `GlyphID` `uint32`, `ImageID` `uint`.
+- Field contracts: `FontMetrics` (`UnitsPerEm`, `Ascent`, `Descent`, `LineGap`, `UnderlinePosition`, `UnderlineThickness`, `CapHeight`, `XHeight`, `BoundingBox`), `LineLayout`, `ShapedRun`, `ShapedGlyph`, `RenderGlyphParams`, `RenderSvgParams`, `RenderImageParams` and `Capslock.On` carry upstream's public fields; `FontID` is `uint`, `GlyphID` `uint32`, `ImageID` `uint`.
 
 ## 7. Scene and renderer (scene.go, path_builder.go, render/render.go)
 
@@ -251,4 +211,4 @@ Built by M0-text-system.
 - Returned options: `(LineLayout).IndexForX`, `FontIDForIndex`, `(WrappedLineLayout).PositionForIndex` return `(T, bool)`; `IndexForPosition` / `ClosestIndexForPosition` return `(int, bool)` where `false` carries upstream's `Err` index. `ShapeText`'s `line_clamp` is `Option[int]`; `force_width` / `wrap_width` are `Option[Pixels]`.
 - Offsets are UTF-8 byte offsets throughout (`TextRun.Len`, `FontRun.Len`, `ShapedGlyph.Index`).
 - Drop: `MissingGlyphReceiver.Close` closes and drains the channel; `LineWrapperHandle.Release` returns the wrapper's character widths to the pool (idempotent; the embedded `*LineWrapper` is nil afterwards). `MissingGlyphReceiver.Recv(cx scheduler.Awaiter)` returns `scheduler.ErrClosed` when the channel is closed.
-- Forward stubs for M0-line-wrapper in stubs.go: `LineWrapper` (`textSystem`, `fontID`, `fontSize`, `charWidths`), `charWidthCache`, `defaultCharWidthCache`, `newLineWrapper`, `intoCharWidths` and a working `lineWrapperBreakIndices(text) iter.Seq[int]` (go-text segmenter, yields 0, each break offset and `len(text)`, as ICU's `segment_str`). For M0-text-elements: `DecorationRun`; `UnderlineStyle`, `StrikethroughStyle` now live in style.go (M0-style).
+- `LineWrapper` (`text_system_line_wrapper.go`) uses `lineWrapperBreakIndices(text) iter.Seq[int]` (go-text segmenter, yields 0, each break offset and `len(text)`, as ICU's `segment_str`). `DecorationRun` and `WrappedLine` live in `elements_text.go`; `UnderlineStyle` and `StrikethroughStyle` live in `style.go`.
