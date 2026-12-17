@@ -1,7 +1,11 @@
 package gpui
 
 import (
+	"math"
 	"testing"
+
+	"github.com/megascan/gpui-go/a11y"
+	"github.com/megascan/gpui-go/a11y/consumer"
 )
 
 type transformTestView struct {
@@ -165,4 +169,327 @@ func TestTransform_AffineMatrixConjugatesSpriteTransformation(t *testing.T) {
 	if d := have.X - want.X + have.Y - want.Y; d > 1e-3 || d < -1e-3 {
 		t.Fatalf("conjugated matrix maps %v to %v, want %v", p, have, want)
 	}
+}
+
+type a11yTransformFixture struct {
+	cx     *VisualTestContext
+	view   Entity[transformTestView]
+	clicks *int
+}
+
+func newA11yTransformFixture(tc *TestRun, outer func(*Div) *Div, inner func(*Stateful[*Div]) *Stateful[*Div]) *a11yTransformFixture {
+	viewVal := &transformTestView{
+		outer: outer,
+		inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+			d = d.Role(a11y.RoleButton)
+			if inner != nil {
+				d = inner(d)
+			}
+			return d
+		},
+	}
+	view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[transformTestView]) *transformTestView { return viewVal })
+	cx.ActivateA11y()
+	return &a11yTransformFixture{cx: cx, view: view, clicks: &viewVal.clicks}
+}
+
+func (f *a11yTransformFixture) release() {
+	f.view.Release()
+}
+
+func (f *a11yTransformFixture) redQuad(t *testing.T) (Quad, float32) {
+	t.Helper()
+	var quads []Quad
+	var scale float32
+	f.cx.Update(func(window *Window, _ *App) {
+		quads = window.PaintedQuads()
+		scale = window.ScaleFactor()
+	})
+	for _, q := range quads {
+		if q.Background.solid == Red() {
+			return q, scale
+		}
+	}
+	t.Fatalf("no red quad in %d quads", len(quads))
+	return Quad{}, scale
+}
+
+func findA11yNodeByRole(t *testing.T, update a11y.TreeUpdate, role a11y.Role) (a11y.NodeID, a11y.Node) {
+	t.Helper()
+	for _, entry := range update.Nodes {
+		if entry.Node.Role() == role {
+			return entry.ID, entry.Node
+		}
+	}
+	t.Fatalf("no a11y node with role %v in %d nodes", role, len(update.Nodes))
+	return 0, a11y.Node{}
+}
+
+func expectA11yRectNear(t *testing.T, what string, got, want a11y.Rect) {
+	t.Helper()
+	near := func(a, b float64) bool { return math.Abs(a-b) < 0.05 }
+	if !near(got.X0, want.X0) || !near(got.Y0, want.Y0) || !near(got.X1, want.X1) || !near(got.Y1, want.Y1) {
+		t.Fatalf("%s rect = %+v, want %+v", what, got, want)
+	}
+}
+
+func quadToA11yRect(q Quad) a11y.Rect {
+	return a11y.Rect{
+		X0: float64(q.Bounds.Origin.X),
+		Y0: float64(q.Bounds.Origin.Y),
+		X1: float64(q.Bounds.Origin.X + q.Bounds.Size.Width),
+		Y1: float64(q.Bounds.Origin.Y + q.Bounds.Size.Height),
+	}
+}
+
+func TestTransform_A11yTranslatedButtonBoundsAndClick(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		f := newA11yTransformFixture(tc, nil, func(d *Stateful[*Div]) *Stateful[*Div] {
+			return d.Translate(Px(120), Px(80))
+		})
+		defer f.release()
+
+		quad, _ := f.redQuad(t)
+		wantRect := quadToA11yRect(quad)
+
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("button a11y node has no bounds")
+		}
+		expectA11yRectNear(t, "translated node", gotRect, wantRect)
+
+		tree := consumer.NewTree(update, true)
+		state := tree.State()
+		cNode, ok := state.NodeByTreeLocalID(btnID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("consumer missing button node")
+		}
+		bbox, ok := cNode.BoundingBox()
+		if !ok {
+			t.Fatal("consumer button has no bounding box")
+		}
+		expectA11yRectNear(t, "consumer translated bbox", bbox, wantRect)
+
+		hit, ok := state.Root().NodeAtPoint(a11y.Point{X: (wantRect.X0 + wantRect.X1) / 2, Y: (wantRect.Y0 + wantRect.Y1) / 2}, func(n *consumer.Node) consumer.FilterResult {
+			if n.Role() == a11y.RoleButton {
+				return consumer.FilterResultInclude
+			}
+			return consumer.FilterResultExcludeNode
+		})
+		if !ok || hit.ID() != cNode.ID() {
+			t.Fatalf("NodeAtPoint at translated center = (%v, %v), want button", hit, ok)
+		}
+
+		f.cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: btnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if *f.clicks != 1 {
+			t.Fatalf("a11y ActionClick on translated button: clicks = %d, want 1", *f.clicks)
+		}
+	})
+}
+
+func TestTransform_A11yScaledButtonBoundsAndClick(t *testing.T) {
+	cases := []struct {
+		name  string
+		inner func(*Stateful[*Div]) *Stateful[*Div]
+	}{
+		{
+			name:  "ScaleHalf",
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] { return d.Scale(0.5) },
+		},
+		{
+			name: "OriginZeroScaleXY",
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+				return d.TransformOrigin(0, 0).ScaleXY(2, 0.5)
+			},
+		},
+	}
+
+	for _, tcCase := range cases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			RunTest(t, func(tc *TestRun) {
+				f := newA11yTransformFixture(tc, nil, tcCase.inner)
+				defer f.release()
+
+				quad, _ := f.redQuad(t)
+				wantRect := quadToA11yRect(quad)
+
+				update, ok := f.cx.LastA11yTreeUpdate()
+				if !ok {
+					t.Fatal("missing a11y tree update")
+				}
+				btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+				gotRect, ok := btnNode.Bounds()
+				if !ok {
+					t.Fatal("button a11y node has no bounds")
+				}
+				expectA11yRectNear(t, tcCase.name, gotRect, wantRect)
+
+				f.cx.SimulateA11yAction(a11y.ActionRequest{
+					Action:     a11y.ActionClick,
+					TargetNode: btnID,
+					TargetTree: a11y.TreeIDRoot(),
+				})
+				if *f.clicks != 1 {
+					t.Fatalf("a11y ActionClick on %s: clicks = %d, want 1", tcCase.name, *f.clicks)
+				}
+			})
+		})
+	}
+}
+
+func TestTransform_A11yChildInheritsNonAccessibleWrapperTransform(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		f := newA11yTransformFixture(tc, func(d *Div) *Div {
+			return d.TransformOrigin(0, 0).Scale(2).Translate(Px(100), Px(50))
+		}, nil)
+		defer f.release()
+
+		quad, _ := f.redQuad(t)
+		wantRect := quadToA11yRect(quad)
+
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("button a11y node has no bounds")
+		}
+		expectA11yRectNear(t, "inherited wrapper transform", gotRect, wantRect)
+
+		f.cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: btnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if *f.clicks != 1 {
+			t.Fatalf("a11y ActionClick on wrapped button: clicks = %d, want 1", *f.clicks)
+		}
+	})
+}
+
+func TestTransform_A11yNestedTransformsCompose(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		f := newA11yTransformFixture(tc, func(d *Div) *Div {
+			return d.TransformOrigin(0, 0).Scale(2)
+		}, func(d *Stateful[*Div]) *Stateful[*Div] {
+			return d.TransformOrigin(0, 0).Translate(Px(40), Px(30)).ScaleXY(1.5, 0.5)
+		})
+		defer f.release()
+
+		quad, _ := f.redQuad(t)
+		wantRect := quadToA11yRect(quad)
+
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("button a11y node has no bounds")
+		}
+		expectA11yRectNear(t, "nested transform", gotRect, wantRect)
+
+		f.cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: btnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if *f.clicks != 1 {
+			t.Fatalf("a11y ActionClick on nested transformed button: clicks = %d, want 1", *f.clicks)
+		}
+	})
+}
+
+func TestTransform_A11yNonAccessibleChildTransformDoesNotOverwriteParent(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		f := newA11yTransformFixture(tc, nil, func(d *Stateful[*Div]) *Stateful[*Div] {
+			return d.Child(NewDiv().Size(Px(20)).Translate(Px(200), Px(150)).Scale(3))
+		})
+		defer f.release()
+
+		quad, _ := f.redQuad(t)
+		wantRect := quadToA11yRect(quad)
+
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		_, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("button a11y node has no bounds")
+		}
+		expectA11yRectNear(t, "parent unaffected by non-accessible child transform", gotRect, wantRect)
+	})
+}
+
+func TestTransform_A11yZeroScaleProducesEmptyRectWithoutNaN(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		f := newA11yTransformFixture(tc, nil, func(d *Stateful[*Div]) *Stateful[*Div] {
+			return d.Scale(0)
+		})
+		defer f.release()
+
+		var scale float32
+		f.cx.Update(func(window *Window, _ *App) {
+			scale = window.ScaleFactor()
+		})
+		wantX := float64(float32(Px(100)) * scale)
+		wantY := float64(float32(Px(80)) * scale)
+		wantRect := a11y.Rect{X0: wantX, Y0: wantY, X1: wantX, Y1: wantY}
+
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("button a11y node has no bounds")
+		}
+		for _, v := range []float64{gotRect.X0, gotRect.Y0, gotRect.X1, gotRect.Y1} {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("zero-scale a11y bounds contain non-finite value: %+v", gotRect)
+			}
+		}
+		expectA11yRectNear(t, "zero-scale node", gotRect, wantRect)
+
+		tree := consumer.NewTree(update, true)
+		state := tree.State()
+		cNode, ok := state.NodeByTreeLocalID(btnID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("consumer missing zero-scale button")
+		}
+		bbox, ok := cNode.BoundingBox()
+		if !ok {
+			t.Fatal("consumer zero-scale button missing bbox")
+		}
+		for _, v := range []float64{bbox.X0, bbox.Y0, bbox.X1, bbox.Y1} {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("consumer BoundingBox contains non-finite value: %+v", bbox)
+			}
+		}
+		expectA11yRectNear(t, "consumer zero-scale bbox", bbox, wantRect)
+
+		if _, hit := state.Root().NodeAtPoint(a11y.Point{X: wantX, Y: wantY}, func(n *consumer.Node) consumer.FilterResult {
+			if n.Role() == a11y.RoleButton {
+				return consumer.FilterResultInclude
+			}
+			return consumer.FilterResultExcludeNode
+		}); hit {
+			t.Fatal("expected zero-area button not to be hit by NodeAtPoint")
+		}
+	})
 }
