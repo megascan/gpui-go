@@ -391,3 +391,85 @@ func TestTextAttributes_Size(t *testing.T) {
 		t.Fatal("f32 display differs")
 	}
 }
+
+func TestNode_OutOfOrderIndexInParentAndCacheNode(t *testing.T) {
+	appContext := NewAppContext(gpuiutil.Some("app"))
+	defer runtime.KeepAlive(appContext)
+
+	ctx30 := newContext(appContext, consumer.NewTree(testUpdate(), true), &recordingHandler{}, WindowBounds{})
+	ctx10 := newContext(appContext, consumer.NewTree(testUpdate(), false), &recordingHandler{}, WindowBounds{})
+	ctx20 := newContext(appContext, consumer.NewTree(testUpdate(), false), &recordingHandler{}, WindowBounds{})
+	appContext.pushAdapter(30, ctx30)
+	appContext.pushAdapter(10, ctx10)
+	appContext.pushAdapter(20, ctx20)
+
+	cases := []struct {
+		id      int
+		context *Context
+		wantIdx int32
+	}{
+		{id: 10, context: ctx10, wantIdx: 0},
+		{id: 20, context: ctx20, wantIdx: 1},
+		{id: 30, context: ctx30, wantIdx: 2},
+	}
+	for _, tc := range cases {
+		root := newPlatformNode(tc.context, tc.id, nodeID(tc.context, 0))
+		if idx, err := root.IndexInParent(); err != nil || idx != tc.wantIdx {
+			t.Fatalf("adapter %d IndexInParent = %d, %v, want %d", tc.id, idx, err, tc.wantIdx)
+		}
+		cache, err := root.CacheNode()
+		if err != nil || cache.IndexInParent != tc.wantIdx {
+			t.Fatalf("adapter %d CacheNode = %+v, %v, want IndexInParent=%d", tc.id, cache, err, tc.wantIdx)
+		}
+	}
+
+	platformRoot := NewPlatformRoot(appContext)
+	descendants, err := platformRoot.MapDescendants(func(n PlatformNode, indexInParent, _ int) int32 {
+		_, _ = n.Name()
+		idx, _ := n.IndexInParent()
+		return idx + int32(indexInParent)
+	})
+	if err != nil || len(descendants) != 9 {
+		t.Fatalf("descendants = %d, %v", len(descendants), err)
+	}
+}
+
+func TestNode_PlatformRootSkipsReleasedAdapters(t *testing.T) {
+	appContext := NewAppContext(gpuiutil.Some("app"))
+	defer runtime.KeepAlive(appContext)
+
+	ctx20 := newContext(appContext, consumer.NewTree(testUpdate(), true), &recordingHandler{}, WindowBounds{})
+	ctx10 := newContext(appContext, consumer.NewTree(testUpdate(), false), &recordingHandler{}, WindowBounds{})
+	appContext.pushAdapter(20, ctx20)
+	appContext.pushAdapter(10, ctx10)
+	ctx10.released.Store(true)
+
+	root := NewPlatformRoot(appContext)
+	if _, ok, err := root.ChildAtIndex(0); err != nil || ok {
+		t.Fatalf("released ChildAtIndex(0) = %v, %v", ok, err)
+	}
+	if _, ok, err := root.ChildIDAtIndex(0); err != nil || ok {
+		t.Fatalf("released ChildIDAtIndex(0) = %v, %v", ok, err)
+	}
+	children, err := root.MapChildren(func(n PlatformNode) int { return n.AdapterID() })
+	if err != nil || len(children) != 1 || children[0] != 20 {
+		t.Fatalf("MapChildren = %v, %v", children, err)
+	}
+	childIDs, err := root.MapChildIDs(func(r AdapterRoot) int { return r.AdapterID })
+	if err != nil || len(childIDs) != 1 || childIDs[0] != 20 {
+		t.Fatalf("MapChildIDs = %v, %v", childIDs, err)
+	}
+	descendants, err := root.MapDescendants(func(n PlatformNode, indexInParent, _ int) int {
+		if n.ID() == nodeID(ctx20, 0) {
+			return indexInParent
+		}
+		return -1
+	})
+	if err != nil || len(descendants) != 3 || descendants[0] != 0 {
+		t.Fatalf("MapDescendants = %v, %v", descendants, err)
+	}
+	cacheNodes, err := root.MapDescendantCacheNodes(func(c CacheNode) CacheNode { return c })
+	if err != nil || len(cacheNodes) != 3 || cacheNodes[0].AdapterID != 20 || cacheNodes[0].IndexInParent != 0 {
+		t.Fatalf("MapDescendantCacheNodes = %+v, %v", cacheNodes, err)
+	}
+}
