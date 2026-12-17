@@ -3,10 +3,8 @@
 package wgpu
 
 import (
-	"crypto/sha256"
 	"image"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"unsafe"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/shaderparity"
 	"github.com/megascan/gpui-go/render/wgpu/internal/gpu"
 )
 
@@ -51,23 +50,16 @@ func TestWgpuRenderer_SubpixelWebglShaderIsValidWgslWithoutStorageBuffers(t *tes
 }
 
 func TestShaders_MatchUpstream(t *testing.T) {
-	refDir := filepath.Join("..", "..", "_ref", "gpui_wgpu", "src")
-	if _, err := os.Stat(refDir); err != nil {
-		t.Skipf("upstream reference absent: %v", err)
-	}
+	repoRoot := filepath.Join("..", "..")
 	embedded := map[string]string{
-		"shaders.wgsl":          shadersWGSL,
-		"shaders_storage.wgsl":  shadersStorageWGSL,
-		"shaders_webgl.wgsl":    shadersWebglWGSL,
-		"shaders_subpixel.wgsl": shadersSubpixelWGSL,
+		"render/wgpu/shaders/shaders.wgsl":          shadersWGSL,
+		"render/wgpu/shaders/shaders_storage.wgsl":  shadersStorageWGSL,
+		"render/wgpu/shaders/shaders_webgl.wgsl":    shadersWebglWGSL,
+		"render/wgpu/shaders/shaders_subpixel.wgsl": shadersSubpixelWGSL,
 	}
-	for name, source := range embedded {
-		ref, err := os.ReadFile(filepath.Join(refDir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if sha256.Sum256(ref) != sha256.Sum256([]byte(source)) {
-			t.Errorf("%s differs from upstream", name)
+	for localPath, source := range embedded {
+		if err := shaderparity.VerifyBytes(repoRoot, localPath, []byte(source)); err != nil {
+			t.Error(err)
 		}
 	}
 }
