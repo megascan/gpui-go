@@ -6,11 +6,30 @@
 - A way to turn off animations.
 - A way to make text larger.
 
-This guide covers **programmatic accessibility**: letting assistive technology, such as screen readers and Braille displays, inspect and operate your app. Contributors working on the accessibility support itself should read the docs of package `a11y`.
+This guide covers **programmatic accessibility** — letting assistive technology, such as screen readers and Braille displays, inspect and operate your app — as well as reduced motion and accessibility testing.
 
-GPUI's accessibility tree follows [AccessKit]'s model; package `a11y` is a Go port of it, and the platform adapters (AT-SPI on Linux, NSAccessibility on macOS, UI Automation on Windows) are native Go ports of AccessKit's. The rest of this guide calls programmatic accessibility simply "accessibility".
+GPUI's accessibility tree follows [AccessKit]'s model. Contributors working on accessibility support itself should read the docs for these packages:
 
-A minimal example is in `examples/a11y`.
+- `a11y`: core tree, node, role, property, and action types.
+- `a11y/consumer`: tree state and incremental update consumer shared by adapters.
+- `a11y/atspi`: Linux AT-SPI D-Bus adapter (`a11y/atspi/bus`).
+- `a11y/macos`: macOS NSAccessibility adapter.
+- `a11y/windows`: Windows UI Automation adapter.
+
+Platform adapter status:
+
+| Platform | Native adapter | Wiring |
+| --- | --- | --- |
+| Linux (X11) | AT-SPI (`a11y/atspi`) | `platform/linux/x11/a11y.go` |
+| Linux (Wayland) | AT-SPI (`a11y/atspi`) | `platform/linux/wayland/a11y.go` |
+| macOS | NSAccessibility (`a11y/macos`) | `platform/macos/a11y.go` |
+| Windows | UI Automation (`a11y/windows`) | `platform/windows/a11y.go` |
+| Web (`platform/web/`) | None yet | — |
+| iOS (`platform/ios/`) | None yet | — |
+
+See [the platforms guide](guide/platforms.md) for OS setup and build details. The rest of this guide calls programmatic accessibility simply "accessibility".
+
+A minimal runnable demo is in [`examples/a11y`](../examples/a11y/main.go), and the Go snippets in this guide are compiled and tested in [`docs/guide/snippets/accessibility/`](guide/snippets/accessibility/).
 
 ## Background
 
@@ -154,12 +173,15 @@ An action is sent *to a specific node*, and each element decides how it responds
 
 These actions have **nothing to do** with GPUI's `Action` interface. They are AccessKit's actions, `a11y.Action`, also available as `gpui.AccessibleAction`.
 
-To respond to one, use `OnA11yAction`:
+To respond to one, capture a weak handle to the view with `cx.WeakEntity()` and register a handler with `OnA11yAction`:
 
 ```go
-gpui.NewDiv().
+this := cx.WeakEntity()
+return gpui.NewDiv().
 	ID("my-slider").
 	Role(a11y.RoleSlider).
+	AriaLabel("Volume").
+	AriaNumericValue(float64(s.position)).
 	OnA11yAction(a11y.ActionIncrement, func(_ a11y.ActionData, _ *gpui.Window, cx *gpui.App) {
 		_ = this.Update(cx, func(slider *Slider, cx *gpui.Context[Slider]) {
 			slider.position += 1
@@ -168,6 +190,8 @@ gpui.NewDiv().
 	}).
 	Child(myCoolSlider())
 ```
+
+Capturing `cx.WeakEntity()` avoids holding a strong entity handle inside the callback closure (which would otherwise leak if not explicitly released). Note the signature difference between the two handle types: `Entity[T].Update` (`app_entity_map.go`) has no return value, whereas `WeakEntity[T].Update` returns `error` (non-nil if the entity has already been released), which is why the handler discards it with `_ = this.Update(...)`.
 
 Some common actions are registered for you. `OnClick`, for example, also adds an `a11y.ActionClick` handler that runs the click handler.
 
@@ -204,6 +228,100 @@ func (f *MyCustomTextField) ElementA11ySyntheticChildren(prepaint *myPrepaintSta
 A `Div` can add synthetic children without a custom element through `A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {...})`.
 
 Synthetic children are added *after* the element is prepainted, so the hook can use the prepaint state, for example to find out what is visible.
+
+## Reduced motion
+
+`App` exposes four methods (`app.go`) for respecting the user's reduced-motion preference and letting applications override it:
+
+- `App.ReduceMotion() bool`: reports whether non-essential animations should render in a static state. It follows the OS preference until overridden with `SetReduceMotion`.
+- `App.SetReduceMotion(bool)`: overrides the system preference, including later OS changes, until `FollowSystemReduceMotion` is called.
+- `App.SystemReduceMotion() bool`: returns the platform's reduced-motion setting (the desktop portal or GNOME's `enable-animations` on Linux, `SPI_GETCLIENTAREAANIMATION` on Windows, Reduce Motion on macOS and iOS, and `prefers-reduced-motion` on web; platforms without one report `false`).
+- `App.FollowSystemReduceMotion()`: drops any `SetReduceMotion` override so `ReduceMotion()` follows the system preference again.
+
+Check `cx.ReduceMotion()` in `Render` to skip or snap non-essential animations:
+
+```go
+status := "Animations enabled"
+if cx.ReduceMotion() {
+	status = "Reduced motion active"
+}
+return gpui.NewDiv().
+	ID("motion-status").
+	Role(a11y.RoleLabel).
+	AriaLabel(gpui.SharedString(status)).
+	Child(gpui.NewTextInaccessible(gpui.SharedString(status)))
+```
+
+See [`examples/motion/main.go`](../examples/motion/main.go) for a runnable example showing animations and transitions that snap to their final frame when `cx.ReduceMotion()` is true.
+
+## Built-in accessible widgets
+
+Before building custom accessible controls from scratch, check the built-in packages that already wire roles, states, actions, and focus:
+
+- **`textinput`** (`textinput/a11y.go`): exposes text content as synthetic `a11y.RoleTextRun` children with character lengths, positions, widths, and `TextSelection` bounds. When password masking is enabled, the accessibility tree receives masked display characters and mapped selection offsets rather than the raw secret text. See [the text input guide](guide/text-input.md).
+- **`ui`** ([UI primitives guide](guide/ui-primitives.md)): unstyled-by-default accessible form and chrome primitives:
+  - `ui/button.go`: `RoleButton` (or `RoleDefaultButton`), `AriaDisabled`, optional `AriaToggled` / `AriaExpanded` / `AriaHasPopup`, and `a11y.ActionClick`.
+  - `ui/checkbox.go`: `RoleCheckBox`, tri-state `AriaToggled` (`ToggledFalse`, `ToggledTrue`, `ToggledMixed`), `AriaDisabled`, and `a11y.ActionClick`.
+  - `ui/scrollbar.go`: `RoleScrollBar`, `AriaOrientation`, and numeric range (`0`–`100`).
+  - `ui/switch.go`: `RoleSwitch`, `AriaToggled`, `AriaDisabled`, `a11y.ActionClick`, and spring motion that snaps when `App.ReduceMotion()` is active.
+  - `ui/tooltip.go`: `RoleTooltip` with `AriaLabel` and optional `AriaKeyshortcuts`.
+
+## Testing accessibility
+
+`TestAppContext` and `VisualTestContext` (`app_test_context.go`) provide headless helpers for asserting against the accessibility tree, dispatching assistive technology actions, and toggling reduced motion without opening a native window:
+
+- `VisualTestContext.ActivateA11y()`: activates accessibility on the test window and runs until the accessibility tree is updated.
+- `VisualTestContext.LastA11yTreeUpdate() (a11y.TreeUpdate, bool)`: returns the latest accessibility tree update emitted by the test window.
+- `VisualTestContext.SimulateA11yAction(a11y.ActionRequest)`: delivers an accessibility action to the test window and runs until parked.
+- `TestAppContext.SimulateSystemReduceMotion(bool)`: changes the test platform's reduced-motion preference and notifies the app.
+
+The following test verifies `Slider`'s accessibility node and `a11y.ActionIncrement` handler (compiled in [`docs/guide/snippets/accessibility/accessibility_test.go`](guide/snippets/accessibility/accessibility_test.go)):
+
+```go
+gpui.RunTest(t, func(tc *gpui.TestRun) {
+	slider, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[Slider]) *Slider {
+		return &Slider{}
+	})
+	defer slider.Release()
+
+	vcx.ActivateA11y()
+	update, ok := vcx.LastA11yTreeUpdate()
+	if !ok {
+		t.Fatal("missing accessibility tree update")
+	}
+
+	sliderID, node, ok := findNodeByRole(update, a11y.RoleSlider)
+	if !ok {
+		t.Fatal("slider node missing from accessibility tree")
+	}
+	if !node.SupportsAction(a11y.ActionIncrement) {
+		t.Fatal("slider node does not advertise ActionIncrement")
+	}
+
+	vcx.SimulateA11yAction(a11y.ActionRequest{
+		Action:     a11y.ActionIncrement,
+		TargetNode: sliderID,
+		TargetTree: a11y.TreeIDRoot(),
+	})
+
+	got := slider.ReadWith(vcx, func(s *Slider, _ *gpui.App) int { return s.position })
+	if got != 1 {
+		t.Fatalf("position = %d, want 1", got)
+	}
+})
+```
+
+To test reduced motion and overrides:
+
+```go
+gpui.RunTest(t, func(tc *gpui.TestRun) {
+	cx := tc.Cx()
+	cx.SimulateSystemReduceMotion(true)
+	cx.Update(func(cx *gpui.App) { cx.SetReduceMotion(false) })
+	cx.SimulateSystemReduceMotion(true) // override stays in effect
+	cx.Update(func(cx *gpui.App) { cx.FollowSystemReduceMotion() })
+})
+```
 
 ## Further reading
 
