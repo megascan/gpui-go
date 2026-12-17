@@ -9,11 +9,12 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
 | GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
-| CI-BILLING | .github | Actions jobs are not started (billing / spending limit, macos-14 runner config) |
+| CI-BILLING | .github | Actions jobs are not started (billing / spending limit; ci.yml uses ubuntu-latest, macos-latest, windows-latest on [main, dev, feat/port]) |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
 | STAGE-DEBT | all | per-stage debt folded below |
+| PENDING-REAL-OS-TESTS | macos, windows, ios | M4-ci-macos, M4-ci-windows, M4-exit deferred until real-OS CI runs on [main, dev, feat/port] |
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
@@ -89,7 +90,7 @@ github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line c
 
 ## CI-BILLING
 
-GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubuntu and windows report "recent account payments have failed or your spending limit needs to be increased", macos-14 reports "The configuration 'macos-14-arm64-us-xl' is not supported". Every run on feat/port is cancelled after a few seconds, so the macOS and Windows compile checks have never run. Owner action: fix billing / the spending limit, then re-run the workflow on the draft PR.
+GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubuntu-latest, macos-latest, and windows-latest jobs fail to start because of account billing / spending limit ("recent account payments have failed or your spending limit needs to be increased"). The workflow triggers on pull_request and push to [main, dev, feat/port], and every run is cancelled after a few seconds, so the macOS and Windows compile checks have never run. Owner action: fix billing / the spending limit, then re-run the workflow on [main, dev, feat/port] or the draft PR.
 
 ## WIN-REAL
 
@@ -876,7 +877,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 - `IDataObject` / `IDropTargetHelper` wrappers live in `window.go`; M4-ci-windows may move them to `internal/win`.
 
 ## PENDING-REAL-OS-TESTS
-M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
+M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c` (ci.yml uses `ubuntu-latest`, `macos-latest`, `windows-latest` on push to `[main, dev, feat/port]`); Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on `[main, dev, feat/port]`, then the three stages.
 
 ## SEC-PLAUSIBLE (security sweep round 1, code fixes landed; needs real Windows/macOS host confirmation)
 SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windows UNC/device/URL blocks + macOS `OpenWithSystem` checks via `internal/urlcheck`), SEC-042 (`LOAD_LIBRARY_SEARCH_SYSTEM32`), SEC-043 (UIA COM `defer recover()`), and SEC-088 (Windows clipboard image decode budget) are implemented and unit/WASM/Wine-verified. Post-fix real-host verification (Procmon/Responder + live UIA client + macOS/iOS OpenURL) remains tracked in `docs/port/OWNER-CHECKS.md`.
@@ -886,7 +887,6 @@ SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windo
 - **NOTICE gaps (SEC-041 partial):** licence texts for taffy, lyon and accesskit are still missing. scap's licence has a non-standard clause and the xkbcommon-rs attribution is unclear: owner decision needed.
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
-- **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.
 - **FV-5, OpenURL allowlist has no app-level opt-out:** `internal/urlcheck.ValidateOpenURL` supports `extraSchemes`, but platforms pass no extra schemes yet, so an app that must open its own custom scheme (`myapp://`, `zed://`) still needs an app-level allowlist setter or per-call option.
 - **Background panics are swallowed:** D-SEC-TASKPANIC turns a background panic into a `*PanicError` (stderr log only). A caller that drops the error, or waits on state the panicking task would have produced, now hangs or misbehaves where the process used to crash. Audit `Detach()`ed background tasks and consider a process-wide panic hook / counter for apps that prefer crash-on-panic.
 
