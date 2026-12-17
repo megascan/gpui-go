@@ -1141,6 +1141,11 @@ type inspectorInstanceIDs struct {
 	next int
 }
 
+type focusTrapBinding struct {
+	nodeID dispatchNodeID
+	trapID int
+}
+
 type frame struct {
 	focus                    Option[FocusID]
 	windowActive             bool
@@ -1160,6 +1165,9 @@ type frame struct {
 	nextInspectorInstanceIDs map[uint64][]inspectorInstanceIDs
 	inspectorHitboxes        map[HitboxID]InspectorElementID
 	tabStops                 tabStopMap
+	focusTrapBindings        []focusTrapBinding
+	focusTrapsByNode         map[dispatchNodeID][]int
+	reusedDispatchSubtrees   []reusedSubtree
 	focusTargets             []focusTarget
 }
 
@@ -1181,7 +1189,52 @@ type paintIndex struct {
 	cursorStylesIndex          int
 	accessedElementStatesIndex int
 	tabHandleIndex             int
+	focusTrapBindingsIndex     int
+	trapIndex                  int
 	lineLayoutIndex            LineLayoutIndex
+}
+
+func (f *frame) recordFocusTrap(nodeID dispatchNodeID, trapID int) {
+	f.focusTrapBindings = append(f.focusTrapBindings, focusTrapBinding{
+		nodeID: nodeID,
+		trapID: trapID,
+	})
+	if f.focusTrapsByNode == nil {
+		f.focusTrapsByNode = make(map[dispatchNodeID][]int)
+	}
+	f.focusTrapsByNode[nodeID] = append(f.focusTrapsByNode[nodeID], trapID)
+}
+
+func (f *frame) enclosingFocusTraps(nodeID dispatchNodeID) []int {
+	if len(f.focusTrapsByNode) == 0 {
+		return nil
+	}
+	var traps []int
+	curr := Some(nodeID)
+	for {
+		id, ok := curr.Get()
+		if !ok || int(id) < 0 || int(id) >= len(f.dispatchTree.nodes) {
+			break
+		}
+		if nodeTraps := f.focusTrapsByNode[id]; len(nodeTraps) != 0 {
+			for i := len(nodeTraps) - 1; i >= 0; i-- {
+				traps = append(traps, nodeTraps[i])
+			}
+		}
+		curr = f.dispatchTree.nodes[id].parent
+	}
+	slices.Reverse(traps)
+	return traps
+}
+
+func (f *frame) refreshReusedNodeID(nodeID dispatchNodeID) (dispatchNodeID, bool) {
+	for i := range f.reusedDispatchSubtrees {
+		sub := &f.reusedDispatchSubtrees[i]
+		if sub.oldRange.Start <= int(nodeID) && int(nodeID) < sub.oldRange.End {
+			return sub.refreshNodeID(nodeID), true
+		}
+	}
+	return 0, false
 }
 
 func (f *frame) recordDebugBounds(selector string, bounds Bounds[Pixels]) {
@@ -1219,6 +1272,10 @@ func (f *frame) clear() {
 	clear(f.deferredDraws)
 	f.deferredDraws = f.deferredDraws[:0]
 	f.tabStops.clear()
+	clear(f.focusTrapBindings)
+	f.focusTrapBindings = f.focusTrapBindings[:0]
+	clear(f.focusTrapsByNode)
+	f.reusedDispatchSubtrees = f.reusedDispatchSubtrees[:0]
 	clear(f.focusTargets)
 	f.focusTargets = f.focusTargets[:0]
 	f.focus = None[FocusID]()
@@ -1402,8 +1459,7 @@ type pendingFocusRestoreEntry struct {
 }
 
 type pendingTrapAutoFocusEntry struct {
-	startOp      int
-	endOp        int
+	trapID       int
 	initialFocus Option[WeakFocusHandle]
 }
 
