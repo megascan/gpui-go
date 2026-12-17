@@ -2,6 +2,7 @@ package gotext
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -9,10 +10,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"unicode/utf16"
 
 	"github.com/go-text/typesetting/font"
 	ot "github.com/go-text/typesetting/font/opentype"
+	"github.com/go-text/typesetting/font/opentype/tables"
 	"github.com/go-text/typesetting/fontscan"
 )
 
@@ -31,8 +34,16 @@ const (
 	stretchNormal uint16 = 5
 )
 
+const (
+	maxCachedFontFiles      = 8
+	maxCachedFontTotalBytes = 16 << 20 // 16 MiB
+	maxCachedFontFileBytes  = 4 << 20  // 4 MiB
+	maxCachedCmaps          = 256
+	maxCachedCmapBytes      = 4 << 20 // 4 MiB
+)
+
 type faceSource struct {
-	data []byte
+	data []byte // only retained for in-memory/embedded fonts (path == "")
 	path string
 }
 
@@ -48,8 +59,27 @@ type faceInfo struct {
 	monospaced     bool
 }
 
+type cachedFontFile struct {
+	path string
+	data []byte
+}
+
+type cachedCmap struct {
+	id    faceID
+	cmap  font.Cmap
+	bytes int
+}
+
 type fontDatabase struct {
-	faces []faceInfo
+	faces          []faceInfo
+	cacheMu        sync.Mutex
+	fileCache      map[string]*list.Element
+	fileLRU        *list.List
+	fileCacheBytes int
+	cmapCache      map[faceID]*list.Element
+	cmapLRU        *list.List
+	cmapCacheBytes int
+	cmapUnloadable map[faceID]struct{}
 }
 
 func (db *fontDatabase) face(id faceID) (*faceInfo, bool) {
@@ -148,19 +178,107 @@ type discardLogger struct{}
 
 func (discardLogger) Printf(string, ...any) {}
 
+func (db *fontDatabase) getCachedFile(path string) ([]byte, bool) {
+	db.cacheMu.Lock()
+	defer db.cacheMu.Unlock()
+	if db.fileCache == nil {
+		return nil, false
+	}
+	elem, ok := db.fileCache[path]
+	if !ok {
+		return nil, false
+	}
+	db.fileLRU.MoveToFront(elem)
+	return elem.Value.(*cachedFontFile).data, true
+}
+
+func (db *fontDatabase) putCachedFile(path string, data []byte) {
+	if len(data) > maxCachedFontFileBytes {
+		return
+	}
+	db.cacheMu.Lock()
+	defer db.cacheMu.Unlock()
+	if db.fileCache == nil {
+		db.fileCache = map[string]*list.Element{}
+		db.fileLRU = list.New()
+	}
+	if elem, ok := db.fileCache[path]; ok {
+		entry := elem.Value.(*cachedFontFile)
+		db.fileCacheBytes += len(data) - len(entry.data)
+		entry.data = data
+		db.fileLRU.MoveToFront(elem)
+	} else {
+		elem := db.fileLRU.PushFront(&cachedFontFile{path: path, data: data})
+		db.fileCache[path] = elem
+		db.fileCacheBytes += len(data)
+	}
+	for db.fileLRU.Len() > maxCachedFontFiles || db.fileCacheBytes > maxCachedFontTotalBytes {
+		back := db.fileLRU.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*cachedFontFile)
+		db.fileCacheBytes -= len(evicted.data)
+		delete(db.fileCache, evicted.path)
+		db.fileLRU.Remove(back)
+	}
+}
+
 func (db *fontDatabase) faceBytes(id faceID) ([]byte, int, error) {
 	info, ok := db.face(id)
 	if !ok {
 		return nil, 0, errors.New("font face not found")
 	}
-	if info.source.data == nil {
-		data, err := os.ReadFile(info.source.path)
-		if err != nil {
-			return nil, 0, err
-		}
-		info.source.data = data
+	if info.source.path == "" {
+		return info.source.data, info.index, nil
 	}
-	return info.source.data, info.index, nil
+	if data, ok := db.getCachedFile(info.source.path); ok {
+		return data, info.index, nil
+	}
+	data, err := os.ReadFile(info.source.path)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(data) <= maxCachedFontFileBytes {
+		db.putCachedFile(info.source.path, data)
+	}
+	return data, info.index, nil
+}
+
+func (db *fontDatabase) withFaceLoader(id faceID, fn func(loader *ot.Loader) error) error {
+	info, ok := db.face(id)
+	if !ok {
+		return errors.New("font face not found")
+	}
+	var resource ot.Resource
+	if info.source.path == "" {
+		resource = bytes.NewReader(info.source.data)
+	} else if data, ok := db.getCachedFile(info.source.path); ok {
+		resource = bytes.NewReader(data)
+	} else {
+		if st, err := os.Stat(info.source.path); err == nil && st.Size() > maxCachedFontFileBytes {
+			file, err := os.Open(info.source.path)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			resource = file
+		} else {
+			data, _, err := db.faceBytes(id)
+			if err != nil {
+				return err
+			}
+			resource = bytes.NewReader(data)
+		}
+	}
+	loaders, err := newLoaders(resource)
+	if err != nil {
+		return err
+	}
+	if info.index < 0 || info.index >= len(loaders) {
+		return errors.New("font face index out of range")
+	}
+	return fn(loaders[info.index])
 }
 
 func (db *fontDatabase) loadFont(id faceID) (*font.Font, *ot.Loader, error) {
@@ -172,7 +290,7 @@ func (db *fontDatabase) loadFont(id faceID) (*font.Font, *ot.Loader, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if index >= len(loaders) {
+	if index < 0 || index >= len(loaders) {
 		return nil, nil, errors.New("font face index out of range")
 	}
 	parsed, err := font.NewFont(loaders[index])
@@ -180,6 +298,156 @@ func (db *fontDatabase) loadFont(id faceID) (*font.Font, *ot.Loader, error) {
 		return nil, nil, err
 	}
 	return parsed, loaders[index], nil
+}
+
+func (db *fontDatabase) loadFontAndTables(id faceID) (*font.Font, rawTables, error) {
+	var (
+		parsed *font.Font
+		raw    rawTables
+	)
+	err := db.withFaceLoader(id, func(loader *ot.Loader) error {
+		var err error
+		parsed, err = font.NewFont(loader)
+		if err != nil {
+			return err
+		}
+		raw = readRawTables(loader)
+		return nil
+	})
+	if err != nil {
+		return nil, rawTables{}, err
+	}
+	return parsed, raw, nil
+}
+
+func (db *fontDatabase) loadCmap(id faceID) (font.Cmap, bool) {
+	db.cacheMu.Lock()
+	if db.cmapUnloadable != nil {
+		if _, bad := db.cmapUnloadable[id]; bad {
+			db.cacheMu.Unlock()
+			return nil, false
+		}
+	}
+	if db.cmapCache != nil {
+		if elem, ok := db.cmapCache[id]; ok {
+			db.cmapLRU.MoveToFront(elem)
+			cm := elem.Value.(*cachedCmap).cmap
+			db.cacheMu.Unlock()
+			return cm, true
+		}
+	}
+	db.cacheMu.Unlock()
+
+	info, ok := db.face(id)
+	if !ok {
+		return nil, false
+	}
+
+	var (
+		cm    font.Cmap
+		size  int
+		valid bool
+	)
+	parseFromResource := func(resource ot.Resource) {
+		loaders, err := newLoaders(resource)
+		if err != nil || info.index < 0 || info.index >= len(loaders) {
+			return
+		}
+		cm, size, valid = safeParseCmap(loaders[info.index])
+	}
+	if info.source.path == "" {
+		parseFromResource(bytes.NewReader(info.source.data))
+	} else if data, ok := db.getCachedFile(info.source.path); ok {
+		parseFromResource(bytes.NewReader(data))
+	} else {
+		file, err := os.Open(info.source.path)
+		if err == nil {
+			parseFromResource(file)
+			_ = file.Close()
+		}
+	}
+
+	db.cacheMu.Lock()
+	defer db.cacheMu.Unlock()
+	if !valid {
+		if db.cmapUnloadable == nil {
+			db.cmapUnloadable = map[faceID]struct{}{}
+		}
+		db.cmapUnloadable[id] = struct{}{}
+		return nil, false
+	}
+	if db.cmapCache == nil {
+		db.cmapCache = map[faceID]*list.Element{}
+		db.cmapLRU = list.New()
+	}
+	if elem, exists := db.cmapCache[id]; exists {
+		db.cmapLRU.MoveToFront(elem)
+		return elem.Value.(*cachedCmap).cmap, true
+	}
+	elem := db.cmapLRU.PushFront(&cachedCmap{id: id, cmap: cm, bytes: size})
+	db.cmapCache[id] = elem
+	db.cmapCacheBytes += size
+	for db.cmapLRU.Len() > maxCachedCmaps || (db.cmapCacheBytes > maxCachedCmapBytes && db.cmapLRU.Len() > 1) {
+		back := db.cmapLRU.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*cachedCmap)
+		db.cmapCacheBytes -= evicted.bytes
+		delete(db.cmapCache, evicted.id)
+		db.cmapLRU.Remove(back)
+	}
+	return cm, true
+}
+
+func safeParseCmap(loader *ot.Loader) (cm font.Cmap, size int, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			cm, size, ok = nil, 0, false
+		}
+	}()
+	os2Raw, _ := loader.RawTable(tagOS2)
+	os2Table, _, _ := tables.ParseOs2(os2Raw)
+	cmapRaw, err := loader.RawTable(tagCmap)
+	if err != nil {
+		return nil, 0, false
+	}
+	cmapTable, _, err := tables.ParseCmap(cmapRaw)
+	if err != nil {
+		return nil, 0, false
+	}
+	parsed, _, err := font.ProcessCmap(cmapTable, os2Table.FontPage())
+	if err != nil || parsed == nil {
+		return nil, 0, false
+	}
+	est := len(cmapRaw)
+	if est < 1024 {
+		est = 1024
+	}
+	return parsed, est, true
+}
+
+func (db *fontDatabase) faceCmapCoversAny(id faceID, runes []rune) (bool, bool) {
+	cm, ok := db.loadCmap(id)
+	if !ok {
+		return false, false
+	}
+	return safeCmapCoversAny(cm, runes)
+}
+
+func safeCmapCoversAny(cm font.Cmap, runes []rune) (covered bool, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			covered, ok = false, false
+		}
+	}()
+	for _, ch := range runes {
+		gid, found := cm.Lookup(ch)
+		if found && gid != 0 && gid <= 0xFFFF {
+			return true, true
+		}
+	}
+	return false, true
 }
 
 func (db *fontDatabase) query(family string, weight, stretch uint16, style faceStyle) (faceID, bool) {
@@ -336,6 +604,7 @@ func fontdbFindBestMatch(candidates []*faceInfo, weight, stretch uint16, style f
 
 var (
 	tagName = ot.MustNewTag("name")
+	tagCmap = ot.MustNewTag("cmap")
 	tagOS2  = ot.MustNewTag("OS/2")
 	tagPost = ot.MustNewTag("post")
 	tagHead = ot.MustNewTag("head")
