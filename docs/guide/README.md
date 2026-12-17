@@ -13,6 +13,8 @@ Start with the tutorial, then use the guides when you need them.
 - [Async work and tasks](async-and-tasks.md): timers, background work, cancellation.
 - [Lists and scrolling](lists-and-scrolling.md): scrollable divs, uniform lists, variable-height lists.
 - [Text input](text-input.md): the single-line or multi-line `textinput.TextInput` field, its events, keys, styling and IME.
+- [Slider](slider.md): horizontal single-thumb, range and nested sliders with `slider.Handle` and `slider.Model`.
+- [UI primitives](ui-primitives.md): unstyled accessible `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip` and `VirtualGrid`.
 - [Testing](testing.md): test apps, simulated input, the fake clock, seeds and leak detection.
 - [Platforms](platforms.md): Linux (Wayland and X11), macOS, Windows, web and iOS; requirements and known limits.
 
