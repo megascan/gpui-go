@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"fmt"
+	"log/slog"
 	"runtime"
 	"slices"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 	"weak"
 
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/scheduler"
 )
 
@@ -31,6 +33,7 @@ type TestPlatform struct {
 	prompts                  testPrompts
 	screenCaptureSources     []TestScreenCaptureSource
 	openedURL                Option[string]
+	allowedURLSchemes        []string
 	systemNotifications      testSystemNotifications
 	textSystem               PlatformTextSystem
 	expectRestart            *scheduler.OneshotSender[TestRestartRequest]
@@ -554,9 +557,19 @@ func (p *TestPlatform) WindowAppearance() WindowAppearance {
 	return WindowAppearanceLight
 }
 
-// OpenURL records the URL.
+// OpenURL validates and records the URL.
 func (p *TestPlatform) OpenURL(url string) {
-	p.openedURL = Some(url)
+	validated, err := urlcheck.ValidateOpenURL(url, p.allowedURLSchemes...)
+	if err != nil {
+		slog.Error(fmt.Errorf("OpenURL: %w", err).Error())
+		return
+	}
+	p.openedURL = Some(validated)
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *TestPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
 }
 
 // OnOpenURLs is not implemented by the test platform.

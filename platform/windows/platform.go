@@ -78,6 +78,7 @@ type WindowsPlatform struct {
 	hasPackageIdentity        bool
 	appIdentity               gpui.Option[appIdentity]
 	systemNotifications       *SystemNotificationState
+	allowedURLSchemes         []string
 	closed                    bool
 }
 
@@ -827,7 +828,7 @@ func (p *WindowsPlatform) WindowAppearance() gpui.WindowAppearance {
 
 // OpenURL opens url with its default handler.
 func (p *WindowsPlatform) OpenURL(url string) {
-	validated, err := urlcheck.ValidateOpenURL(url)
+	validated, err := urlcheck.ValidateOpenURL(url, p.allowedURLSchemes...)
 	if err != nil {
 		gpuiutil.LogErr(fmt.Errorf("Opening url: %s: %w", url, err))
 		return
@@ -838,6 +839,11 @@ func (p *WindowsPlatform) OpenURL(url string) {
 		}
 		return struct{}{}, nil
 	}).Detach()
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *WindowsPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
 }
 
 // OnOpenURLs registers the open-URLs callback.

@@ -519,6 +519,11 @@ func (p *linuxPlatform) OpenURL(url string) {
 	p.connection.openURI(url)
 }
 
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *linuxPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.common.SetAllowedURLSchemes(schemes)
+}
+
 // OnOpenURLs registers the open-URLs callback.
 func (p *linuxPlatform) OnOpenURLs(callback func(urls []string)) {
 	p.common.Callbacks.OpenURLs = callback

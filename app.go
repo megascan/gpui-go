@@ -260,6 +260,15 @@ func (a *Application) WithWindowing(request WindowingRequest) *Application {
 	return a
 }
 
+// WithAllowedURLSchemes configures additional custom URL schemes that OpenURL may launch
+// beyond the default http, https, and mailto allowlist.
+func (a *Application) WithAllowedURLSchemes(schemes ...string) *Application {
+	borrow := a.app.Borrow()
+	borrow.Get().platform.SetAllowedURLSchemes(schemes)
+	borrow.Release()
+	return a
+}
+
 // Run starts the application. onFinishLaunching is called once the app is fully launched.
 func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	this := a.app
@@ -2175,6 +2184,12 @@ func (cx *App) DeleteCredentials(url string) *Task[struct{}] {
 // OpenURL directs the platform's default browser to open the given URL.
 func (cx *App) OpenURL(url string) {
 	cx.platform.OpenURL(url)
+}
+
+// SetAllowedURLSchemes replaces the list of additional custom URL schemes that OpenURL may
+// launch beyond the default http, https, and mailto allowlist.
+func (cx *App) SetAllowedURLSchemes(schemes ...string) {
+	cx.platform.SetAllowedURLSchemes(schemes)
 }
 
 // RegisterURLScheme registers the given URL scheme (e.g. `zed` for `zed://` urls) to be opened

@@ -40,6 +40,28 @@ func TestOpenURL_RefusesUnsafeSchemesAndControlBytes(t *testing.T) {
 	}
 }
 
+func TestOpenURL_AllowedCustomSchemes(t *testing.T) {
+	logs := captureLogs(t)
+	var p WindowsPlatform
+	input := []string{" ZED ", "file", "smb", "javascript", "1bad"}
+	p.SetAllowedURLSchemes(input)
+	input[0] = "mutated"
+
+	if len(p.allowedURLSchemes) != 1 || p.allowedURLSchemes[0] != "zed" {
+		t.Fatalf("allowedURLSchemes = %q, want [zed]", p.allowedURLSchemes)
+	}
+	if got, err := urlcheck.ValidateOpenURL("zed://file/tmp/a", p.allowedURLSchemes...); err != nil || got != "zed://file/tmp/a" {
+		t.Fatalf("ValidateOpenURL(zed://file/tmp/a) = %q, %v; want zed://file/tmp/a", got, err)
+	}
+	for _, blocked := range []string{"other://blocked", "file:///C:/Windows/win.ini", "smb://attacker/share"} {
+		before := len(*logs)
+		p.OpenURL(blocked)
+		if len(*logs) == before {
+			t.Errorf("OpenURL(%q) logged no rejection error", blocked)
+		}
+	}
+}
+
 func TestRevealPath_RefusesUNCDeviceAndURLTargets(t *testing.T) {
 	logs := captureLogs(t)
 	var p WindowsPlatform
