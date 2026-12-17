@@ -366,8 +366,17 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 						Y1: float64((float32(bounds.Origin.Y) + float32(bounds.Size.Height)) * scale),
 					})
 					withA11y.WriteA11yInfo(&node)
+					if len(window.revealScrollers) != 0 {
+						node.AddAction(a11y.ActionScrollIntoView)
+					}
 					window.a11y.nodeBounds[nodeID] = bounds
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
+					if pushedA11yNode && len(window.revealScrollers) != 0 {
+						window.a11y.scrollTargets[nodeID] = focusTarget{
+							bounds:    bounds,
+							scrollers: slices.Clone(window.revealScrollers),
+						}
+					}
 					if gpuiutil.DebugAssertions && pushedA11yNode {
 						window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
 							synthetic:      false,

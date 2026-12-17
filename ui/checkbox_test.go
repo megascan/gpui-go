@@ -195,3 +195,55 @@ func TestCheckbox_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+func TestCheckbox_A11yFocusAndClickPreservesModalityWithoutDoubleFire(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[checkboxHost]) *checkboxHost {
+			return &checkboxHost{focus: cx.FocusHandle(), state: Unchecked}
+		})
+		defer view.Release()
+		cx.Update(func(w *gpui.Window, _ *gpui.App) { w.ActivateWindow() })
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(5), gpui.Px(5)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		cbID, _, ok := findA11yNodeByLabel(update, "Accept terms")
+		if !ok {
+			t.Fatal("checkbox missing from a11y tree")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionFocus,
+			TargetNode: cbID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if !w.LastInputWasKeyboard() {
+				t.Fatal("expected LastInputWasKeyboard true after ActionFocus")
+			}
+			if !h.lastState.Focused || !h.lastState.FocusVisible {
+				t.Fatalf("CheckboxState = %+v, want Focused=true FocusVisible=true", h.lastState)
+			}
+		})
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: cbID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if h.state != Checked || h.changes != 1 {
+				t.Fatalf("after ActionClick: state=%v changes=%d, want Checked/1", h.state, h.changes)
+			}
+			if !w.LastInputWasKeyboard() || !h.lastState.FocusVisible {
+				t.Fatalf("expected keyboard modality and FocusVisible preserved, state=%+v", h.lastState)
+			}
+		})
+	})
+}

@@ -147,3 +147,172 @@ func TestSwitch_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type scrolledSwitchHost struct {
+	scroll          gpui.ScrollHandle
+	clippedFocus    gpui.FocusHandle
+	clippedChecked  bool
+	clippedChanges  int
+	occludedChecked bool
+	occludedChanges int
+	lastState       SwitchState
+}
+
+func (h *scrolledSwitchHost) Drop(_ *gpui.App) {
+	h.clippedFocus.Release()
+}
+
+func (h *scrolledSwitchHost) Render(window *gpui.Window, cx *gpui.Context[scrolledSwitchHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	clipped := Switch(SwitchOptions{
+		ID:          gpui.ElementIDName("sw-clipped"),
+		Checked:     h.clippedChecked,
+		Label:       "ClippedSwitch",
+		FocusHandle: &h.clippedFocus,
+		OnChange: func(checked bool, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *scrolledSwitchHost, cx *gpui.Context[scrolledSwitchHost]) {
+				h.clippedChecked = checked
+				h.clippedChanges++
+				cx.Notify()
+			})
+		},
+		Style: SwitchStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], st SwitchState) *gpui.Stateful[*gpui.Div] {
+				h.lastState = st
+				return el.W(gpui.Px(160)).H(gpui.Px(28)).FlexShrink0()
+			},
+		},
+	}, window, cx.App)
+
+	occluded := Switch(SwitchOptions{
+		ID:      gpui.ElementIDName("sw-occluded"),
+		Checked: h.occludedChecked,
+		Label:   "OccludedSwitch",
+		OnChange: func(checked bool, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *scrolledSwitchHost, cx *gpui.Context[scrolledSwitchHost]) {
+				h.occludedChecked = checked
+				h.occludedChanges++
+				cx.Notify()
+			})
+		},
+		Style: SwitchStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ SwitchState) *gpui.Stateful[*gpui.Div] {
+				return el.SizeFull()
+			},
+		},
+	}, window, cx.App)
+
+	return gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Child(
+			gpui.NewDiv().
+				ID(gpui.ElementIDName("sw-scroller")).
+				H(gpui.Px(80)).
+				W(gpui.Px(200)).
+				OverflowYScroll().
+				TrackScroll(h.scroll).
+				Flex().
+				FlexCol().
+				Child(gpui.NewDiv().H(gpui.Px(240)).FlexShrink0()).
+				Child(clipped),
+		).
+		Child(
+			gpui.NewDiv().
+				Relative().
+				W(gpui.Px(160)).
+				H(gpui.Px(28)).
+				Child(occluded).
+				Child(gpui.NewDiv().Absolute().Inset0().BlockMouseExceptScroll()),
+		)
+}
+
+func TestSwitch_A11yFocusModalityScrollAndClippedClick(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[scrolledSwitchHost]) *scrolledSwitchHost {
+			return &scrolledSwitchHost{
+				scroll:       gpui.NewScrollHandle(),
+				clippedFocus: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			w.ActivateWindow()
+			app.SetReduceMotion(true)
+		})
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(5), gpui.Px(5)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		clippedID, clippedNode, ok := findA11yNodeByLabel(update, "ClippedSwitch")
+		if !ok {
+			t.Fatal("ClippedSwitch missing from a11y tree")
+		}
+		if !clippedNode.SupportsAction(a11y.ActionScrollIntoView) {
+			t.Fatal("ClippedSwitch must advertise ActionScrollIntoView")
+		}
+		occludedID, _, ok := findA11yNodeByLabel(update, "OccludedSwitch")
+		if !ok {
+			t.Fatal("OccludedSwitch missing from a11y tree")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: occludedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if !h.clippedChecked || h.clippedChanges != 1 {
+				t.Fatalf("clipped switch: checked=%v changes=%d, want true/1", h.clippedChecked, h.clippedChanges)
+			}
+			if !h.occludedChecked || h.occludedChanges != 1 {
+				t.Fatalf("occluded switch: checked=%v changes=%d, want true/1", h.occludedChecked, h.occludedChanges)
+			}
+		})
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(5), gpui.Px(5)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionFocus,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if !w.LastInputWasKeyboard() {
+				t.Fatal("expected LastInputWasKeyboard true after ActionFocus")
+			}
+			if !h.lastState.Focused || !h.lastState.FocusVisible {
+				t.Fatalf("SwitchState = %+v, want Focused=true FocusVisible=true", h.lastState)
+			}
+			if h.scroll.Offset().Y >= 0 {
+				t.Fatalf("expected switch scrolled into view, offset Y = %v", h.scroll.Offset().Y)
+			}
+		})
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if h.clippedChecked || h.clippedChanges != 2 {
+				t.Fatalf("after second ActionClick: checked=%v changes=%d, want false/2", h.clippedChecked, h.clippedChanges)
+			}
+			if !w.LastInputWasKeyboard() || !h.lastState.FocusVisible {
+				t.Fatalf("expected keyboard modality and FocusVisible preserved after ActionClick, state=%+v", h.lastState)
+			}
+		})
+	})
+}

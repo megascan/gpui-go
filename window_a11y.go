@@ -26,6 +26,7 @@ type windowA11y struct {
 	nodes                a11yNodeBuilder
 	focusIDs             map[a11y.NodeID]FocusID
 	nodeBounds           map[a11y.NodeID]Bounds[Pixels]
+	scrollTargets        map[a11y.NodeID]focusTarget
 	actionListeners      map[a11y.NodeID][]a11yActionEntry
 	windowTitle          Option[SharedString]
 	lastFocusWithoutNode Option[FocusID]
@@ -40,6 +41,7 @@ func newWindowA11y(activeFlag *atomic.Bool, forceDisabled bool, windowTitle Opti
 		nodes:           newA11yNodeBuilder(),
 		focusIDs:        make(map[a11y.NodeID]FocusID),
 		nodeBounds:      make(map[a11y.NodeID]Bounds[Pixels]),
+		scrollTargets:   make(map[a11y.NodeID]focusTarget),
 		actionListeners: make(map[a11y.NodeID][]a11yActionEntry),
 		windowTitle:     windowTitle,
 		viewTypeNames:   make(map[EntityID]string),
@@ -106,6 +108,7 @@ func (a *windowA11y) setActiveDescendant(nodeID a11y.NodeID) {
 func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
+	clear(a.scrollTargets)
 	clear(a.actionListeners)
 	var title *SharedString
 	if t, ok := a.windowTitle.Get(); ok {
