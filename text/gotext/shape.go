@@ -15,6 +15,7 @@ import (
 	"github.com/go-text/typesetting/harfbuzz"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 const (
@@ -723,16 +724,7 @@ func isASCII(s string) bool {
 }
 
 func graphemeOffsets(s string) []int {
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(s); err != nil {
-		return nil
-	}
-	var offsets []int
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		offsets = append(offsets, it.Grapheme().OffsetInBytes)
-	}
-	return offsets
+	return grapheme.Indices(s)
 }
 
 func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordEnd int, level bidi.Level, blank bool) shapeWord {

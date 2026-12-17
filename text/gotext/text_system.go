@@ -8,8 +8,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/go-text/typesetting/segmenter"
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/grapheme"
 	"github.com/megascan/gpui-go/text/gotext/internal/zeno"
 )
 
@@ -609,15 +609,9 @@ func (s *cosmicTextSystemState) missingGlyphs(text string, fontRuns []gpui.FontR
 	}
 	missing := []gpui.MissingGlyph{}
 	missingIndex := 0
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(text); err != nil {
-		return missing
-	}
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		g := it.Grapheme()
-		graphemeStart := g.OffsetInBytes
-		graphemeEnd := graphemeStart + g.LengthInBytes
+	for g := range grapheme.All(text) {
+		graphemeStart := g.Start
+		graphemeEnd := graphemeStart + len(g.Text)
 		for missingIndex < len(indices) && indices[missingIndex] < graphemeStart {
 			missingIndex++
 		}

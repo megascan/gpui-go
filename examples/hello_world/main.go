@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/examples/internal/support"
 	"github.com/megascan/gpui-go/platform"
 )
 
@@ -53,6 +54,9 @@ func (h *HelloWorld) Render(_ *gpui.Window, _ *gpui.Context[HelloWorld]) gpui.In
 
 func runExample() {
 	platform.Application().Run(func(cx *gpui.App) {
+		if !support.LoadFonts(cx) {
+			return
+		}
 		bounds := gpui.BoundsCentered(gpui.None[gpui.DisplayID](), gpui.NewSize(gpui.Px(500.), gpui.Px(500.0)), cx)
 		options := gpui.DefaultWindowOptions()
 		options.WindowBounds = gpui.Some(gpui.WindowBoundsWindowed(bounds))

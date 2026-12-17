@@ -158,3 +158,23 @@ func TestCanvasFallback_AcceptsOnlyOneWholeExtendedGrapheme(t *testing.T) {
 		t.Fatalf("eligible = %q, want %q", eligible, want)
 	}
 }
+
+func TestCanvasFallback_AdjacentEmojiBeforeZwjSequence(t *testing.T) {
+	text := "A界😀👨‍👩‍👧‍👦が"
+	var graphemes []string
+	var emoji []string
+	for _, g := range graphemeIndices(text) {
+		graphemes = append(graphemes, g.text)
+		if fallback, ok := ClassifyCanvasFallback(g.text); ok && CanvasFontFallbackEmoji.allows(fallback.IsEmoji) {
+			emoji = append(emoji, g.text)
+		}
+	}
+	wantGraphemes := []string{"A", "界", "😀", "👨‍👩‍👧‍👦", "が"}
+	if !slices.Equal(graphemes, wantGraphemes) {
+		t.Fatalf("graphemes = %q, want %q", graphemes, wantGraphemes)
+	}
+	wantEmoji := []string{"😀", "👨‍👩‍👧‍👦"}
+	if !slices.Equal(emoji, wantEmoji) {
+		t.Fatalf("emoji = %q, want %q", emoji, wantEmoji)
+	}
+}
