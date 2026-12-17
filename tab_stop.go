@@ -17,14 +17,23 @@ type tabStopMap struct {
 	traps            []tabStopTrap
 }
 
+type tabStopTrapRange struct {
+	start int
+	end   int
+}
+
 type tabStopTrap struct {
-	start      int
-	end        int
+	ranges     []tabStopTrapRange
 	hasTabStop bool
 }
 
 func (t tabStopTrap) contains(insertionIndex int) bool {
-	return insertionIndex > t.start && (t.end < 0 || insertionIndex < t.end)
+	for _, r := range t.ranges {
+		if insertionIndex >= r.start && (r.end < 0 || insertionIndex < r.end) {
+			return true
+		}
+	}
+	return false
 }
 
 // TabStopOperation is one recorded operation of a tab stop map: TabStopOperationInsert,
@@ -112,11 +121,15 @@ func (m *tabStopMap) endGroup() {
 	}
 }
 
-func (m *tabStopMap) beginTrap() {
+func (m *tabStopMap) beginTrap() int {
 	start := len(m.insertionHistory)
 	m.insertionHistory = append(m.insertionHistory, TabStopOperationTrapStart{})
-	m.trapStack = append(m.trapStack, len(m.traps))
-	m.traps = append(m.traps, tabStopTrap{start: start, end: -1})
+	trapIdx := len(m.traps)
+	m.trapStack = append(m.trapStack, trapIdx)
+	m.traps = append(m.traps, tabStopTrap{
+		ranges: []tabStopTrapRange{{start: start, end: -1}},
+	})
+	return trapIdx
 }
 
 func (m *tabStopMap) endTrap() {
@@ -125,8 +138,36 @@ func (m *tabStopMap) endTrap() {
 	if len(m.trapStack) != 0 {
 		trapIdx := m.trapStack[len(m.trapStack)-1]
 		m.trapStack = m.trapStack[:len(m.trapStack)-1]
-		m.traps[trapIdx].end = end
+		ranges := m.traps[trapIdx].ranges
+		if len(ranges) != 0 {
+			ranges[len(ranges)-1].end = end
+		}
 	}
+}
+
+func (m *tabStopMap) resumeTrap(trapIdx int) {
+	if trapIdx < 0 || trapIdx >= len(m.traps) {
+		return
+	}
+	start := len(m.insertionHistory)
+	m.traps[trapIdx].ranges = append(m.traps[trapIdx].ranges, tabStopTrapRange{start: start, end: -1})
+	m.trapStack = append(m.trapStack, trapIdx)
+}
+
+func (m *tabStopMap) pauseTrap() {
+	if len(m.trapStack) == 0 {
+		return
+	}
+	trapIdx := m.trapStack[len(m.trapStack)-1]
+	m.trapStack = m.trapStack[:len(m.trapStack)-1]
+	ranges := m.traps[trapIdx].ranges
+	if len(ranges) != 0 {
+		ranges[len(ranges)-1].end = len(m.insertionHistory)
+	}
+}
+
+func (m *tabStopMap) trapCount() int {
+	return len(m.traps)
 }
 
 func (m *tabStopMap) activeTrap() (tabStopTrap, bool) {
@@ -138,21 +179,27 @@ func (m *tabStopMap) activeTrap() (tabStopTrap, bool) {
 	return tabStopTrap{}, false
 }
 
-func (m *tabStopMap) containsInRange(id FocusID, startOp, endOp int) bool {
+func (m *tabStopMap) containsInTrap(id FocusID, trapID int) bool {
+	if trapID < 0 || trapID >= len(m.traps) {
+		return false
+	}
 	m.ensureSorted()
 	position, ok := m.byID[id]
 	if !ok {
 		return false
 	}
-	idx := m.nodes[position].nodeInsertionIndex
-	return idx > startOp && idx < endOp
+	return m.traps[trapID].contains(m.nodes[position].nodeInsertionIndex)
 }
 
-func (m *tabStopMap) firstInRange(startOp, endOp int) (FocusHandle, bool) {
+func (m *tabStopMap) firstInTrap(trapID int) (FocusHandle, bool) {
+	if trapID < 0 || trapID >= len(m.traps) {
+		return FocusHandle{}, false
+	}
 	m.ensureSorted()
+	trap := m.traps[trapID]
 	for i := range m.nodes {
 		node := &m.nodes[i]
-		if node.tabStop && node.nodeInsertionIndex > startOp && node.nodeInsertionIndex < endOp {
+		if node.tabStop && trap.contains(node.nodeInsertionIndex) {
 			return m.focusHandleForOrder(node)
 		}
 	}
@@ -172,6 +219,7 @@ func (m *tabStopMap) clear() {
 	clear(m.nodes)
 	m.nodes = m.nodes[:0]
 	m.trapStack = m.trapStack[:0]
+	clear(m.traps)
 	m.traps = m.traps[:0]
 	m.sorted = false
 }
