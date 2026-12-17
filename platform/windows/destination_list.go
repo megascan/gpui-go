@@ -233,6 +233,10 @@ func addDockMenu(list *iCustomDestinationList, dockMenus []dockMenuEntry) error 
 	return list.addUserTasks(tasks)
 }
 
+func recentFolderArguments(folderPath []string) string {
+	return encodeCommandLineArguments(folderPath)
+}
+
 func addRecentFolders(list *iCustomDestinationList, entries [][]string, removed [][]string) error {
 	tasks, err := com.CreateInstance[iObjectCollection](&clsidEnumerableObjectCollection, com.CLSCTX_INPROC_SERVER, &iidIObjectCollection)
 	if err != nil {
@@ -241,14 +245,13 @@ func addRecentFolders(list *iCustomDestinationList, entries [][]string, removed 
 	defer tasks.Release()
 
 	for _, folderPath := range entries {
+		if len(folderPath) == 0 {
+			continue
+		}
 		if slices.ContainsFunc(removed, func(r []string) bool { return slices.Equal(r, folderPath) }) {
 			continue
 		}
-		quoted := make([]string, len(folderPath))
-		for i, path := range folderPath {
-			quoted[i] = "\"" + path + "\""
-		}
-		argument := strings.Join(quoted, " ")
+		argument := recentFolderArguments(folderPath)
 
 		description := strings.Join(folderPath, "\n")
 		icon := gpui.Some("explorer.exe")

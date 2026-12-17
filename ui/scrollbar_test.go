@@ -261,8 +261,9 @@ func TestScrollbar_AutoHideWhenContentFits(t *testing.T) {
 }
 
 type scrollListHost struct {
-	list gpui.ListState
-	bar  ScrollbarHandle
+	list      gpui.ListState
+	bar       ScrollbarHandle
+	lastState ScrollbarState
 }
 
 func (h *scrollListHost) Drop(_ *gpui.App) {
@@ -277,7 +278,13 @@ func (h *scrollListHost) Render(window *gpui.Window, cx *gpui.Context[scrollList
 		ID:     gpui.ElementIDName("list-sb"),
 		Axis:   gpui.AxisVertical,
 		Target: ScrollableList(h.list),
-		Style:  ScrollbarStyle{Thickness: gpui.Px(12)},
+		Style: ScrollbarStyle{
+			Thickness: gpui.Px(12),
+			Container: func(el *gpui.Stateful[*gpui.Div], st ScrollbarState) *gpui.Stateful[*gpui.Div] {
+				h.lastState = st
+				return el
+			},
+		},
 	}, window, cx.App)
 	return gpui.NewDiv().W(gpui.Px(212)).H(gpui.Px(200)).Flex().FlexRow().Child(listEl).Child(bar)
 }
@@ -442,4 +449,199 @@ func TestScrollbar_MinHitTargetAndContrast(t *testing.T) {
 			t.Fatalf("defaultScrollbarThumb(dragging=%v) on #ffffff contrast = %.2f:1, want >= 3.0:1", st.Dragging, r)
 		}
 	}
+}
+
+func TestScrollbar_FastReleaseBeforeRepaint(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[scrollDivHost]) *scrollDivHost {
+			return &scrollDivHost{
+				scroll:      gpui.NewScrollHandle(),
+				bar:         NewScrollbarHandle(),
+				axis:        gpui.AxisVertical,
+				contentSize: gpui.Px(800),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *scrollDivHost {
+			var h *scrollDivHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			pos := gpui.NewPoint(gpui.Px(206), gpui.Px(10))
+			window.DispatchEvent(gpui.MouseDownEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+			window.DispatchEvent(gpui.MouseUpEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+		})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after fast thumb click")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after fast thumb click")
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			pos := gpui.NewPoint(gpui.Px(206), gpui.Px(190))
+			window.DispatchEvent(gpui.MouseDownEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+			window.DispatchEvent(gpui.MouseUpEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+		})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after fast track click")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after fast track click")
+		}
+		if !approxPx(read().scroll.Offset().Y, gpui.Px(-600)) {
+			t.Fatalf("fast track click offset.Y = %v, want -600", read().scroll.Offset().Y)
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.DispatchEvent(gpui.MouseDownEvent{
+				Position:   gpui.NewPoint(gpui.Px(206), gpui.Px(190)),
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+			window.DispatchEvent(gpui.MouseMoveEvent{
+				Position:      gpui.NewPoint(gpui.Px(50), gpui.Px(85)),
+				PressedButton: gpui.None[gpui.MouseButton](),
+			}, app)
+		})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after same-frame mouse move without left button")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after same-frame mouse move without left button")
+		}
+	})
+}
+
+func TestScrollbar_ListStateFastReleaseBeforeRepaint(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[scrollListHost]) *scrollListHost {
+			ls := gpui.NewListState(50, gpui.ListAlignmentTop, gpui.Px(40)).
+				WithEstimatedHeight(func(int) gpui.Pixels { return gpui.Px(40) })
+			return &scrollListHost{list: ls, bar: NewScrollbarHandle()}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *scrollListHost {
+			var h *scrollListHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			pos := gpui.NewPoint(gpui.Px(206), gpui.Px(10))
+			window.DispatchEvent(gpui.MouseDownEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+			window.DispatchEvent(gpui.MouseUpEvent{
+				Position:   pos,
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+		})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after fast list click")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after fast list click")
+		}
+		if read().list.IsScrollbarDragging() {
+			t.Fatal("expected ListState.IsScrollbarDragging() to be false after fast list click")
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.DispatchEvent(gpui.MouseDownEvent{
+				Position:   gpui.NewPoint(gpui.Px(206), gpui.Px(10)),
+				Button:     gpui.MouseButtonLeft,
+				ClickCount: 1,
+			}, app)
+			window.DispatchEvent(gpui.MouseMoveEvent{
+				Position:      gpui.NewPoint(gpui.Px(50), gpui.Px(100)),
+				PressedButton: gpui.None[gpui.MouseButton](),
+			}, app)
+		})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after same-frame list move without left button")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after same-frame list move without left button")
+		}
+		if read().list.IsScrollbarDragging() {
+			t.Fatal("expected ListState.IsScrollbarDragging() to be false after same-frame list move without left button")
+		}
+	})
+}
+
+func TestScrollbar_ContentShrinksDuringDragStillEndsDrag(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[scrollDivHost]) *scrollDivHost {
+			return &scrollDivHost{
+				scroll:      gpui.NewScrollHandle(),
+				bar:         NewScrollbarHandle(),
+				axis:        gpui.AxisVertical,
+				contentSize: gpui.Px(800),
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *scrollDivHost {
+			var h *scrollDivHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		cx.SimulateMouseDown(gpui.NewPoint(gpui.Px(206), gpui.Px(10)), gpui.MouseButtonLeft, gpui.Modifiers{})
+		if !read().bar.Dragging() {
+			t.Fatal("expected dragging after mousedown")
+		}
+
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			view.Update(app, func(h *scrollDivHost, cx *gpui.Context[scrollDivHost]) {
+				h.contentSize = gpui.Px(120)
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+		if read().lastState.Visible {
+			t.Fatal("expected scrollbar to become hidden after content shrank")
+		}
+
+		cx.SimulateMouseUp(gpui.NewPoint(gpui.Px(206), gpui.Px(10)), gpui.MouseButtonLeft, gpui.Modifiers{})
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected bar.Dragging() to be false after mouseup when content shrank mid-drag")
+		}
+		if read().lastState.Dragging {
+			t.Fatal("expected ScrollbarState.Dragging to be false after mouseup when content shrank mid-drag")
+		}
+	})
 }
