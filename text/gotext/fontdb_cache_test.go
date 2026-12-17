@@ -89,7 +89,6 @@ func TestFontDatabase_DiskByteCacheBoundedAndSkipsLargeFiles(t *testing.T) {
 		t.Fatalf("fileCacheBytes = %d, want <= %d", cachedBytes, maxCachedFontTotalBytes)
 	}
 
-	// Files larger than maxCachedFontFileBytes (> 4 MiB) must never be retained in fileCache or source.data.
 	largeBytes := make([]byte, maxCachedFontFileBytes+4096)
 	copy(largeBytes, ibmPlex)
 	largePath := writeTempFont(t, dir, "large.ttf", largeBytes)
@@ -133,7 +132,6 @@ func TestFontSystem_FontCacheLRUBoundedByCountAndBytes(t *testing.T) {
 		t.Fatalf("faces = %d, want %d", len(fs.db.faces), totalFaces)
 	}
 
-	// Keep face 0 hot by touching it midway through loading the rest.
 	if _, ok := fs.getFont(0); !ok {
 		t.Fatal("getFont(0) failed")
 	}
@@ -168,7 +166,6 @@ func TestFontSystem_FontCacheLRUBoundedByCountAndBytes(t *testing.T) {
 		t.Fatal("oldest unreferenced face 1 was not evicted")
 	}
 
-	// Verify byte budget eviction by inserting synthetic large-byte entries.
 	f0, _ := fs.getFont(0)
 	fs.fontCacheMu.Lock()
 	for id, elem := range fs.fontCache {
@@ -205,7 +202,6 @@ func TestFontSystem_FallbackProbingSkipsNonMatchingFontsWithoutPinningFontCache(
 		t.Fatal(err)
 	}
 
-	// Add 32 distinct disk-backed fonts that do NOT contain U+10FFFD.
 	const nonMatchingCount = 32
 	for i := range nonMatchingCount {
 		path := writeTempFont(t, dir, fmt.Sprintf("probe_%02d.ttf", i), lilex)
@@ -249,8 +245,6 @@ func TestFontSystem_FallbackProbingSkipsNonMatchingFontsWithoutPinningFontCache(
 		}
 	}
 
-	// Now verify fallback matching STILL succeeds for a glyph present only in lilex and missing in ibmPlex.
-	// Find a rune covered by lilex and missing in ibmPlex.
 	lilexDB := fontDatabase{}
 	lilexDB.loadFontData(lilex)
 	ibmDB := fontDatabase{}
@@ -293,7 +287,6 @@ func TestFontSystem_SystemFontsFallbackScanBoundedHeap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Trigger full fallback scanning across all installed system fonts (including Noto CJK / Emoji).
 	for _, sample := range []string{"missing \U0010FFFD", "hello 界 😀 אבג"} {
 		_ = ts.LayoutLine(sample, gpui.Px(14), []gpui.FontRun{{Len: len(sample), FontID: ibmID}})
 	}
