@@ -592,7 +592,10 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 						window.WithTextStyle(optionalTextStyle(style), func(window *Window) struct{} {
 							return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 								return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
-									trapStart := window.nextFrame.tabStops.paintIndex()
+									trapID := -1
+									if focusTrap && !window.IsInert() {
+										trapID = window.nextFrame.tabStops.trapCount()
+									}
 									window.WithFocusTrap(focusTrap, func(window *Window) struct{} {
 										if ex != nil {
 											if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsInert() {
@@ -658,11 +661,9 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 										}
 										return struct{}{}
 									})
-									if needsAutoFocus {
-										trapEnd := window.nextFrame.tabStops.paintIndex()
+									if needsAutoFocus && trapID >= 0 {
 										window.pendingTrapAutoFocus = append(window.pendingTrapAutoFocus, pendingTrapAutoFocusEntry{
-											startOp:      trapStart,
-											endOp:        trapEnd,
+											trapID:       trapID,
 											initialFocus: autoFocusInitial,
 										})
 									}
