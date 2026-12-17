@@ -784,6 +784,7 @@ func (w *Window) BoundsChanged(cx *App) {
 	}
 	w.viewportSize = w.platformWindow.ContentSize()
 	w.lastWindowBounds = w.platformWindow.WindowBounds()
+	w.platformWindow.A11yUpdateWindowBounds()
 	cx.syncWindowUpdateEntry(w)
 	w.mousePosition = w.platformWindow.MousePosition()
 
