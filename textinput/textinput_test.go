@@ -1,6 +1,7 @@
 package textinput
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -901,5 +902,89 @@ func TestTextInput_A11yTextRunsSelectionAndActions(t *testing.T) {
 		}
 		sel, hasSel := node.TextSelection()
 		check(t, "caret on trailing empty line", hasSel && sel.Focus.Node == children[3] && sel.Focus.CharacterIndex == 0, true)
+	})
+}
+
+type transformedHost struct {
+	input gpui.Entity[TextInput]
+}
+
+func (h *transformedHost) Drop(_ *gpui.App) {
+	h.input.Release()
+}
+
+func (h *transformedHost) Render(_ *gpui.Window, _ *gpui.Context[transformedHost]) gpui.IntoElement {
+	return gpui.NewDiv().
+		SizeFull().
+		Child(
+			gpui.NewDiv().
+				Absolute().
+				Left(gpui.Px(20)).
+				Top(gpui.Px(30)).
+				W(gpui.Px(200)).
+				H(gpui.Px(40)).
+				TransformOrigin(0, 0).
+				ScaleXY(2, 1.5).
+				Translate(gpui.Px(40), gpui.Px(25)).
+				Child(h.input.Clone()),
+		)
+}
+
+func TestTextInput_A11yTransformedContainerTextRuns(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[transformedHost]) *transformedHost {
+			input := cx.New(func(cx *gpui.Context[TextInput]) *TextInput {
+				return New(cx, Options{Text: "hello world"})
+			})
+			return &transformedHost{input: input}
+		})
+		defer view.Release()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		check(t, "transformed a11y update", ok, true)
+		_, inputNode, byID := findInputA11yNode(t, update)
+		check(t, "transformed run count", len(inputNode.Children()), 1)
+		run := byID[inputNode.Children()[0]]
+
+		var logicalBounds gpui.Bounds[gpui.Pixels]
+		var line gpui.ShapedLine
+		var lineHeight gpui.Pixels
+		var scale float32
+		cx.Update(func(window *gpui.Window, cx *gpui.App) {
+			in := view.Read(cx).input.Read(cx)
+			logicalBounds = in.textBounds
+			line = in.line
+			lineHeight = in.lineHeight
+			scale = window.ScaleFactor()
+		})
+
+		mapX := func(x gpui.Pixels) float64 { return float64((float32(x)*2 + 20) * scale) }
+		mapY := func(y gpui.Pixels) float64 { return float64((float32(y)*1.5 + 10) * scale) }
+
+		runBounds, hasBounds := run.Bounds()
+		check(t, "run has bounds", hasBounds, true)
+		wantX0 := mapX(logicalBounds.Left())
+		wantY0 := mapY(logicalBounds.Top())
+		wantX1 := mapX(logicalBounds.Left() + line.Width())
+		wantY1 := mapY(logicalBounds.Top() + lineHeight)
+		near := func(a, b float64) bool { return math.Abs(a-b) < 0.05 }
+		if !near(runBounds.X0, wantX0) || !near(runBounds.Y0, wantY0) || !near(runBounds.X1, wantX1) || !near(runBounds.Y1, wantY1) {
+			t.Fatalf("transformed run bounds = %+v, want {%v %v %v %v}", runBounds, wantX0, wantY0, wantX1, wantY1)
+		}
+
+		positions, hasPos := run.CharacterPositions()
+		widths, hasW := run.CharacterWidths()
+		check(t, "has positions and widths", hasPos && hasW && len(positions) == len("hello world") && len(widths) == len("hello world"), true)
+		for i := range len("hello world") {
+			wantPos := float32(line.XForIndex(i)) * scale * 2
+			wantWidth := float32(line.XForIndex(i+1)-line.XForIndex(i)) * scale * 2
+			if math.Abs(float64(positions[i]-wantPos)) > 0.05 {
+				t.Fatalf("char %d position = %v, want %v", i, positions[i], wantPos)
+			}
+			if math.Abs(float64(widths[i]-wantWidth)) > 0.05 {
+				t.Fatalf("char %d width = %v, want %v", i, widths[i], wantWidth)
+			}
+		}
 	})
 }
