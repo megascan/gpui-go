@@ -1863,6 +1863,13 @@ func (w *Window) paintDeferredDraws(cx *App) {
 		w.nextFrame.dispatchTree.setActiveNode(deferredDraw.parentNode)
 
 		paintStart := w.paintIndex()
+		var resumedTraps []int
+		if !deferredDraw.inert {
+			resumedTraps = w.nextFrame.enclosingFocusTraps(deferredDraw.parentNode)
+			for _, trapID := range resumedTraps {
+				w.nextFrame.tabStops.resumeTrap(trapID)
+			}
+		}
 		contentMask := deferredDraw.contentMask
 		if element := deferredDraw.element.AsMut(); element != nil {
 			_, accessedEntities := cx.detectAccessedEntities(func(cx *App) struct{} {
@@ -1883,6 +1890,9 @@ func (w *Window) paintDeferredDraws(cx *App) {
 			maps.Copy(deferredDraw.accessedEntities, accessedEntities)
 		} else {
 			w.reusePaint(deferredDraw.paintRange.start, deferredDraw.paintRange.end)
+		}
+		for i := len(resumedTraps) - 1; i >= 0; i-- {
+			w.nextFrame.tabStops.pauseTrap()
 		}
 		paintEnd := w.paintIndex()
 		deferredDraw.paintRange = paintRange{start: paintStart, end: paintEnd}
@@ -1931,6 +1941,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 		w.renderedFrame.dispatchTree,
 		w.focus,
 	)
+	w.nextFrame.reusedDispatchSubtrees = append(w.nextFrame.reusedDispatchSubtrees, reusedSubtree)
 
 	if reusedSubtree.containsFocus() {
 		w.nextFrame.focus = w.focus
@@ -1950,6 +1961,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			prepaintRange:    draw.prepaintRange,
 			paintRange:       draw.paintRange,
 			accessedEntities: maps.Clone(draw.accessedEntities),
+			inert:            draw.inert,
 		})
 	}
 }
@@ -1963,6 +1975,8 @@ func (w *Window) paintIndex() paintIndex {
 		cursorStylesIndex:          len(w.nextFrame.cursorStyles),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
 		tabHandleIndex:             w.nextFrame.tabStops.paintIndex(),
+		focusTrapBindingsIndex:     len(w.nextFrame.focusTrapBindings),
+		trapIndex:                  w.nextFrame.tabStops.trapCount(),
 		lineLayoutIndex:            w.textSystem.layoutIndex(),
 	}
 }
@@ -1982,7 +1996,13 @@ func (w *Window) reusePaint(start, end paintIndex) {
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
+	newTrapBase := w.nextFrame.tabStops.trapCount()
 	w.nextFrame.tabStops.replay(w.renderedFrame.tabStops.insertionHistory[start.tabHandleIndex:end.tabHandleIndex])
+	for _, binding := range w.renderedFrame.focusTrapBindings[start.focusTrapBindingsIndex:end.focusTrapBindingsIndex] {
+		if newNodeID, ok := w.nextFrame.refreshReusedNodeID(binding.nodeID); ok {
+			w.nextFrame.recordFocusTrap(newNodeID, newTrapBase+(binding.trapID-start.trapIndex))
+		}
+	}
 
 	w.textSystem.reuseLayouts(start.lineLayoutIndex, end.lineLayoutIndex)
 	w.nextFrame.scene.Replay(Range{Start: start.sceneIndex, End: end.sceneIndex}, &w.renderedFrame.scene)
@@ -2054,7 +2074,7 @@ func (w *Window) drainFocusTrapEffects(cx *App) {
 		entries := w.pendingTrapAutoFocus
 		w.pendingTrapAutoFocus = nil
 		for _, entry := range entries {
-			if focusedID, ok := w.focus.Get(); ok && w.renderedFrame.tabStops.containsInRange(focusedID, entry.startOp, entry.endOp) {
+			if focusedID, ok := w.focus.Get(); ok && w.renderedFrame.tabStops.containsInTrap(focusedID, entry.trapID) {
 				continue
 			}
 			if initial, ok := entry.initialFocus.Get(); ok {
@@ -2064,7 +2084,7 @@ func (w *Window) drainFocusTrapEffects(cx *App) {
 					continue
 				}
 			}
-			if handle, ok := w.renderedFrame.tabStops.firstInRange(entry.startOp, entry.endOp); ok {
+			if handle, ok := w.renderedFrame.tabStops.firstInTrap(entry.trapID); ok {
 				w.Focus(handle, cx)
 				handle.Release()
 			}
@@ -2394,7 +2414,10 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 // WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
 func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
 	if active && !w.IsInert() {
-		w.nextFrame.tabStops.beginTrap()
+		trapID := w.nextFrame.tabStops.beginTrap()
+		if nodeID, ok := w.nextFrame.dispatchTree.activeNodeID(); ok {
+			w.nextFrame.recordFocusTrap(nodeID, trapID)
+		}
 		result := f(w)
 		w.nextFrame.tabStops.endTrap()
 		return result
