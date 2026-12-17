@@ -352,29 +352,45 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 
 	bounds := window.LayoutBounds(layoutID)
 	pushedA11yNode := false
-	if window.a11y.isActive() {
+	a11yActive := window.a11y.isActive()
+	var prevA11yElement activeA11yElement
+	if a11yActive {
+		prevA11yElement = window.a11y.activeElement
+		window.a11y.activeElement = activeA11yElement{}
 		if globalID != nil {
 			if withA11y, ok := any(d.Element).(ElementA11y); ok {
 				if role, ok := withA11y.A11yRole(); ok {
 					nodeID := globalID.accesskitNodeID()
 					node := a11y.NewNode(role)
 					scale := window.ScaleFactor()
-					node.SetBounds(a11y.Rect{
-						X0: float64(float32(bounds.Origin.X) * scale),
-						Y0: float64(float32(bounds.Origin.Y) * scale),
-						X1: float64((float32(bounds.Origin.X) + float32(bounds.Size.Width)) * scale),
-						Y1: float64((float32(bounds.Origin.Y) + float32(bounds.Size.Height)) * scale),
-					})
+					effectiveBounds := bounds
+					var activeTransform affine2
+					hasTransform := false
+					if t, ok := window.currentTransform(); ok {
+						effectiveBounds = affineBounds(t.affine, bounds)
+						activeTransform = t.affine
+						hasTransform = true
+					}
+					node.SetBounds(a11yRectFromBounds(effectiveBounds, scale))
 					withA11y.WriteA11yInfo(&node)
-					window.a11y.nodeBounds[nodeID] = bounds
+					window.a11y.nodeBounds[nodeID] = effectiveBounds
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
-					if gpuiutil.DebugAssertions && pushedA11yNode {
-						window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
-							synthetic:      false,
-							view:           a11yViewTypeName(window),
-							elementID:      lastElementIDDebug(globalID),
-							sourceLocation: d.Element.SourceLocation(),
-						})
+					if pushedA11yNode {
+						window.a11y.activeElement = activeA11yElement{
+							hasNode:      true,
+							nodeID:       nodeID,
+							rawBounds:    bounds,
+							hasTransform: hasTransform,
+							transform:    activeTransform,
+						}
+						if gpuiutil.DebugAssertions {
+							window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
+								synthetic:      false,
+								view:           a11yViewTypeName(window),
+								elementID:      lastElementIDDebug(globalID),
+								sourceLocation: d.Element.SourceLocation(),
+							})
+						}
 					}
 				}
 			}
@@ -388,6 +404,9 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 	if pushedA11yNode {
 		if globalID != nil {
 			builder := newA11ySubtreeBuilder(globalID.accesskitNodeID(), &window.a11y.nodes)
+			if window.a11y.activeElement.hasTransform {
+				builder = builder.withTransform(window.a11y.activeElement.transform, window.ScaleFactor())
+			}
 			if gpuiutil.DebugAssertions {
 				builder = builder.withCreator(nodeCreator{
 					view:           a11yViewTypeName(window),
@@ -400,6 +419,9 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 			}
 		}
 		window.a11y.nodes.pop()
+	}
+	if a11yActive {
+		window.a11y.activeElement = prevA11yElement
 	}
 
 	if globalID != nil {
