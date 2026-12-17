@@ -181,6 +181,7 @@ Sinks: `elements_img.go:599-625` (unbounded ReadAll, error body first line into 
 
 ### S17 Supply chain & host integration (P3, read-only)
 Sinks: go.sum pins for purego, okage, go-text, godbus, xgb, x/image, webgpu + `libs-linux` prebuilt wgpu-native (provenance/hash of `.a`), `gen2brain/avif` (wazero, unused at runtime?), `.github/workflows/ci.yml` (`actions/checkout@v4`, `setup-go@v5`, `setup-node@v4` tags not SHAs; `permissions:` block at L8), `internal/deps/deps.go`, NOTICE/LICENSE attribution for ported upstream (gpui Apache-2.0, taffy MIT, lyon MIT/Apache, etagere MIT/Apache, swash/zeno Apache/MIT, resvg MPL-2.0? via okage).
+Remediation (CI hardening): `.github/workflows/ci.yml` actions (`actions/checkout`, `actions/setup-go`, `actions/setup-node`, `golang/govulncheck-action`) pinned to full 40-character commit SHAs with inline version comments and `persist-credentials: false` on checkout while preserving `permissions: contents: read`; `on.push.branches` expanded to `[main, dev, feat/port]`; read-only `go mod verify` and advisory Linux `govulncheck` steps added; `.github/dependabot.yml` added strictly for `github-actions` (excluding `gomod`); standalone `docs/port/security-check.sh` added for local read-only verification.
 
 ### S18 Dev tools (P4, runnable)
 Sources: CLI args (same user), `hyprctl clients -j` JSON (compositor), repo files.
