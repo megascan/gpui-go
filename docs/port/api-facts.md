@@ -1,6 +1,6 @@
 # gpui-go API fact sheet (verified)
 
-Single source of truth for the user guide and the agent skill. Every signature is copied from the code at the cited `file:line` (repo root, branch `feat/docs`, 2026-11-24). Module `github.com/megascan/gpui-go`; root package `gpui`, platform picker `github.com/megascan/gpui-go/platform`.
+Single source of truth for the user guide and the agent skill. Signatures and facts are verified against the repository at the cited `file:line` (branch `main`, reconciled 2026-12-17; drift checks enforced by `paritycheck -lint`). Module `github.com/megascan/gpui-go`; root package `gpui`, platform picker `github.com/megascan/gpui-go/platform`.
 
 Staleness warning: `docs/port/DESIGN.md` 6.x and `docs/api-contracts.md` signatures are abbreviated and partly stale (TECH_DEBT.md `M0-EXIT-OPEN`). Examples: DESIGN says `AppContextNew` returns `(Entity[T], error)`, code returns `Entity[T]` (gpui.go:58); DESIGN puts `ID`/`OnClick` on `Interactive`, code puts `ID` on `InteractiveID` and `OnClick` on `StatefulInteractive`. `docs/contexts.md` says async-context entity calls return `error`; `AsyncApp.Update` returns nothing and panics if the app is gone (app_async_context.go:188). Trust this file / the code, not those.
 
@@ -30,9 +30,15 @@ Per OS
 - Web: `GOOS=js GOARCH=wasm`; serve `wasm_exec.js` from `$(go env GOROOT)/lib/wasm/` (OWNER-CHECKS.md:74).
 - iOS: `GOOS=ios`, cgo, Xcode wrapper `examples/ios_ios/build-simulator.sh`; status in section 12.
 
-Build tags (only these two exist)
-- `gpui_release`: `gpuiutil.DebugAssertions = false` (gpuiutil/debug_assertions_release.go); default build has debug assertions on (gpuiutil/debug_assertions.go). E.g. `Hover` set twice panics only with assertions on (elements_div.go:519-521).
-- `gpui_profiler`: profiler on (profiler_on.go:1, `profilerFeatureEnabled = true`); off by default (profiler_off.go). Replaces cargo feature `profiler` (D-FEATURE).
+Build tags (7 custom tags)
+- User-facing:
+  - `gpui_release`: `gpuiutil.DebugAssertions = false` (`gpuiutil/debug_assertions_release.go:1`); default build has debug assertions on (`gpuiutil/debug_assertions.go:1`). E.g. `Hover` set twice panics only with assertions on (`elements_div.go:519-521`).
+  - `gpui_profiler`: profiler on (`profiler_on.go:1`, `profilerFeatureEnabled = true`; tests in `profiler_test.go:1`); off by default (`profiler_off.go:1`). Replaces cargo feature `profiler` (D-FEATURE).
+  - `gpui_no_manifest`: disables embedding the default Windows application manifest (`platform/windows/manifest.go:1`, `platform/windows/manifest_test.go:1`, `platform/windows/winmanifest/winmanifest.go:6`) so callers can ship their own manifest.
+  - `release`, `quiet`: omit embedded `Styled` reflection docstrings used by the inspector (`inspector_reflection_docs_release.go:1`; embedded by default via `!release && !quiet` in `inspector_reflection_docs.go:1`).
+- Internal and test-only:
+  - `deps`: pins third-party module dependencies via blank imports (`internal/deps/deps.go:1`, `internal/deps/deps_native.go:1`, `internal/deps/deps_webgpu.go:1`).
+  - `securityharness`: enables opt-in security regression harness tests and helpers (`internal/securityharness/s01/s01_test.go:1` and `internal/securityharness/...`).
 
 Env vars read by the code
 - `ZED_HEADLESS` (any value) forces the headless Linux platform (platform/linux/linux.go:21, platform_cfg_freedesktop.go:14).
@@ -462,7 +468,7 @@ func init() {
 		Build: func(jsontext.Value) (gpui.Action, error) { return Increment{}, nil },
 	})
 ```
-- actiongen: `//go:generate go run github.com/megascan/gpui-go/internal/cmd/actiongen` + `//gpui:action namespace=menu` on a struct (docs/key-dispatch.md:11-21). Keys: `namespace`, `name`, `no_json`, `no_register`, `deprecated_aliases`, `deprecated` (internal/cmd/actiongen/main.go:214). Writes `<file>_gen.go`. Verified from an external module (replace probe): `go run .../internal/cmd/actiongen` works, field-less actions and `no_json` actions compile, but an action with JSON fields generates `import "github.com/megascan/gpui-go/internal/jsonschema"` and fails: `use of internal package github.com/megascan/gpui-go/internal/jsonschema not allowed`. So the docs/key-dispatch.md:27-33 `Move` struct example only compiles inside this module. Outside: use `no_json`, or hand-write with `JSONSchema: nil` (the type `*jsonschema.Schema` is unnameable outside but nil is fine).
+- actiongen: `//go:generate go run github.com/megascan/gpui-go/internal/cmd/actiongen` + `//gpui:action namespace=menu` on a struct (docs/key-dispatch.md:11-21). Keys: `namespace`, `name`, `no_json`, `no_register`, `deprecated_aliases`, `deprecated` (internal/cmd/actiongen/main.go:214). Writes `<file>_gen.go`. `jsonschema` is a public root package (`jsonschema/schema.go:1-13`), and `actiongen` emits `import "github.com/megascan/gpui-go/jsonschema"` (`internal/cmd/actiongen/main.go:21`, `:334-336`), so field-less actions, `no_json` actions, and actions with JSON fields all compile in external modules as well.
 - Bindings: `func NewKeyBinding(keystrokes string, action Action, context Option[string]) KeyBinding` (keymap_binding.go:31); `func (cx *App) BindKeys(bindings []KeyBinding)` (app.go:2731); `ClearKeyBindings()` :2737; `KeyBindings() *Keymap` :2743; `KeystrokeParse(source string) (Keystroke, error)` (platform_keystroke.go:79); `KeyContextParse(source string) (KeyContext, error)` (keymap_context.go:84); `KeyBindingContextPredicateParse` :570. Example (examples/testing/main.go:227-230):
 ```go
 		cx.BindKeys([]gpui.KeyBinding{
@@ -617,7 +623,7 @@ func TestTesting_CounterInWindow(t *testing.T) {
 - Linux backend selection (platform/linux/display_connection.go:13-24): Wayland if allowed and `WAYLAND_DISPLAY` non-empty, else X11 if allowed and `DISPLAY` non-empty, else headless; `ZED_HEADLESS` set forces headless (platform/linux/linux.go:21). Force a backend: unset the other variable, or `platform.Linux(gpui.WindowingModesX11 | gpui.WindowingModesHeadless)` (constants `WindowingModesWayland` 1<<0, `WindowingModesX11` 1<<1, `WindowingModesHeadless` 1<<2, platform_cfg_freedesktop.go:103-111). Switch at runtime with `App.RequestWindowing` (app.go:1419). Wayland via libwayland-client + purego, X11 via xgb (DESIGN 8.1).
 - Renderer: Linux and web use `render/wgpu` (wgpu-native v29 via cgo on Linux, browser WebGPU on js with a WebGL2 fallback, DESIGN 8.2/8.5). macOS: Metal via purego/objc (`apple.NewMetalHeadlessRenderer` for headless, platform/platform_darwin.go). Windows: D3D11 + DirectComposition + DirectWrite (platform/platform_windows.go registers the WGC screen-capture backend and uses `windows.NewDirectXHeadlessRenderer` for headless, offscreen D3D11 with WARP fallback).
 - Web: `GOOS=js GOARCH=wasm`; build `GOOS=js GOARCH=wasm go build -o <dir>/gpui-web-examples.wasm ./examples/web_hello_web` (OWNER-CHECKS.md:74). Single-threaded only (L-WEBTHREADS).
-- iOS: `platform/ios` ported, PARITY examples row `examples/ios_ios` still `todo` (PARITY.md section 6); simulator/device checks are owner checks (OWNER-CHECKS.md:61-65, :129-133).
+- iOS: `platform/ios` ported and `examples/ios_ios/main.go:1-30` implements `IosExample` (PARITY.md section 6 `done`); simulator/device verification remains an owner check (OWNER-CHECKS.md:61-65, :129-133).
 - Other GOOS: `errPlatformNotPorted` (platform/platform_other.go).
 - Verified on: Linux only. Every Linux example has a checked screenshot under docs/port/screenshots (AGENT.md "State after M3-exit"; native_view*, ownership_post, web, iOS excepted).
 - UNVERIFIED (TECH_DEBT `PENDING-REAL-OS-TESTS`, 2026-11-24): M4-ci-macos, M4-ci-windows, M4-exit not run because GitHub Actions is blocked by billing (`CI-BILLING`). macOS/iOS/Windows are verified only by cross `go vet` + `go test -c`; Windows tests also run under Wine (`WINE-TEST`) with known Wine-only failures (DirectWrite font matching E_NOTIMPL, UIA stubs, WinRT activation, a cross-built path test).
@@ -646,7 +652,7 @@ Core (DESIGN 5.1-5.7, 9; PARITY.md section 5):
 | D-HOTRELOAD | subsecond hot reload | not ported |
 | D-PROPTEST | proptest | `gpui.PropertyTest`, seeded, no shrinking |
 | D-BENCH | criterion | `testing.B` via `gpui.RunBench` |
-| D-SCHEMA | schemars | `internal/jsonschema` reflector |
+| D-SCHEMA | schemars | `jsonschema` public root package (`jsonschema/schema.go:1-13`) reflector |
 | D-FEATURE | cargo features | always compiled, runtime switches, or tag `gpui_profiler` |
 | D-HTTP | `http_client` crate | `gpui.HTTPClient` over `net/http` |
 | D-MACRO | proc macros | generators (`actiongen`, `stylegen`, `refinegen`), embedding, reflection, helpers |
@@ -854,7 +860,7 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 12. Re-entrancy. Updating or reading an entity from inside its own `Update` panics with "cannot update X while it is already being updated" (app_entity_map.go:393). Use `cx.Defer`/`DeferIn`, or the `this *T` you were already given.
 13. Async error shapes differ by context. `AsyncApp.Update` returns nothing and panics once the app is gone (app_async_context.go:188). `WeakEntity.Update` returns `error` ("entity released", app_entity_map.go:826). `AsyncWindowContext.Update` returns `error` (app_async_context.go:311). In a loop, check `WeakEntity.Update`'s error to know when to stop (example_editor.go:117-123).
 14. `Px` has two meanings. `gpui.Px(500.0)` is the `Pixels` constructor; `.Px(len)`/`.Px2()` on an element is horizontal padding. Untyped numbers do not satisfy `IntoLength`, so write `Size(gpui.Px(500))`, not `Size(500)`. `P`/`Px`/`Gap` take `IntoDefiniteLength`, so `gpui.Auto()` is rejected there.
-15. actiongen outside this module: actions with JSON fields generate an import of `internal/jsonschema` that does not compile (section 8, verified by probe). Use `no_json` or a hand-written registration. `examples/internal/support` cannot be imported from outside the module either.
+15. External module imports: `actiongen` emits the public root package `github.com/megascan/gpui-go/jsonschema` (`internal/cmd/actiongen/main.go:21`, `:334-336`; `jsonschema/schema.go:1-13`), so JSON-backed actions compile outside this module; however, `examples/internal/support` is internal and cannot be imported from outside the module (delete `support.LoadFonts` when copying an example).
 16. Leak-mode surprise: `GPUI_LEAK_DETECTION=0` does not turn detection off inside `go test`; it switches from strict to "on" (app_entity_map.go:843-847). Strict reports are process-global, so don't use `t.Parallel()` with leak-asserting tests (api-contracts.md 4.1).
 17. `TestAppContext` has no `AdvanceClock`; use `cx.Executor().AdvanceClock(d)`. `VisualTestContext` (a window inside a `TestAppContext`) and `VisualTestAppContext` (a real-platform offscreen app) are different types.
 18. On the web, `Run` returns, so `main` must block (`select {}`, examples/web_hello_web/main.go:368). There are no system fonts: call `cx.TextSystem().AddFonts(...)` before rendering text (examples/web_hello_web/main.go:334).
@@ -863,13 +869,18 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 
 ## Examples (examples/, one line each)
 
+57 runnable programs matching `examples/README.md` (49 upstream GPUI ports and 8 Go-only additions; `examples/internal/support` holds shared helpers such as bundled fonts and `LoadFonts` and is not a runnable program):
+
 - a11y: accessibility tree demo with roles, labels and Tab/TabPrev actions; needs an a11y adapter to observe.
 - active_state_bug: regression case for `Active` styling on a clicked element.
 - anchor: anchored popovers for each `Anchor` corner, using `NewDeferred` + `NewAnchored`.
 - animation: `WithAnimation` on SVGs and divs, with easings and repeat.
+- antialias: compares anti-aliased and crisp/aliased borders and custom elements (Go-only).
+- counter: interactive counter app built step by step in `docs/guide/getting-started.md` (Go-only).
 - data_table: large virtualized table built from `NewUniformList`, a scroll handle and a `NewCanvas` scrollbar.
 - drag_drop: `OnDrag` with an entity preview, plus `OnDrop` on a target.
 - focus_visible: `Focus` vs `FocusVisible` styles, tab indices, Tab/Shift-Tab actions.
+- frame_pacing: requests an animation frame on every render and logs display-paced FPS (Go-only).
 - gif_viewer: animated GIF through `NewImg(ImageSourceFromPath)`.
 - gradient: linear gradients across color spaces; canvas path painting.
 - grid_layout: CSS-grid layout (`Grid`, `GridCols`, spans).
@@ -878,10 +889,10 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 - image_gallery: remote images through a manual and an automatic image cache.
 - image_loading: images that load fast, load slowly, fail or are missing; `ImageSourceFromFunc`, timers.
 - input: full single-line text input with IME (`EntityInputHandler`), selection, clipboard and actions; has tests.
-- internal/support: shared helpers (bundled fonts, `LoadFonts`), not a program.
-- ios_ios: iOS smoke app (GOOS=ios, Xcode wrapper); PARITY row still todo.
+- ios_ios: native iOS UIKit + Metal smoke app (`IosExample` in `examples/ios_ios/main.go:1-30`, `GOOS=ios`, Xcode wrapper); simulator verification is an owner check.
 - layer_shell: Wayland layer-shell clock surface (Linux Wayland only).
 - list_example: bottom-aligned variable-height `List` with a hand-drawn scrollbar.
+- motion: element transforms, anchored keyboard tooltips, exit animations, clipped drop shadows, and reduced-motion (Go-only).
 - mouse_pressure: shows force-touch pressure events.
 - move_entity_between_windows: one entity moved between windows; `SpawnIn` tick task and `SubscribeIn`.
 - native_view: embeds AppKit native views (macOS only; other OSes print and exit).
@@ -896,16 +907,20 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 - scrollable: scrollable div with `OverflowScroll`.
 - set_menus: application menus (visible on macOS).
 - shadow: box shadow variants.
+- slider: single-thumb, range, and nested-limit horizontal sliders using the `slider` package (Go-only).
+- sticky: scrollable sections with pinned sticky headers using the `sticky` package (Go-only).
 - svg_animation: animated SVG transformations (`WithTimedTransformation` vs animation).
 - svg_example: the same SVG drawn three times in different colors via an `AssetSource`.
 - system_notifications: OS notifications and their responses.
 - tab_stop: tab order across `TabIndex`/`TabStop` elements.
 - testing: counter app plus tests showing RunTest, VisualTestContext, BlockTest, Iterations and seeds.
 - text: font specimens, text styles and components (`NewComponent`).
+- text_input: single- and multi-line `textinput.TextInput` demo with undo/redo, masking, and drag selection (Go-only).
 - text_layout: text alignment and wrapping layout.
 - text_wrapper: line wrapping and truncation.
 - toggle_headless: switching between windowed and headless at runtime (`RequestWindowing`).
 - tree: deep child hierarchy stress test.
+- ui_primitives: accessible `ui` primitives (`Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, `VirtualGrid`) (Go-only).
 - uniform_list: 50-row `NewUniformList` with click handlers.
 - view_example: editor/text-area views composed from entities, with blink tasks, `Drop` and tests.
 - web_hello_web: wasm gallery (prime sieve, dynamic fonts, queue/HTTP tests); GOOS=js.
