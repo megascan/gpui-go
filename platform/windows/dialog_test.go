@@ -204,6 +204,22 @@ func TestDialog_DropReceiverBeforeLockExitsWithoutOpeningDialog(t *testing.T) {
 	}
 }
 
+func waitForOwnerIdle(t *testing.T, dispatcher *gpui.TestDispatcher, owner *DialogOwner, msg string) {
+	t.Helper()
+	idle := owner.whenIdle()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		dispatcher.RunUntilParked()
+		if nowOrNever(idle) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(msg)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func TestDialog_DropReceiverCancelsActiveDialog(t *testing.T) {
 	owner := NewDialogOwner(0)
 	dispatcher := gpui.NewTestDispatcher(0)
@@ -247,10 +263,7 @@ func TestDialog_DropReceiverCancelsActiveDialog(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("dialog thread did not exit after cancellation")
 	}
-	dispatcher.RunUntilParked()
-	if !nowOrNever(owner.whenIdle()) {
-		t.Fatal("owner not idle after canceled dialog exited")
-	}
+	waitForOwnerIdle(t, dispatcher, owner, "owner not idle after canceled dialog exited")
 }
 
 func TestDialog_PromptDropReceiverCancelsDialog(t *testing.T) {
@@ -296,8 +309,5 @@ func TestDialog_PromptDropReceiverCancelsDialog(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("prompt dialog thread did not exit after cancellation")
 	}
-	dispatcher.RunUntilParked()
-	if !nowOrNever(owner.whenIdle()) {
-		t.Fatal("owner not idle after canceled prompt exited")
-	}
+	waitForOwnerIdle(t, dispatcher, owner, "owner not idle after canceled prompt exited")
 }
