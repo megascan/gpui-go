@@ -367,6 +367,9 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 					})
 					withA11y.WriteA11yInfo(&node)
 					window.a11y.nodeBounds[nodeID] = bounds
+					if expanded, ok := node.IsExpanded(); ok {
+						window.a11y.nodeExpanded[nodeID] = expanded
+					}
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
 					if gpuiutil.DebugAssertions && pushedA11yNode {
 						window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{

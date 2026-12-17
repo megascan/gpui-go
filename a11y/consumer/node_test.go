@@ -354,3 +354,59 @@ func TestNode_IsFocusedActiveDescendantIsFocused(t *testing.T) {
 func TestNode_IsFocusedNodeWithActiveDescendantIsNotFocused(t *testing.T) {
 	check(t, !byID(activeDescendantTree(), 1).IsFocused())
 }
+
+func TestNode_SupportsExpandCollapseAndIsInvocable(t *testing.T) {
+	popupOnly := node(a11y.RoleButton)
+	popupOnly.SetHasPopup(a11y.HasPopupMenu)
+	popupOnly.AddAction(a11y.ActionClick)
+
+	popupDialog := node(a11y.RoleButton)
+	popupDialog.SetHasPopup(a11y.HasPopupDialog)
+	popupDialog.AddAction(a11y.ActionClick)
+
+	expandedBtn := node(a11y.RoleButton)
+	expandedBtn.SetExpanded(false)
+	expandedBtn.AddAction(a11y.ActionClick)
+
+	expandedPopupBtn := node(a11y.RoleButton)
+	expandedPopupBtn.SetHasPopup(a11y.HasPopupMenu)
+	expandedPopupBtn.SetExpanded(true)
+	expandedPopupBtn.AddAction(a11y.ActionClick)
+
+	combo := node(a11y.RoleComboBox)
+	editableCombo := node(a11y.RoleEditableComboBox)
+	disclosure := node(a11y.RoleDisclosureTriangle)
+	treeItem := node(a11y.RoleTreeItem)
+
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1, 2, 3, 4, 5, 6, 7, 8)),
+		ent(1, popupOnly),
+		ent(2, popupDialog),
+		ent(3, expandedBtn),
+		ent(4, expandedPopupBtn),
+		ent(5, combo),
+		ent(6, editableCombo),
+		ent(7, disclosure),
+		ent(8, treeItem),
+	), false)
+
+	n1 := byID(tree, 1)
+	check(t, !n1.SupportsExpandCollapse())
+	check(t, n1.IsInvocable(testTreeFilter))
+
+	n2 := byID(tree, 2)
+	check(t, !n2.SupportsExpandCollapse())
+	check(t, n2.IsInvocable(testTreeFilter))
+
+	n3 := byID(tree, 3)
+	check(t, n3.SupportsExpandCollapse())
+	check(t, !n3.IsInvocable(testTreeFilter))
+
+	n4 := byID(tree, 4)
+	check(t, n4.SupportsExpandCollapse())
+	check(t, !n4.IsInvocable(testTreeFilter))
+
+	for _, id := range []a11y.NodeID{5, 6, 7, 8} {
+		check(t, byID(tree, id).SupportsExpandCollapse())
+	}
+}

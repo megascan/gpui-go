@@ -1575,23 +1575,14 @@ func (w *Window) handleA11yAction(request a11y.ActionRequest, cx *App) {
 
 	switch request.Action {
 	case a11y.ActionClick:
-		if bounds, ok := w.a11y.nodeBounds[request.TargetNode]; ok {
-			center := bounds.Center()
-			mouseDown := MouseDownEvent{
-				Button:     MouseButtonLeft,
-				Position:   center,
-				Modifiers:  Modifiers{},
-				ClickCount: 1,
-				FirstMouse: false,
-			}
-			mouseUp := MouseUpEvent{
-				Button:     MouseButtonLeft,
-				Position:   center,
-				Modifiers:  Modifiers{},
-				ClickCount: 1,
-			}
-			w.DispatchEvent(mouseDown, cx)
-			w.DispatchEvent(mouseUp, cx)
+		w.synthesizeA11yClick(request.TargetNode, cx)
+	case a11y.ActionExpand:
+		if expanded, ok := w.a11y.nodeExpanded[request.TargetNode]; ok && !expanded {
+			w.synthesizeA11yClick(request.TargetNode, cx)
+		}
+	case a11y.ActionCollapse:
+		if expanded, ok := w.a11y.nodeExpanded[request.TargetNode]; ok && expanded {
+			w.synthesizeA11yClick(request.TargetNode, cx)
 		}
 	case a11y.ActionFocus:
 		if focusID, ok := w.a11y.focusIDs[request.TargetNode]; ok {
@@ -1604,6 +1595,27 @@ func (w *Window) handleA11yAction(request a11y.ActionRequest, cx *App) {
 		w.Blur(cx)
 	default:
 		slog.Debug(fmt.Sprintf("Unhandled a11y action: %v on %v", request.Action, request.TargetNode))
+	}
+}
+
+func (w *Window) synthesizeA11yClick(targetNode a11y.NodeID, cx *App) {
+	if bounds, ok := w.a11y.nodeBounds[targetNode]; ok {
+		center := bounds.Center()
+		mouseDown := MouseDownEvent{
+			Button:     MouseButtonLeft,
+			Position:   center,
+			Modifiers:  Modifiers{},
+			ClickCount: 1,
+			FirstMouse: false,
+		}
+		mouseUp := MouseUpEvent{
+			Button:     MouseButtonLeft,
+			Position:   center,
+			Modifiers:  Modifiers{},
+			ClickCount: 1,
+		}
+		w.DispatchEvent(mouseDown, cx)
+		w.DispatchEvent(mouseUp, cx)
 	}
 }
 
