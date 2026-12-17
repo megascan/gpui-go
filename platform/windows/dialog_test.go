@@ -3,8 +3,11 @@
 package windows
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
+	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/win/com"
 	"github.com/megascan/gpui-go/internal/win/win32"
 	"github.com/megascan/gpui-go/scheduler"
@@ -166,5 +169,135 @@ func TestDialog_OwnerlessRequestCanBeCancelledWithoutAWindow(t *testing.T) {
 	c.requested.Store(true)
 	if !c.isRequested() {
 		t.Fatal("ownerless request not cancelled")
+	}
+}
+
+func TestDialog_DropReceiverBeforeLockExitsWithoutOpeningDialog(t *testing.T) {
+	owner := NewDialogOwner(0)
+	guard, ok := owner.serialization.tryLock()
+	if !ok {
+		t.Fatal("failed to acquire initial dialog lock")
+	}
+
+	dispatcher := gpui.NewTestDispatcher(0)
+	executor := gpui.NewForegroundExecutor(dispatcher)
+	var opened atomic.Bool
+	rx := showDialog(owner, executor, func(HWND) (int, error) {
+		opened.Store(true)
+		return 1, nil
+	})
+	dispatcher.RunUntilParked()
+
+	rx.Close()
+	dispatcher.RunUntilParked()
+	guard.Close()
+	dispatcher.RunUntilParked()
+
+	if opened.Load() {
+		t.Fatal("dialog opened after receiver was dropped before acquiring owner lock")
+	}
+	if !nowOrNever(owner.whenIdle()) {
+		t.Fatal("owner not idle after dropped queued dialog")
+	}
+	if owner.closed.Load() {
+		t.Fatal("dropping one queued dialog closed its owner")
+	}
+}
+
+func TestDialog_DropReceiverCancelsActiveDialog(t *testing.T) {
+	owner := NewDialogOwner(0)
+	dispatcher := gpui.NewTestDispatcher(0)
+	dispatcher.AllowParking()
+	executor := gpui.NewForegroundExecutor(dispatcher)
+
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	exited := make(chan struct{})
+	rx := showDialog(owner, executor, func(HWND) (int, error) {
+		close(entered)
+		defer close(exited)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if cancellationRequested() {
+				close(canceled)
+				return 0, nil
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return 1, nil
+	})
+	dispatcher.RunUntilParked()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dialog thread did not start")
+	}
+
+	rx.Close()
+	dispatcher.RunUntilParked()
+
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dropping showDialog receiver did not trigger cancellationRequested()")
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dialog thread did not exit after cancellation")
+	}
+	dispatcher.RunUntilParked()
+	if !nowOrNever(owner.whenIdle()) {
+		t.Fatal("owner not idle after canceled dialog exited")
+	}
+}
+
+func TestDialog_PromptDropReceiverCancelsDialog(t *testing.T) {
+	owner := NewDialogOwner(0)
+	dispatcher := gpui.NewTestDispatcher(0)
+	dispatcher.AllowParking()
+	executor := gpui.NewForegroundExecutor(dispatcher)
+
+	entered := make(chan struct{})
+	canceled := make(chan struct{})
+	exited := make(chan struct{})
+	rx := promptDialog(owner, executor, func(HWND) (gpui.Option[int], error) {
+		close(entered)
+		defer close(exited)
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if cancellationRequested() {
+				close(canceled)
+				return gpui.None[int](), nil
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return gpui.Some(0), nil
+	})
+	dispatcher.RunUntilParked()
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("prompt dialog thread did not start")
+	}
+
+	rx.Close()
+	dispatcher.RunUntilParked()
+
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("dropping prompt receiver did not trigger cancellationRequested()")
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("prompt dialog thread did not exit after cancellation")
+	}
+	dispatcher.RunUntilParked()
+	if !nowOrNever(owner.whenIdle()) {
+		t.Fatal("owner not idle after canceled prompt exited")
 	}
 }

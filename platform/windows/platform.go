@@ -857,49 +857,20 @@ func (p *WindowsPlatform) activeDialogOwner() *DialogOwner {
 	return window.dialogOwner
 }
 
-func forwardDialog[T any](executor gpui.ForegroundExecutor, dialog *DialogReceiver[T]) *scheduler.OneshotReceiver[scheduler.Result[T]] {
-	doneTx, doneRx := scheduler.Oneshot[scheduler.Result[T]]()
-	executor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		defer doneTx.Close()
-		var result scheduler.Result[T]
-		won := scheduler.Select(s,
-			scheduler.Case[scheduler.Result[scheduler.Result[T]]](dialog, func(r scheduler.Result[scheduler.Result[T]]) {
-				if r.Err != nil {
-					result = scheduler.Result[T]{Err: r.Err}
-					return
-				}
-				result = r.Value
-			}),
-			scheduler.Case(scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
-				return struct{}{}, doneTx.IsCanceled()
-			}), nil),
-		)
-		if won != 0 {
-			dialog.Close()
-			return struct{}{}, nil
-		}
-		_ = doneTx.Send(result)
-		return struct{}{}, nil
-	}).Detach()
-	return doneRx
-}
-
 // PromptForPaths shows the open dialog.
 func (p *WindowsPlatform) PromptForPaths(options gpui.PathPromptOptions) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[[]string]]] {
 	owner := p.activeDialogOwner()
-	dialog := showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[[]string], error) {
+	return showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[[]string], error) {
 		return fileOpenDialog(options, window)
 	})
-	return forwardDialog(p.foregroundExecutor, dialog)
 }
 
 // PromptForNewPath shows the save dialog.
 func (p *WindowsPlatform) PromptForNewPath(directory string, suggestedName gpui.Option[string]) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[string]]] {
 	owner := p.activeDialogOwner()
-	dialog := showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[string], error) {
+	return showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[string], error) {
 		return fileSaveDialog(directory, suggestedName, window)
 	})
-	return forwardDialog(p.foregroundExecutor, dialog)
 }
 
 // CanSelectMixedFilesAndDirs reports false: FOS_PICKFOLDERS switches between files and folders.
