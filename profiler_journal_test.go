@@ -307,6 +307,42 @@ func TestJournal_SuspendClockIgnoresJitterAndNotifiedSuspends(t *testing.T) {
 	}
 }
 
+func TestJournal_SystemSuspendedTimeClock(t *testing.T) {
+	first, ok := systemSuspendedTime()
+	second, ok2 := systemSuspendedTime()
+	_, publisher := newForegroundJournal(32, 4)
+	writer := newForegroundJournalWriter(newForegroundRunnableCounter(), publisher)
+	switch runtime.GOOS {
+	case "linux", "darwin", "ios", "windows":
+		if !ok {
+			t.Fatalf("expected systemSuspendedTime ok=true on %s", runtime.GOOS)
+		}
+		if first < 0 {
+			t.Fatalf("expected non-negative suspended time on %s, got %v", runtime.GOOS, first)
+		}
+		if !ok2 {
+			t.Fatalf("expected second systemSuspendedTime ok=true on %s", runtime.GOOS)
+		}
+		if second < 0 {
+			t.Fatalf("expected non-negative second suspended time on %s, got %v", runtime.GOOS, second)
+		}
+		initial, hasInitial := writer.suspendedTime.Get()
+		if !hasInitial {
+			t.Fatalf("expected newForegroundJournalWriter suspendedTime to be Some on %s", runtime.GOOS)
+		}
+		if initial < 0 {
+			t.Fatalf("expected non-negative initial suspendedTime on %s, got %v", runtime.GOOS, initial)
+		}
+	default:
+		if ok || ok2 {
+			t.Fatalf("expected systemSuspendedTime ok=false on %s", runtime.GOOS)
+		}
+		if writer.suspendedTime.IsSome() {
+			t.Fatalf("expected newForegroundJournalWriter suspendedTime to be None on %s", runtime.GOOS)
+		}
+	}
+}
+
 func TestJournal_VisibilityAndPowerChangesClearPendingFrames(t *testing.T) {
 	writer, _ := testJournal(newForegroundRunnableCounter())
 	start := scheduler.InstantNow()
