@@ -15,6 +15,7 @@ import (
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/win/win32"
 	"github.com/megascan/gpui-go/scheduler"
+	xwin "golang.org/x/sys/windows"
 )
 
 func TestPlatform_ReadCredentialWithUsername(t *testing.T) {
@@ -76,6 +77,118 @@ func TestPlatform_EncodeRestartArguments(t *testing.T) {
 	}
 	if got, want := encodeRestartArguments([]string{`C:\`}), `"C:\\"`; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func parseWindowsCommandLine(t *testing.T, args string) []string {
+	t.Helper()
+	cmdLine := "gpui.exe"
+	if args != "" {
+		cmdLine += " " + args
+	}
+	cmdPtr, err := xwin.UTF16PtrFromString(cmdLine)
+	if err != nil {
+		t.Fatalf("UTF16PtrFromString(%q): %v", cmdLine, err)
+	}
+	var argc int32
+	argv, err := xwin.CommandLineToArgv(cmdPtr, &argc)
+	if err != nil {
+		t.Fatalf("CommandLineToArgv(%q): %v", cmdLine, err)
+	}
+	defer func() {
+		_, _ = xwin.LocalFree(xwin.Handle(unsafe.Pointer(argv)))
+	}()
+	out := make([]string, 0, max(0, int(argc)-1))
+	for i := int32(1); i < argc; i++ {
+		out = append(out, xwin.UTF16PtrToString(&argv[i][0]))
+	}
+	return out
+}
+
+func TestPlatform_RecentFolderArguments(t *testing.T) {
+	cases := []struct {
+		name        string
+		folderPath  []string
+		wantEncoded string
+		wantParsed  []string
+	}{
+		{
+			name:        "nil",
+			folderPath:  nil,
+			wantEncoded: "",
+			wantParsed:  []string{},
+		},
+		{
+			name:        "empty slice",
+			folderPath:  []string{},
+			wantEncoded: "",
+			wantParsed:  []string{},
+		},
+		{
+			name:        "empty argument",
+			folderPath:  []string{""},
+			wantEncoded: `""`,
+			wantParsed:  []string{""},
+		},
+		{
+			name:        "drive root with flag-like sibling",
+			folderPath:  []string{`C:\`, `dir --gpui-canary-flag`},
+			wantEncoded: `"C:\\" "dir --gpui-canary-flag"`,
+			wantParsed:  []string{`C:\`, `dir --gpui-canary-flag`},
+		},
+		{
+			name:        "multiple trailing backslashes",
+			folderPath:  []string{`C:\work\\\`, `D:\a\\`},
+			wantEncoded: `"C:\work\\\\\\" "D:\a\\\\"`,
+			wantParsed:  []string{`C:\work\\\`, `D:\a\\`},
+		},
+		{
+			name:        "embedded double quotes and preceding backslashes",
+			folderPath:  []string{`C:\a"b`, `C:\a\"b`, `C:\a\\"b`},
+			wantEncoded: `"C:\a\"b" "C:\a\\\"b" "C:\a\\\\\"b"`,
+			wantParsed:  []string{`C:\a"b`, `C:\a\"b`, `C:\a\\"b`},
+		},
+		{
+			name:        "paths with spaces",
+			folderPath:  []string{`C:\Program Files\Zed`, `D:\My Projects\demo --flag`},
+			wantEncoded: `"C:\Program Files\Zed" "D:\My Projects\demo --flag"`,
+			wantParsed:  []string{`C:\Program Files\Zed`, `D:\My Projects\demo --flag`},
+		},
+		{
+			name:        "embedded nul truncates only that argument",
+			folderPath:  []string{"C:\\foo\x00bar", `C:\baz`},
+			wantEncoded: `"C:\foo" "C:\baz"`,
+			wantParsed:  []string{`C:\foo`, `C:\baz`},
+		},
+		{
+			name:        "trailing backslash before nul stays escaped",
+			folderPath:  []string{"C:\\\x00ignored", `dir --gpui-canary-flag`},
+			wantEncoded: `"C:\\" "dir --gpui-canary-flag"`,
+			wantParsed:  []string{`C:\`, `dir --gpui-canary-flag`},
+		},
+		{
+			name:        "leading nul becomes empty argument",
+			folderPath:  []string{"\x00ignored", `C:\ok`},
+			wantEncoded: `"" "C:\ok"`,
+			wantParsed:  []string{"", `C:\ok`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := recentFolderArguments(tc.folderPath)
+			if got != tc.wantEncoded {
+				t.Fatalf("recentFolderArguments(%q) = %q, want %q", tc.folderPath, got, tc.wantEncoded)
+			}
+			gotRestart := encodeRestartArguments(tc.folderPath)
+			if gotRestart != tc.wantEncoded {
+				t.Fatalf("encodeRestartArguments(%q) = %q, want %q", tc.folderPath, gotRestart, tc.wantEncoded)
+			}
+			parsed := parseWindowsCommandLine(t, got)
+			if !reflect.DeepEqual(parsed, tc.wantParsed) {
+				t.Fatalf("CommandLineToArgv(%q) = %q, want %q", got, parsed, tc.wantParsed)
+			}
+		})
 	}
 }
 
