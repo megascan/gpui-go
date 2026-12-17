@@ -3,7 +3,9 @@ package matrix
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -67,6 +69,11 @@ func Check(m *Matrix, opt Options) (Report, error) {
 		}
 	}
 	checkCounts(m, scope, opt, &rep)
+	checkFoldedDeviations(m, scope, &rep)
+	if len(opt.Areas) == 0 {
+		checkFileMap(m, &rep)
+		checkExamples(m, opt, &rep)
+	}
 	return rep, nil
 }
 
@@ -143,24 +150,120 @@ func checkCounts(m *Matrix, scope []*Area, opt Options, rep *Report) {
 	for _, a := range scope {
 		want, ok := m.Expect[a.Name]
 		if !ok {
+			rep.Problems = append(rep.Problems, Problem{
+				File: a.File,
+				Msg:  fmt.Sprintf("area %s is missing from %s section 2 (run paritycheck -sync)", a.Name, ParityFile),
+			})
 			continue
 		}
-		var items, tests int
-		for _, r := range a.Rows {
-			if r.Test {
-				tests++
-			} else {
-				items++
+		items, tests := areaCounts(m, a)
+		if items != want.Items {
+			rep.Problems = append(rep.Problems, Problem{
+				File: ParityFile,
+				Line: want.Line,
+				Msg:  fmt.Sprintf("area %s has %d item rows, PARITY.md section 2 lists %d", a.Name, items, want.Items),
+			})
+		}
+		if tests != want.Tests {
+			rep.Problems = append(rep.Problems, Problem{
+				File: ParityFile,
+				Line: want.Line,
+				Msg:  fmt.Sprintf("area %s has %d test rows, PARITY.md section 2 lists %d", a.Name, tests, want.Tests),
+			})
+		}
+	}
+}
+
+func checkFoldedDeviations(m *Matrix, scope []*Area, rep *Report) {
+	for _, a := range scope {
+		ids := make([]string, 0, len(a.Deviations))
+		for id := range a.Deviations {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			if _, ok := m.Registered[id]; !ok {
+				rep.Problems = append(rep.Problems, Problem{
+					File: a.File,
+					Line: a.Deviations[id],
+					Msg:  fmt.Sprintf("deviation id %q registered in %s is missing from %s section 5 (run paritycheck -sync)", id, a.File, ParityFile),
+				})
 			}
 		}
-		if a.Name == StyledArea {
-			items += len(m.Styled)
+	}
+}
+
+func checkFileMap(m *Matrix, rep *Report) {
+	for _, row := range m.FileMap {
+		paths := extractGoFilePaths(row.GoFile)
+		for _, p := range paths {
+			if _, err := os.Stat(filepath.Join(m.Root, filepath.FromSlash(p))); err != nil {
+				rep.Problems = append(rep.Problems, Problem{
+					File: ParityFile,
+					Line: row.Line,
+					Msg:  fmt.Sprintf("section 4 Go file %q does not exist", p),
+				})
+			}
 		}
-		if items < want.Items {
-			rep.failf("area %s has %d item rows, PARITY.md section 2 needs %d", a.Name, items, want.Items)
+	}
+}
+
+func extractGoFilePaths(cell string) []string {
+	var tokens []string
+	s := cell
+	for {
+		i := strings.Index(s, "`")
+		if i < 0 {
+			break
 		}
-		if tests < want.Tests {
-			rep.failf("area %s has %d test rows, PARITY.md section 2 needs %d", a.Name, tests, want.Tests)
+		rest := s[i+1:]
+		j := strings.Index(rest, "`")
+		if j < 0 {
+			break
+		}
+		tokens = append(tokens, strings.TrimSpace(rest[:j]))
+		s = rest[j+1:]
+	}
+	if len(tokens) == 0 {
+		t := strings.TrimSpace(cell)
+		if t != "" {
+			tokens = []string{t}
+		}
+	}
+	var out []string
+	lastDir := ""
+	for _, tok := range tokens {
+		if tok == "" || tok == "-" || strings.Contains(tok, "(index)") {
+			continue
+		}
+		if !strings.Contains(tok, "/") && lastDir != "" {
+			tok = path.Join(lastDir, tok)
+		} else if strings.Contains(tok, "/") {
+			lastDir = path.Dir(tok)
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+func checkExamples(m *Matrix, opt Options, rep *Report) {
+	for _, row := range m.Examples {
+		if row.GoPkg != "" && row.GoPkg != "-" {
+			info, err := os.Stat(filepath.Join(m.Root, filepath.FromSlash(row.GoPkg)))
+			if err != nil || !info.IsDir() {
+				rep.Problems = append(rep.Problems, Problem{
+					File: ParityFile,
+					Line: row.Line,
+					Msg:  fmt.Sprintf("section 6 example directory %q does not exist", row.GoPkg),
+				})
+			}
+		}
+		if opt.AllDone && row.Status == "todo" {
+			rep.Problems = append(rep.Problems, Problem{
+				File: ParityFile,
+				Line: row.Line,
+				Msg:  fmt.Sprintf("section 6 example %q is todo under -all-done", row.GoPkg),
+			})
 		}
 	}
 }

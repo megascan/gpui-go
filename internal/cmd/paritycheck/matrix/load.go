@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,8 +17,6 @@ const (
 	ParityDir  = "docs/port/parity"
 	StyledTSV  = "docs/port/parity/styled-methods.tsv"
 )
-
-var idPattern = regexp.MustCompile(`^[LD]-[A-Z0-9][A-Z0-9-]*$`)
 
 func Load(root string) (*Matrix, error) {
 	m := &Matrix{Root: root, Expect: map[string]Expect{}, Registered: map[string]int{}, Styled: map[string]bool{}}
@@ -124,15 +121,67 @@ func parseParity(m *Matrix, lines []string) error {
 				return fmt.Errorf("line %d: %w", i+1, err)
 			}
 			name := strings.TrimSuffix(path.Base(file), ".md")
-			m.Expect[name] = Expect{Items: items, Tests: tests}
+			m.Expect[name] = Expect{Items: items, Tests: tests, Line: i + 1}
+		case strings.HasPrefix(section, "4. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Upstream file" {
+					if indexOf(cells, "Go file") < 0 {
+						return fmt.Errorf("line %d: section 4 header lacks Go file", i+1)
+					}
+					header = cells
+				}
+				continue
+			}
+			if isSeparator(cells) {
+				continue
+			}
+			if len(cells) != len(header) {
+				return fmt.Errorf("line %d: section 4 row has %d cells, want %d", i+1, len(cells), len(header))
+			}
+			goCol := indexOf(header, "Go file")
+			m.FileMap = append(m.FileMap, FileMapRow{
+				Line:     i + 1,
+				Upstream: unticks(cells[0]),
+				GoFile:   cells[goCol],
+			})
 		case strings.HasPrefix(section, "5. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Id" {
+					header = cells
+				}
+				continue
+			}
 			if isSeparator(cells) || len(cells) == 0 {
 				continue
 			}
 			id := unticks(cells[0])
-			if idPattern.MatchString(id) {
+			if id != "" {
 				m.Registered[id] = i + 1
 			}
+		case strings.HasPrefix(section, "6. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Upstream" {
+					if indexOf(cells, "Go package") < 0 || indexOf(cells, "Status") < 0 {
+						return fmt.Errorf("line %d: section 6 header lacks Go package or Status", i+1)
+					}
+					header = cells
+				}
+				continue
+			}
+			if isSeparator(cells) {
+				continue
+			}
+			if len(cells) != len(header) {
+				return fmt.Errorf("line %d: section 6 row has %d cells, want %d", i+1, len(cells), len(header))
+			}
+			pkgCol := indexOf(header, "Go package")
+			statusCol := indexOf(header, "Status")
+			m.Examples = append(m.Examples, ExampleRow{
+				Line:     i + 1,
+				Upstream: unticks(cells[0]),
+				GoPkg:    unticks(cells[pkgCol]),
+				Status:   unticks(cells[statusCol]),
+			})
 		}
 	}
 	if len(m.Expect) == 0 {
@@ -223,6 +272,7 @@ func loadArea(p string) (*Area, error) {
 		if kind == devs {
 			if id := unticks(cells[0]); id != "" {
 				a.Deviations[id] = lineNo
+				a.DeviationRows = append(a.DeviationRows, parseDeviationRow(name, lineNo, header, cells))
 			}
 			continue
 		}
@@ -253,6 +303,26 @@ func loadArea(p string) (*Area, error) {
 		a.Rows = append(a.Rows, r)
 	}
 	return a, nil
+}
+
+func parseDeviationRow(area string, lineNo int, header, cells []string) Deviation {
+	descCol := firstIndex(header, "Deviation", "Difference", "Meaning")
+	upCol := firstIndex(header, "Upstream", "Item", "Owner")
+	desc := ""
+	if descCol >= 0 && descCol < len(cells) {
+		desc = cells[descCol]
+	}
+	upstream := ""
+	if upCol >= 0 && upCol < len(cells) {
+		upstream = cells[upCol]
+	}
+	return Deviation{
+		ID:          unticks(cells[0]),
+		Area:        area,
+		Line:        lineNo,
+		Description: desc,
+		Upstream:    upstream,
+	}
 }
 
 func loadStyled(m *Matrix, p string) error {
