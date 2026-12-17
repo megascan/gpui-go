@@ -525,3 +525,123 @@ func TestNode_EnqueueSimplePropertyChanges_ControlsUnchangedPreservesExistingRef
 		t.Fatalf("target 2 refcount %d after unchanged enqueue, want 1", target2Obj.RefCount())
 	}
 }
+
+func TestAdapter_LiveRegionEventsAndNameFallback(t *testing.T) {
+	initialWindow := a11y.NewNode(a11y.RoleWindow)
+	initialWindow.SetLabel("Window")
+	treeSpec := a11y.NewTree(0)
+	treeSpec.ToolkitName = gpuiutil.Some("gpui")
+	context := newContext(WindowHandle{}, consumer.NewTree(a11y.TreeUpdate{
+		Nodes:  []a11y.NodeEntry{{ID: 0, Node: initialWindow}},
+		Tree:   gpuiutil.Some(treeSpec),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, true), &recordingHandler{}, false)
+	defer context.Release()
+
+	collectLiveRegionIDs := func(queue []queuedEvent) []consumer.NodeID {
+		var ids []consumer.NodeID
+		for _, qev := range queue {
+			if simple, ok := qev.(*queuedEventSimple); ok && simple.eventID == uiaLiveRegionChangedEventID {
+				p := platformNodeOf(simple.element)
+				ids = append(ids, p.nodeID)
+			}
+			qev.release()
+		}
+		return ids
+	}
+
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetLabel("Window")
+	root.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	status := a11y.NewNode(a11y.RoleStatus)
+	status.SetLabel("Saved")
+
+	alert := a11y.NewNode(a11y.RoleAlert)
+	alert.SetValue("Disk full")
+
+	logNode := a11y.NewNode(a11y.RoleLog)
+	logNode.SetLabel("Step 1")
+
+	emptyStatus := a11y.NewNode(a11y.RoleStatus)
+
+	offStatus := a11y.NewNode(a11y.RoleStatus)
+	offStatus.SetLive(a11y.LiveOff)
+	offStatus.SetLabel("Muted")
+
+	dedupStatus := a11y.NewNode(a11y.RoleStatus)
+	dedupStatus.SetLabel("Synced")
+	dedupStatus.SetChildren([]a11y.NodeID{7})
+	dedupChild := a11y.NewNode(a11y.RoleLabel)
+	dedupChild.SetValue("Synced")
+
+	addHandler := newAdapterChangeHandler(context)
+	tree, unlock := context.writeTree()
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: root},
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 3, Node: logNode},
+			{ID: 4, Node: emptyStatus},
+			{ID: 5, Node: offStatus},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, addHandler)
+	unlock()
+
+	addedIDs := collectLiveRegionIDs(addHandler.queue)
+	if len(addedIDs) != 4 {
+		t.Fatalf("added live-region events = %d, want 4", len(addedIDs))
+	}
+	for _, local := range []a11y.NodeID{1, 2, 3, 6} {
+		wantID := nodeByLocalID(t, context, local).ID()
+		if !slices.Contains(addedIDs, wantID) {
+			t.Fatalf("missing live-region event for node %d", local)
+		}
+	}
+
+	alertNode := nodeByLocalID(t, context, 2)
+	var buf []uint16
+	alertWrapper := nodeWrapper{node: &alertNode, stringBuffer: &buf}
+	if got := alertWrapper.name(); got != (optString{value: "Disk full", ok: true}) {
+		t.Fatalf("alert value-only name = %+v, want Disk full", got)
+	}
+	if got := alertWrapper.liveSetting(); got != liveSettingAssertive {
+		t.Fatalf("alert liveSetting = %v, want assertive", got)
+	}
+
+	status.SetLabel("Exported")
+	alert.SetValue("Disk recovered")
+	dedupStatus.SetLabel("Synced 2")
+	dedupChild.SetValue("Synced 2")
+
+	updHandler := newAdapterChangeHandler(context)
+	tree, unlock = context.writeTree()
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, updHandler)
+	unlock()
+
+	updatedIDs := collectLiveRegionIDs(updHandler.queue)
+	if len(updatedIDs) != 3 {
+		t.Fatalf("updated live-region events = %d, want 3", len(updatedIDs))
+	}
+	for _, local := range []a11y.NodeID{1, 2, 6} {
+		wantID := nodeByLocalID(t, context, local).ID()
+		if !slices.Contains(updatedIDs, wantID) {
+			t.Fatalf("missing updated live-region event for node %d", local)
+		}
+	}
+}

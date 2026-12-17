@@ -90,3 +90,126 @@ func TestPatch_MethodTypeEncoding(t *testing.T) {
 		t.Fatal("countArgs")
 	}
 }
+
+func collectAnnouncements(events []queuedEvent) []queuedEventAnnouncement {
+	var out []queuedEventAnnouncement
+	for _, ev := range events {
+		if a, ok := ev.(queuedEventAnnouncement); ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func TestEvent_LiveRegionAnnouncements(t *testing.T) {
+	initialRoot := a11y.NewNode(a11y.RoleWindow)
+	tree := consumer.NewTree(a11y.TreeUpdate{
+		Nodes:  []a11y.NodeEntry{{ID: 0, Node: initialRoot}},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, false)
+
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	status := a11y.NewNode(a11y.RoleStatus)
+	status.SetLabel("Saved")
+
+	alert := a11y.NewNode(a11y.RoleAlert)
+	alert.SetValue("Invalid email")
+
+	logNode := a11y.NewNode(a11y.RoleLog)
+	logNode.SetLabel("Step 1")
+
+	emptyStatus := a11y.NewNode(a11y.RoleStatus)
+
+	offStatus := a11y.NewNode(a11y.RoleStatus)
+	offStatus.SetLive(a11y.LiveOff)
+	offStatus.SetLabel("Silent")
+
+	dedupStatus := a11y.NewNode(a11y.RoleStatus)
+	dedupStatus.SetLabel("Synced")
+	dedupStatus.SetChildren([]a11y.NodeID{7})
+	dedupChild := a11y.NewNode(a11y.RoleLabel)
+	dedupChild.SetValue("Synced")
+
+	addGen := newEventGenerator(nil)
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: root},
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 3, Node: logNode},
+			{ID: 4, Node: emptyStatus},
+			{ID: 5, Node: offStatus},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, addGen)
+
+	added := collectAnnouncements(addGen.events)
+	wantAdded := map[queuedEventAnnouncement]int{
+		{text: "Saved", priority: nsAccessibilityPriorityMedium}:       1,
+		{text: "Invalid email", priority: nsAccessibilityPriorityHigh}: 1,
+		{text: "Step 1", priority: nsAccessibilityPriorityMedium}:      1,
+		{text: "Synced", priority: nsAccessibilityPriorityMedium}:      1,
+	}
+	if len(added) != 4 {
+		t.Fatalf("added announcements = %+v, want 4", added)
+	}
+	gotAdded := map[queuedEventAnnouncement]int{}
+	for _, a := range added {
+		gotAdded[a]++
+	}
+	for k, v := range wantAdded {
+		if gotAdded[k] != v {
+			t.Fatalf("added announcement %+v count = %d, want %d (all: %+v)", k, gotAdded[k], v, added)
+		}
+	}
+
+	emptyNode, ok := tree.State().NodeByTreeLocalID(4, a11y.TreeIDRoot())
+	if !ok {
+		t.Fatal("empty status node missing")
+	}
+	if _, ok := liveRegionAnnouncement(&emptyNode); ok {
+		t.Fatal("liveRegionAnnouncement should return false for empty node")
+	}
+
+	status.SetLabel("Exported")
+	alert.SetValue("Connection lost")
+	dedupStatus.SetLabel("Synced 2")
+	dedupChild.SetValue("Synced 2")
+
+	updGen := newEventGenerator(nil)
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, updGen)
+
+	updated := collectAnnouncements(updGen.events)
+	if len(updated) != 3 {
+		t.Fatalf("updated announcements = %+v, want 3", updated)
+	}
+	gotUpdated := map[queuedEventAnnouncement]int{}
+	for _, a := range updated {
+		gotUpdated[a]++
+	}
+	for _, want := range []queuedEventAnnouncement{
+		{text: "Exported", priority: nsAccessibilityPriorityMedium},
+		{text: "Connection lost", priority: nsAccessibilityPriorityHigh},
+		{text: "Synced 2", priority: nsAccessibilityPriorityMedium},
+	} {
+		if gotUpdated[want] != 1 {
+			t.Fatalf("updated announcement %+v count = %d, want 1 (all: %+v)", want, gotUpdated[want], updated)
+		}
+	}
+}

@@ -635,8 +635,13 @@ func (w nodeWrapper) notifyPropertyChanges(adapter *Adapter, old nodeWrapper) {
 	oldName, oldHasName := old.name()
 	if name != oldName || hasName != oldHasName {
 		adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
-		if live := w.live(); live != PolitenessNone {
-			adapter.emitObjectEvent(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
+	}
+	live := w.live()
+	if live != PolitenessNone {
+		text, hasText := w.node.LiveRegionText()
+		oldText, oldHasText := old.node.LiveRegionText()
+		if hasText && (text != oldText || hasText != oldHasText || live != old.live()) {
+			adapter.emitObjectEvent(w.id(), ObjectEventAnnouncement{Message: text, Politeness: live})
 		}
 	}
 	description, hasDescription := w.description()

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/examples/internal/support"
 	"github.com/megascan/gpui-go/platform"
 	"github.com/megascan/gpui-go/textinput"
@@ -577,7 +578,7 @@ func (e *Example) Render(window *gpui.Window, cx *gpui.Context[Example]) gpui.In
 		ItemsCenter().
 		JustifyBetween().
 		Child(gpui.NewDiv().TextSize(gpui.Px(16)).TextColor(colorText).ChildText("UI Primitives")).
-		Child(gpui.NewDiv().TextSize(gpui.Px(12)).TextColor(colorMuted).ChildText(e.status))
+		Child(gpui.NewDiv().ID("status-bar").Role(a11y.RoleStatus).TextSize(gpui.Px(12)).TextColor(colorMuted).ChildText(e.status))
 
 	return gpui.NewDiv().
 		SizeFull().

@@ -689,6 +689,11 @@ func (w *nodeWrapper) name() optString {
 		ok = unwrapWrite(w.node.WriteValue(&result))
 	} else {
 		ok = unwrapWrite(w.node.WriteLabel(&result))
+		if (!ok || result.Len() == 0) && w.node.Live() != a11y.LiveOff {
+			if text, hasText := w.node.LiveRegionText(); hasText {
+				return optString{value: text, ok: true}
+			}
+		}
 	}
 	return optString{value: result.String(), ok: ok}
 }
