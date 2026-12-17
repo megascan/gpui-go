@@ -199,6 +199,10 @@ func dispatch(t *testing.T, d *wl.Display) {
 	}
 }
 
+// TestWire_RoundTrip exercises wire encoding and event dispatch against a fake
+// Wayland server. Linux splits recvmsg reads at SCM_RIGHTS boundaries, so
+// fd-carrying events (such as wl_keyboard.keymap) are dispatched before
+// subsequent sends.
 func TestWire_RoundTrip(t *testing.T) {
 	d, s := newPair(t)
 	display := GetDisplay(d)
@@ -286,6 +290,7 @@ func TestWire_RoundTrip(t *testing.T) {
 	}
 	s.send(4, 0, new(wire).u32(uint32(WlKeyboardKeymapFormatXkbV1)).u32(13), int(file.Fd()))
 	_ = file.Close()
+	dispatch(t, d)
 	s.send(4, 1, new(wire).u32(11).u32(7).arr([]byte{30, 0, 0, 0, 31, 0, 0, 0}))
 	dispatch(t, d)
 	if keymapFormat != WlKeyboardKeymapFormatXkbV1 || string(keymap) != "xkb_keymap {}" {
