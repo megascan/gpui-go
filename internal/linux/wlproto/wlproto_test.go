@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
@@ -405,4 +406,44 @@ func TestWire_InertAfterDestroy(t *testing.T) {
 	GetDisplay(d).Sync()
 	flush(t, d)
 	s.expect(1, 0, new(wire).u32(4))
+}
+
+func TestWire_WaylandDebugClient(t *testing.T) {
+	if os.Getenv("GPUI_WL_DEBUG_HELPER") == "1" {
+		d, s := newPair(t)
+		display := GetDisplay(d)
+		reg := display.GetRegistry()
+		flush(t, d)
+		s.expect(1, 1, new(wire).u32(2))
+
+		compositor := Bind[WlCompositor](reg, 1, WlCompositorInterface, 4)
+		flush(t, d)
+		s.expect(2, 0, new(wire).u32(1).str("wl_compositor").u32(4).u32(3))
+		if compositor == nil || compositor.ID() != 3 {
+			t.Fatalf("compositor = %v", compositor)
+		}
+
+		display.Sync()
+		flush(t, d)
+		s.expect(1, 0, new(wire).u32(4))
+		return
+	}
+	if err := wl.Load(); err != nil {
+		t.Skipf("libwayland-client not available: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestWire_WaylandDebugClient$")
+	cmd.Env = append(os.Environ(), "WAYLAND_DEBUG=client", "GPUI_WL_DEBUG_HELPER=1")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("WAYLAND_DEBUG=client subprocess failed: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "wl_registry") || !strings.Contains(stderr.String(), ".bind(") {
+		t.Fatalf("expected wl_registry bind debug output on stderr, got:\n%s", stderr.String())
+	}
 }
