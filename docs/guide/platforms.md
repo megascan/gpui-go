@@ -92,11 +92,11 @@ Status: tested on Windows 11 (x64). The full test suite passes and the examples 
 Build to WebAssembly:
 
 ```sh
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./examples/web_hello_web
+GOOS=js GOARCH=wasm go build -o web/gpui-web-examples.wasm ./examples/web_hello_web
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/
 ```
 
-Serve the directory with an HTML page that loads `wasm_exec.js` and runs the module. [examples/web_hello_web](../../examples/web_hello_web/) has an `index.html` and `gallery.js` you can copy.
+Serve the directory with an HTML page that loads `wasm_exec.js` and runs the module. [examples/web_hello_web](../../examples/web_hello_web/) has an `index.html` and `gallery.js` you can copy; `gpui-web-examples.wasm` serves the `/prime-sieve` and `/dynamic-fonts` routes in `index.html` (the other gallery links load per-module `/<module>.wasm` binaries built from their own example packages).
 
 Three things differ from desktop:
 
