@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/apple/mtl"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/platform/apple"
 	"github.com/megascan/gpui-go/scheduler"
@@ -43,6 +44,14 @@ func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *t
 	if !apple.MetalFrameSourceIsAvailable() {
 		return
 	}
+	if err := mtl.Load(); err != nil {
+		t.Skipf("Metal unavailable: %v", err)
+	}
+	device, ok := mtl.CreateSystemDefaultDevice()
+	if !ok {
+		t.Skip("no Metal device")
+	}
+	mtl.Release(device)
 	renderer, err := apple.NewMetalRenderer(apple.NewInstanceBufferPool(), false, false)
 	if err != nil {
 		t.Fatal(err)
