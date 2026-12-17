@@ -359,6 +359,15 @@ func TestX11_CapturesADisplayFrame(t *testing.T) {
 	if os.Getenv("GPUI_TEST_DISPLAY") != "1" || os.Getenv("DISPLAY") == "" {
 		t.Skip("needs an X server; set GPUI_TEST_DISPLAY=1 and DISPLAY")
 	}
+	probeConn, err := xgb.NewConn()
+	if err != nil {
+		t.Skipf("X11 connection unavailable: %v", err)
+	}
+	wmClientList, err := getAtom(probeConn, "_NET_CLIENT_LIST")
+	probeConn.Close()
+	if err != nil || wmClientList == atomNone {
+		t.Skip("EWMH (_NET_CLIENT_LIST) not supported by X server")
+	}
 	targets, err := getX11Targets()
 	if err != nil {
 		t.Skipf("X11 targets unavailable: %v", err)
