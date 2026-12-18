@@ -101,11 +101,68 @@ jobs:
             GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" $pkgs
           fi
 
-      - name: web example build
+      - name: web example build and browser tests
         if: runner.os == 'Linux'
         run: |
           if [ -d examples/web_hello_web ]; then
-            GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web
+            web_dist="$(mktemp -d)"
+            port_file="$web_dist/port"
+            server_pid=""
+            cleanup() {
+              if [ -n "$server_pid" ]; then
+                kill "$server_pid" 2>/dev/null || true
+                wait "$server_pid" 2>/dev/null || true
+              fi
+              rm -rf "$web_dist" examples/web_hello_web/target
+            }
+            trap cleanup EXIT
+
+            cp examples/web_hello_web/index.html examples/web_hello_web/gallery.js "$(go env GOROOT)/lib/wasm/wasm_exec.js" "$web_dist/"
+            GOOS=js GOARCH=wasm go build -o "$web_dist/gpui-web-examples.wasm" ./examples/web_hello_web
+            GOOS=js GOARCH=wasm go build -o "$web_dist/hello-world.wasm" ./examples/hello_world
+            GOOS=js GOARCH=wasm go build -o "$web_dist/text.wasm" ./examples/text
+            GOOS=js GOARCH=wasm go build -o "$web_dist/text-layout.wasm" ./examples/text_layout
+            GOOS=js GOARCH=wasm go build -o "$web_dist/text-wrapper.wasm" ./examples/text_wrapper
+            GOOS=js GOARCH=wasm go build -o "$web_dist/input.wasm" ./examples/input
+
+            node -e '
+              const http = require("node:http");
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const root = process.argv[1];
+              const portFile = process.argv[2];
+              const mime = {
+                ".html": "text/html; charset=utf-8",
+                ".js": "text/javascript; charset=utf-8",
+                ".wasm": "application/wasm",
+              };
+              const server = http.createServer((req, res) => {
+                const reqPath = new URL(req.url, "http://127.0.0.1").pathname;
+                let filePath = path.join(root, reqPath === "/" ? "index.html" : reqPath);
+                if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+                  filePath = path.join(root, "index.html");
+                }
+                res.writeHead(200, { "Content-Type": mime[path.extname(filePath)] ?? "application/octet-stream" });
+                fs.createReadStream(filePath).pipe(res);
+              });
+              server.listen(0, "127.0.0.1", () => {
+                fs.writeFileSync(portFile, String(server.address().port));
+              });
+            ' "$web_dist" "$port_file" &
+            server_pid=$!
+
+            for _ in $(seq 1 50); do
+              [ -s "$port_file" ] && break
+              sleep 0.1
+            done
+            port="$(cat "$port_file")"
+            chrome_bin="${CHROME:-$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)}"
+            if [ -z "$chrome_bin" ]; then
+              echo "No Chrome/Chromium binary found" >&2
+              exit 1
+            fi
+            CHROME="$chrome_bin" node examples/web_hello_web/test_canvas_fallback.mjs "http://127.0.0.1:$port"
+            CHROME="$chrome_bin" node examples/web_hello_web/test_http_client.mjs "http://127.0.0.1:$port"
           fi
 
       - name: go generate is reproducible

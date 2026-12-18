@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 const defaultMaxHistory = 200
@@ -722,27 +723,7 @@ func isSingleGraphemeInsert(s string) bool {
 type span struct{ start, end int }
 
 func graphemes(s string) []int {
-	if s == "" {
-		return nil
-	}
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(s); err != nil {
-		return runeStarts(s)
-	}
-	it := seg.GraphemeIterator()
-	var out []int
-	for it.Next() {
-		out = append(out, it.Grapheme().OffsetInBytes)
-	}
-	return out
-}
-
-func runeStarts(s string) []int {
-	out := make([]int, 0, len(s))
-	for i := range s {
-		out = append(out, i)
-	}
-	return out
+	return grapheme.Indices(s)
 }
 
 func words(s string) []span {
