@@ -8,6 +8,7 @@ import (
 	"time"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/apple/mtl"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/platform/apple"
 	"github.com/megascan/gpui-go/scheduler"
@@ -39,10 +40,23 @@ func TestDisplayLink_MetalFramesPauseOnlyWhenGpuiNeitherDrawsNorAsksAgain(t *tes
 	}
 }
 
+func skipWithoutMetal(t *testing.T) {
+	t.Helper()
+	if err := mtl.Load(); err != nil {
+		t.Skipf("Metal unavailable: %v", err)
+	}
+	device, ok := mtl.CreateSystemDefaultDevice()
+	if !ok {
+		t.Skip("no Metal device")
+	}
+	mtl.Release(device)
+}
+
 func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *testing.T) {
 	if !apple.MetalFrameSourceIsAvailable() {
 		return
 	}
+	skipWithoutMetal(t)
 	renderer, err := apple.NewMetalRenderer(apple.NewInstanceBufferPool(), false, false)
 	if err != nil {
 		t.Fatal(err)
