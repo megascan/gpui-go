@@ -12,6 +12,22 @@ import (
 	"github.com/megascan/gpui-go/gpuiutil"
 )
 
+type pendingActionKind uint8
+
+const (
+	pendingRegisterInterfaces pendingActionKind = iota
+	pendingUnregisterInterfaces
+	pendingEmitEvent
+	pendingWindowCreated
+)
+
+type pendingAction struct {
+	kind       pendingActionKind
+	id         consumer.NodeID
+	interfaces InterfaceSet
+	event      Event
+}
+
 type adapterChangeHandler struct {
 	adapter           *Adapter
 	addedNodes        map[consumer.NodeID]struct{}
@@ -19,6 +35,7 @@ type adapterChangeHandler struct {
 	checkedTextChange map[consumer.NodeID]struct{}
 	selectionChanged  map[consumer.NodeID]struct{}
 	selectionOrder    []consumer.NodeID
+	pending           []pendingAction
 }
 
 func newAdapterChangeHandler(adapter *Adapter) *adapterChangeHandler {
@@ -29,6 +46,90 @@ func newAdapterChangeHandler(adapter *Adapter) *adapterChangeHandler {
 		checkedTextChange: map[consumer.NodeID]struct{}{},
 		selectionChanged:  map[consumer.NodeID]struct{}{},
 	}
+}
+
+func (h *adapterChangeHandler) registerInterfaces(id consumer.NodeID, newInterfaces InterfaceSet) {
+	h.pending = append(h.pending, pendingAction{
+		kind:       pendingRegisterInterfaces,
+		id:         id,
+		interfaces: newInterfaces,
+	})
+}
+
+func (h *adapterChangeHandler) unregisterInterfaces(id consumer.NodeID, oldInterfaces InterfaceSet) {
+	h.pending = append(h.pending, pendingAction{
+		kind:       pendingUnregisterInterfaces,
+		id:         id,
+		interfaces: oldInterfaces,
+	})
+}
+
+func (h *adapterChangeHandler) emitEvent(event Event) {
+	h.pending = append(h.pending, pendingAction{
+		kind:  pendingEmitEvent,
+		event: event,
+	})
+}
+
+func (h *adapterChangeHandler) emitObjectEvent(target consumer.NodeID, event ObjectEvent) {
+	h.emitEvent(EventObject{Target: NodeIDOrRootNode(target), Event: event})
+}
+
+func (h *adapterChangeHandler) emitRootObjectEvent(event ObjectEvent) {
+	h.emitEvent(EventObject{Target: NodeIDOrRootRoot(), Event: event})
+}
+
+func (h *adapterChangeHandler) emitCacheAdded(target consumer.NodeID) {
+	h.emitEvent(EventCache{Event: CacheEventAdded{ID: target}})
+}
+
+func (h *adapterChangeHandler) emitCacheRemoved(target consumer.NodeID) {
+	h.emitEvent(EventCache{Event: CacheEventRemoved{ID: target}})
+}
+
+func (h *adapterChangeHandler) windowCreated(window consumer.NodeID) {
+	h.pending = append(h.pending, pendingAction{
+		kind: pendingWindowCreated,
+		id:   window,
+	})
+}
+
+func (h *adapterChangeHandler) windowActivated(window nodeWrapper) {
+	name, _ := window.name()
+	h.emitEvent(EventWindow{Target: window.id(), Name: name, Event: WindowEventActivated})
+	h.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: true})
+	h.emitRootObjectEvent(ObjectEventActiveDescendantChanged{ID: window.id()})
+}
+
+func (h *adapterChangeHandler) windowDeactivated(window nodeWrapper) {
+	name, _ := window.name()
+	h.emitEvent(EventWindow{Target: window.id(), Name: name, Event: WindowEventDeactivated})
+	h.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: false})
+}
+
+func (h *adapterChangeHandler) windowDestroyed(window consumer.NodeID) {
+	h.emitRootObjectEvent(ObjectEventChildRemoved{Child: window})
+}
+
+func (h *adapterChangeHandler) flush() {
+	for _, action := range h.pending {
+		switch action.kind {
+		case pendingRegisterInterfaces:
+			h.adapter.registerInterfaces(action.id, action.interfaces)
+		case pendingUnregisterInterfaces:
+			h.adapter.unregisterInterfaces(action.id, action.interfaces)
+		case pendingEmitEvent:
+			h.adapter.callback.EmitEvent(h.adapter, action.event)
+		case pendingWindowCreated:
+			appContext, done := h.adapter.context.readAppContext()
+			adapterIndex, ok := appContext.adapterIndex(h.adapter.id)
+			done()
+			if ok {
+				h.adapter.windowCreated(adapterIndex, action.id)
+			}
+		}
+	}
+	h.pending = nil
 }
 
 func insertID(set map[consumer.NodeID]struct{}, id consumer.NodeID) bool {
@@ -49,22 +150,16 @@ func (h *adapterChangeHandler) addNode(node *consumer.Node) {
 	isRoot := node.IsRoot()
 	wrapper := nodeWrapper{node}
 	interfaces := wrapper.interfaces()
-	h.adapter.registerInterfaces(node.ID(), interfaces)
-	h.adapter.emitCacheAdded(node.ID())
+	h.registerInterfaces(node.ID(), interfaces)
+	h.emitCacheAdded(node.ID())
 	if isRoot && role == a11y.RoleWindow {
-		appContext, done := h.adapter.context.readAppContext()
-		adapterIndex, ok := appContext.adapterIndex(h.adapter.id)
-		done()
-		if !ok {
-			panic("called `Result::unwrap()` on an `Err` value")
-		}
-		h.adapter.windowCreated(adapterIndex, node.ID())
+		h.windowCreated(node.ID())
 	}
 
 	live := wrapper.live()
 	if live != PolitenessNone {
 		if name, ok := wrapper.name(); ok {
-			h.adapter.emitObjectEvent(node.ID(), ObjectEventAnnouncement{Message: name, Politeness: live})
+			h.emitObjectEvent(node.ID(), ObjectEventAnnouncement{Message: name, Politeness: live})
 		}
 	}
 	if selected, ok := node.IsSelected(); ok && selected {
@@ -89,11 +184,11 @@ func (h *adapterChangeHandler) removeNode(node *consumer.Node) {
 	isRoot := node.IsRoot()
 	wrapper := nodeWrapper{node}
 	if isRoot && role == a11y.RoleWindow {
-		h.adapter.windowDestroyed(node.ID())
+		h.windowDestroyed(node.ID())
 	}
-	h.adapter.emitObjectEvent(node.ID(), ObjectEventStateChanged{State: StateDefunct, Value: true})
-	h.adapter.emitCacheRemoved(node.ID())
-	h.adapter.unregisterInterfaces(node.ID(), wrapper.interfaces())
+	h.emitObjectEvent(node.ID(), ObjectEventStateChanged{State: StateDefunct, Value: true})
+	h.emitCacheRemoved(node.ID())
+	h.unregisterInterfaces(node.ID(), wrapper.interfaces())
 	if selected, ok := node.IsSelected(); ok && selected {
 		h.enqueueSelectionChangedIfNeeded(node)
 	}
@@ -147,7 +242,7 @@ func (h *adapterChangeHandler) emitTextChangeIfNeededParent(oldNode, newNode *co
 
 	oldContent := oldText[prefixByteCount : len(oldText)-suffixByteCount]
 	if length := utf8.RuneCountInString(oldContent); length <= math.MaxInt32 && length > 0 {
-		h.adapter.emitObjectEvent(id, ObjectEventTextRemoved{
+		h.emitObjectEvent(id, ObjectEventTextRemoved{
 			StartIndex: prefixUSVCount,
 			Length:     int32(length),
 			Content:    oldContent,
@@ -156,7 +251,7 @@ func (h *adapterChangeHandler) emitTextChangeIfNeededParent(oldNode, newNode *co
 
 	newContent := newText[prefixByteCount : len(newText)-suffixByteCount]
 	if length := utf8.RuneCountInString(newContent); length <= math.MaxInt32 && length > 0 {
-		h.adapter.emitObjectEvent(id, ObjectEventTextInserted{
+		h.emitObjectEvent(id, ObjectEventTextInserted{
 			StartIndex: prefixUSVCount,
 			Length:     int32(length),
 			Content:    newContent,
@@ -195,11 +290,11 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 	}
 	if oldNode == nil {
 		if selection, ok := newNode.TextSelection(); ok && !selection.IsDegenerate() {
-			h.adapter.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
+			h.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
 		}
 		if selectionFocus, ok := newNode.TextSelectionFocus(); ok {
 			if offset, ok := toI32Offset(selectionFocus.ToGlobalUsvIndex()); ok {
-				h.adapter.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
+				h.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
 			}
 		}
 		return
@@ -214,7 +309,7 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 			oldNonDegenerate = !oldSelection.IsDegenerate()
 		}
 		if !selection.IsDegenerate() || oldNonDegenerate {
-			h.adapter.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
+			h.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
 		}
 	}
 
@@ -223,7 +318,7 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 	if oldOK != newOK || (oldOK && oldSel.Focus != newSel.Focus) {
 		if selectionFocus, ok := newNode.TextSelectionFocus(); ok {
 			if offset, ok := toI32Offset(selectionFocus.ToGlobalUsvIndex()); ok {
-				h.adapter.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
+				h.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
 			}
 		}
 	}
@@ -288,10 +383,10 @@ func (h *adapterChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
 		oldInterfaces := oldWrapper.interfaces()
 		newInterfaces := newWrapper.interfaces()
 		keptInterfaces := oldInterfaces.Intersection(newInterfaces)
-		h.adapter.unregisterInterfaces(newWrapper.id(), oldInterfaces.SymmetricDifference(keptInterfaces))
-		h.adapter.registerInterfaces(newNode.ID(), newInterfaces.SymmetricDifference(keptInterfaces))
+		h.unregisterInterfaces(newWrapper.id(), oldInterfaces.SymmetricDifference(keptInterfaces))
+		h.registerInterfaces(newNode.ID(), newInterfaces.SymmetricDifference(keptInterfaces))
 		bounds := h.adapter.context.readRootWindowBounds()
-		newWrapper.notifyChanges(&bounds, h.adapter, oldWrapper)
+		newWrapper.notifyChanges(&bounds, h, oldWrapper)
 		h.emitTextSelectionChange(oldNode, newNode)
 		newSelected, newOK := newNode.IsSelected()
 		oldSelected, oldOK := oldNode.IsSelected()
@@ -304,19 +399,19 @@ func (h *adapterChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
 func (h *adapterChangeHandler) FocusMoved(oldNode, newNode *consumer.Node) {
 	if oldNode == nil && newNode != nil {
 		if window, ok := rootWindow(newNode.TreeState); ok {
-			h.adapter.windowActivated(nodeWrapper{&window})
+			h.windowActivated(nodeWrapper{&window})
 		}
 	} else if oldNode != nil && newNode == nil {
 		if window, ok := rootWindow(oldNode.TreeState); ok {
-			h.adapter.windowDeactivated(nodeWrapper{&window})
+			h.windowDeactivated(nodeWrapper{&window})
 		}
 	}
 	if newNode != nil {
-		h.adapter.emitObjectEvent(newNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: true})
+		h.emitObjectEvent(newNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: true})
 		h.emitTextSelectionChange(nil, newNode)
 	}
 	if oldNode != nil {
-		h.adapter.emitObjectEvent(oldNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: false})
+		h.emitObjectEvent(oldNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: false})
 	}
 }
 
@@ -390,30 +485,31 @@ func addChildren(node consumer.Node, toAdd *[]objectToAdd) {
 
 func (a *Adapter) registerTree() {
 	var objectsToAdd []objectToAdd
+	var toolkitName, toolkitVersion gpuiutil.Option[string]
+	var rootID consumer.NodeID
 
-	adapterIndex, rootID := func() (int, consumer.NodeID) {
+	func() {
 		tree, doneTree := a.context.readTree()
 		defer doneTree()
 		treeState := tree.State()
-		appContext, doneApp := a.context.writeAppContext()
-		defer doneApp()
-		appContext.toolkitName = someString(treeState.ToolkitName(), true)
-		appContext.toolkitVersion = someString(treeState.ToolkitVersion())
-		adapterIndex, ok := appContext.adapterIndex(a.id)
-		if !ok {
-			panic("called `Result::unwrap()` on an `Err` value")
-		}
+		toolkitName = someString(treeState.ToolkitName(), true)
+		toolkitVersion = someString(treeState.ToolkitVersion())
 		root := treeState.Root()
-		rootID := root.ID()
+		rootID = root.ID()
 		wrapper := nodeWrapper{&root}
 		objectsToAdd = append(objectsToAdd, objectToAdd{rootID, wrapper.interfaces()})
 		addChildren(root, &objectsToAdd)
-		return adapterIndex, rootID
 	}()
+
+	appContext, doneApp := a.context.writeAppContext()
+	appContext.toolkitName = toolkitName
+	appContext.toolkitVersion = toolkitVersion
+	adapterIndex, ok := appContext.adapterIndex(a.id)
+	doneApp()
 
 	for _, object := range objectsToAdd {
 		a.registerInterfaces(object.id, object.interfaces)
-		if object.id == rootID {
+		if object.id == rootID && ok {
 			a.windowCreated(adapterIndex, object.id)
 		}
 	}
@@ -452,14 +548,6 @@ func (a *Adapter) emitRootObjectEvent(event ObjectEvent) {
 	a.callback.EmitEvent(a, EventObject{Target: NodeIDOrRootRoot(), Event: event})
 }
 
-func (a *Adapter) emitCacheAdded(target consumer.NodeID) {
-	a.callback.EmitEvent(a, EventCache{Event: CacheEventAdded{ID: target}})
-}
-
-func (a *Adapter) emitCacheRemoved(target consumer.NodeID) {
-	a.callback.EmitEvent(a, EventCache{Event: CacheEventRemoved{ID: target}})
-}
-
 // SetRootWindowBounds replaces the window bounds used for coordinate conversion.
 func (a *Adapter) SetRootWindowBounds(newBounds WindowBounds) {
 	a.context.rootWindowBoundsLock.Lock()
@@ -473,6 +561,7 @@ func (a *Adapter) Update(update a11y.TreeUpdate) {
 	tree, done := a.context.writeTree()
 	tree.UpdateAndProcessChanges(update, handler)
 	done()
+	handler.flush()
 	handler.emitSelectionChanged()
 }
 
@@ -480,25 +569,13 @@ func (a *Adapter) Update(update a11y.TreeUpdate) {
 func (a *Adapter) UpdateWindowFocusState(isFocused bool) {
 	handler := newAdapterChangeHandler(a)
 	tree, done := a.context.writeTree()
-	defer done()
 	tree.UpdateHostFocusStateAndProcessChanges(isFocused, handler)
+	done()
+	handler.flush()
 }
 
 func (a *Adapter) windowCreated(adapterIndex int, window consumer.NodeID) {
 	a.emitRootObjectEvent(ObjectEventChildAdded{Index: adapterIndex, Child: window})
-}
-
-func (a *Adapter) windowActivated(window nodeWrapper) {
-	name, _ := window.name()
-	a.callback.EmitEvent(a, EventWindow{Target: window.id(), Name: name, Event: WindowEventActivated})
-	a.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: true})
-	a.emitRootObjectEvent(ObjectEventActiveDescendantChanged{ID: window.id()})
-}
-
-func (a *Adapter) windowDeactivated(window nodeWrapper) {
-	name, _ := window.name()
-	a.callback.EmitEvent(a, EventWindow{Target: window.id(), Name: name, Event: WindowEventDeactivated})
-	a.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: false})
 }
 
 func (a *Adapter) windowDestroyed(window consumer.NodeID) {
