@@ -2672,6 +2672,182 @@ func TestWindow_TabBindingWinsOverDefault(t *testing.T) {
 	})
 }
 
+func TestWindow_ReplayedTabChordTimeoutMovesFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		focused := func() string {
+			return cx.UpdateR(func(window *Window, cx *App) string {
+				return focusNavFocusedKey(view.Read(cx), window)
+			})
+		}
+
+		for _, step := range []struct {
+			key  string
+			want string
+		}{
+			{"tab", "a"},
+			{"tab", "b"},
+			{"shift-tab", "a"},
+			{"shift-tab", "c"},
+		} {
+			cx.SimulateKeystrokes(step.key)
+			if !cx.UpdateR(func(window *Window, _ *App) bool { return window.HasPendingKeystrokes() }) {
+				t.Fatalf("%s: expected pending keystroke", step.key)
+			}
+			cx.Update(func(window *Window, _ *App) { window.PreventDefault() })
+			cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+			cx.RunUntilParked()
+			if got := focused(); got != step.want {
+				t.Fatalf("after %s timeout replay: focus = %q, want %q", step.key, got, step.want)
+			}
+		}
+	})
+}
+
+func TestWindow_ReplayedTabMismatchedSecondKeyMovesFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		focused := func() string {
+			return cx.UpdateR(func(window *Window, cx *App) string {
+				return focusNavFocusedKey(view.Read(cx), window)
+			})
+		}
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != "" {
+			t.Fatalf("while tab pending: focus = %q, want none", got)
+		}
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "a" {
+			t.Fatalf("after tab+y replay: focus = %q, want a", got)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "c" {
+			t.Fatalf("after tab+tab+y replay: focus = %q, want c", got)
+		}
+
+		cx.SimulateKeystrokes("shift-tab")
+		if got := focused(); got != "c" {
+			t.Fatalf("while shift-tab pending: focus = %q, want c", got)
+		}
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "b" {
+			t.Fatalf("after shift-tab+y replay: focus = %q, want b", got)
+		}
+	})
+}
+
+func TestWindow_ReplayedTabRespectsDisabledTabNavigation(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(window *Window, cx *Context[focusNavView]) *focusNavView {
+			window.SetTabNavigation(false)
+			return newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+		cx.RunUntilParked()
+		if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "" {
+			t.Fatalf("timeout replay with tab navigation disabled: focus = %q, want none", got)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("y")
+		if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "" {
+			t.Fatalf("mismatched-key replay with tab navigation disabled: focus = %q, want none", got)
+		}
+	})
+}
+
+func TestWindow_ReplayedTabSuppressedByOnKeyDown(t *testing.T) {
+	for _, tcCase := range []struct {
+		name           string
+		preventDefault bool
+	}{
+		{"StopPropagation", false},
+		{"PreventDefault", true},
+	} {
+		t.Run(tcCase.name, func(t *testing.T) {
+			RunTest(t, func(tc *TestRun) {
+				tabs := 0
+				view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+					v := newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+					v.onKey = func(event *KeyDownEvent, window *Window, cx *App) {
+						if event.Keystroke.Key == "tab" {
+							tabs++
+							if tcCase.preventDefault {
+								window.PreventDefault()
+							} else {
+								cx.StopPropagation()
+							}
+						}
+					}
+					return v
+				})
+				defer view.Release()
+				cx.Update(func(_ *Window, cx *App) {
+					cx.BindKeys([]KeyBinding{
+						NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+						NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+					})
+				})
+				cx.RunUntilParked()
+				cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).handles["a"], cx) })
+				cx.RunUntilParked()
+
+				cx.SimulateKeystrokes("tab")
+				cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+				cx.RunUntilParked()
+				if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "a" || tabs != 1 {
+					t.Fatalf("timeout replay: focus = %q, tabs = %d; want a, 1", got, tabs)
+				}
+
+				cx.SimulateKeystrokes("tab")
+				cx.SimulateKeystrokes("y")
+				if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "a" || tabs != 2 {
+					t.Fatalf("mismatched-key replay: focus = %q, tabs = %d; want a, 2", got, tabs)
+				}
+			})
+		})
+	}
+}
+
 type revealView struct {
 	renders int
 	handles []FocusHandle
