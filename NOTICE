@@ -11,38 +11,67 @@ Copyright 2022 - 2025 Zed Industries, Inc.
 Licensed under the Apache License, Version 2.0.
 
 Parts of this product are ported from third-party Rust crates that GPUI
-depends on, each under its own licence (Apache-2.0 and/or MIT): taffy,
-etagere, lyon, tiny-skia, accesskit, cosmic-text, swash, zeno, scap,
-windows-capture, pipewire-rs, wgpu, xim-rs, x11-clipboard, x11rb and
-xkbcommon-rs.
+depends on, each under its own licence (Apache-2.0, MIT, BSD-3-Clause, or
+modified MIT): taffy, etagere, lyon, tiny-skia, accesskit, cosmic-text,
+swash, zeno, scap, windows-capture, pipewire-rs, wgpu, xim-rs,
+x11-clipboard, x11rb, xkbcommon-rs and hdrhistogram.
 
-Third-party copyright notices for the ported crates. Each line is taken from the
-licence file shipped with that crate. Crates not listed here have no licence file
-in the sources available to this project and are not claimed.
+Third-party copyright notices for the ported crates. Each line is taken from
+the licence file or source header shipped with that crate.
 
 Dual-licensed MIT OR Apache-2.0 (the Apache-2.0 text is in LICENSE):
-- etagere: Copyright 2020 Nicolas Silva
+- accesskit: Copyright 2021 The AccessKit Authors. All rights reserved.
+  Portions derived from Chromium: Copyright 2018 The Chromium Authors. All rights reserved. (BSD-3-Clause; see BSD-3-Clause notice below.)
 - cosmic-text: Copyright (c) 2022 System76
+- etagere: Copyright 2020 Nicolas Silva
+- hdrhistogram: Copyright (c) 2016 Jon Gjengset
+- lyon: Copyright (c) 2013 Nicolas Silva
 - swash: Copyright (c) 2020 Chad Brokaw
-- zeno: Copyright (c) 2020 Chad Brokaw
 - wgpu: Copyright (c) 2025 The gfx-rs developers
 - x11rb: Copyright 2019 x11rb Contributers
+- zeno: Copyright (c) 2020 Chad Brokaw
 
 MIT:
 - pipewire-rs: Copyright The pipewire-rs Contributors.
+- taffy: Copyright (c) 2018 Visly Inc.
+  Copyright (c) 2026 Taffy Authors (internal/taffy/)
 - windows-capture: Copyright (c) 2023 NiiightmareXD
 - x11-clipboard: Copyright (c) 2017 quininer@live.com
 - xim-rs: Copyright (c) 2020 Riey
 - xkbcommon-rs: Copyright (c) 2016 Remi Thebault <remi.thebault@gmail.com>
+  (internal/linux/xkb/ mirrors the xkbcommon-rs API shape over libxkbcommon)
 
-Modified MIT (grant wording differs from the standard MIT text, see zed-scap LICENSE):
+Modified MIT (non-OSI; verbatim zed-scap LICENSE):
 - scap: Copyright (c) 2024 Siddharth Jha
+
+MIT License
+
+Copyright (c) 2024 Siddharth Jha
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software").
+
+Permission to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software is only granted to those that have a higher competitive rank
+than the copyright holder in Valorant (Riot Games, 2020), subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 BSD-3-Clause:
 - tiny-skia: Copyright (c) 2011 Google Inc. All rights reserved.
   Copyright (c) 2020 Yevhenii Reizner All rights reserved.
 
-MIT permission notice (applies to every MIT crate above, each with its own copyright line):
+MIT permission notice (applies to every standard MIT and MIT OR Apache-2.0 crate above, each with its own copyright line):
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
