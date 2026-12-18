@@ -132,72 +132,70 @@ func getX11Targets() ([]gpui.ScapTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	var atomNetWMName, atomText, atomUTF8String, atomCompoundText xproto.Atom
-	if wmClientList != atomNone {
-		atomNetWMName, err = getAtom(conn, "_NET_WM_NAME")
-		if err != nil {
-			return nil, err
-		}
-		atomText, err = getAtom(conn, "TEXT")
-		if err != nil {
-			return nil, err
-		}
-		atomUTF8String, err = getAtom(conn, "UTF8_STRING")
-		if err != nil {
-			return nil, err
-		}
-		atomCompoundText, err = getAtom(conn, "COMPOUND_TEXT")
-		if err != nil {
-			return nil, err
-		}
+	if wmClientList == atomNone {
+		return nil, errors.New("EWMH not supported")
+	}
+	atomNetWMName, err := getAtom(conn, "_NET_WM_NAME")
+	if err != nil {
+		return nil, err
+	}
+	atomText, err := getAtom(conn, "TEXT")
+	if err != nil {
+		return nil, err
+	}
+	atomUTF8String, err := getAtom(conn, "UTF8_STRING")
+	if err != nil {
+		return nil, err
+	}
+	atomCompoundText, err := getAtom(conn, "COMPOUND_TEXT")
+	if err != nil {
+		return nil, err
 	}
 
 	var targets []gpui.ScapTarget
 	for _, screen := range screens {
-		if wmClientList != atomNone {
-			windowList, err := getProperty(conn, screen.Root, wmClientList, atomNone, 100)
+		windowList, err := getProperty(conn, screen.Root, wmClientList, atomNone, 100)
+		if err != nil {
+			return nil, err
+		}
+		for _, client := range propertyWindows(windowList) {
+			cr, err := getProperty(conn, client, atomNetWMName, atomString, 4096)
 			if err != nil {
 				return nil, err
 			}
-			for _, client := range propertyWindows(windowList) {
-				cr, err := getProperty(conn, client, atomNetWMName, atomString, 4096)
-				if err != nil {
-					return nil, err
+			if len(propertyValue(cr, 32)) != 0 {
+				title := propertyValue(cr, propertyFormat8)
+				if !utf8.Valid(title) {
+					return nil, errClosedParse
 				}
-				if len(propertyValue(cr, 32)) != 0 {
-					title := propertyValue(cr, propertyFormat8)
-					if !utf8.Valid(title) {
+				targets = append(targets, &gpui.ScapWindow{ID: 0, Title: string(title), RawHandle: uintptr(client)})
+				continue
+			}
+
+			reply, err := getProperty(conn, client, atomWMName, atomAny, 4096)
+			if err != nil {
+				return nil, err
+			}
+			value := propertyValue(reply, propertyFormat8)
+			if len(value) != 0 {
+				ttype := reply.Type
+				var title string
+				switch {
+				case ttype == atomString || ttype == atomUTF8String || ttype == atomText:
+					title = utf8OrNA(value)
+				case ttype == atomCompoundText:
+					t, err := decodeCompoundText(value)
+					if err != nil {
 						return nil, errClosedParse
 					}
-					targets = append(targets, &gpui.ScapWindow{ID: 0, Title: string(title), RawHandle: uintptr(client)})
-					continue
+					title = t
+				default:
+					title = utf8OrNA(value)
 				}
-
-				reply, err := getProperty(conn, client, atomWMName, atomAny, 4096)
-				if err != nil {
-					return nil, err
-				}
-				value := propertyValue(reply, propertyFormat8)
-				if len(value) != 0 {
-					ttype := reply.Type
-					var title string
-					switch {
-					case ttype == atomString || ttype == atomUTF8String || ttype == atomText:
-						title = utf8OrNA(value)
-					case ttype == atomCompoundText:
-						t, err := decodeCompoundText(value)
-						if err != nil {
-							return nil, errClosedParse
-						}
-						title = t
-					default:
-						title = utf8OrNA(value)
-					}
-					targets = append(targets, &gpui.ScapWindow{ID: 0, Title: title, RawHandle: uintptr(client)})
-					continue
-				}
-				targets = append(targets, &gpui.ScapWindow{ID: 0, Title: "n/a", RawHandle: uintptr(client)})
+				targets = append(targets, &gpui.ScapWindow{ID: 0, Title: title, RawHandle: uintptr(client)})
+				continue
 			}
+			targets = append(targets, &gpui.ScapWindow{ID: 0, Title: "n/a", RawHandle: uintptr(client)})
 		}
 
 		resources, err := randr.GetScreenResources(conn, screen.Root).Reply()
