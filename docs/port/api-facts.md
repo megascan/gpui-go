@@ -132,8 +132,8 @@ Entry points (platform/platform.go)
 
 `*gpui.Application` (app.go:164)
 - `func ApplicationWithPlatform(platform Platform) *Application` :197
-- `func (a *Application) Run(onFinishLaunching func(cx *App))` :252 (blocks on desktop; on js it returns and the app is retained, so web `main` ends with `select {}`, examples/web_hello_web/main.go:368)
-- `func (a *Application) RunEmbedded(onFinishLaunching func(cx *App)) *ApplicationHandle` :271
+- `func (a *Application) Run(onFinishLaunching func(cx *App))` :264 (blocks on desktop and on js/wasm; on js/wasm it retains the app and parks on `select {}`)
+- `func (a *Application) RunEmbedded(onFinishLaunching func(cx *App)) *ApplicationHandle` :283 (returns immediately; on js/wasm, embedders keep `main` alive with `select {}`, examples/web_hello_web/main.go:368)
 - Builders returning `*Application`: `WithAssets(assetSource AssetSource)` :211, `WithRestartArguments([]string)` :220, `WithHTTPClient(HTTPClient)` :228, `WithQuitMode(QuitMode)` :236, `WithWindowing(WindowingRequest)` :244, `OnOpenURLs(func(urls []string))` :286, `OnReopen(func(cx *App))` :294.
 - `type AssetSource interface { Load(path string) (data []byte, ok bool, err error); List(path string) ([]SharedString, error) }` (assets.go:10-15); file-backed implementation in examples/svg_example/main.go:19-39.
 
@@ -857,7 +857,7 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 15. actiongen outside this module: actions with JSON fields generate an import of `internal/jsonschema` that does not compile (section 8, verified by probe). Use `no_json` or a hand-written registration. `examples/internal/support` cannot be imported from outside the module either.
 16. Leak-mode surprise: `GPUI_LEAK_DETECTION=0` does not turn detection off inside `go test`; it switches from strict to "on" (app_entity_map.go:843-847). Strict reports are process-global, so don't use `t.Parallel()` with leak-asserting tests (api-contracts.md 4.1).
 17. `TestAppContext` has no `AdvanceClock`; use `cx.Executor().AdvanceClock(d)`. `VisualTestContext` (a window inside a `TestAppContext`) and `VisualTestAppContext` (a real-platform offscreen app) are different types.
-18. On the web, `Run` returns, so `main` must block (`select {}`, examples/web_hello_web/main.go:368). There are no system fonts: call `cx.TextSystem().AddFonts(...)` before rendering text (examples/web_hello_web/main.go:334).
+18. On the web, `Application.Run` blocks so standard apps stay alive, while `Application.RunEmbedded` returns immediately so embedders must keep `main` alive (`select {}`, examples/web_hello_web/main.go:368). There are no system fonts: call `cx.TextSystem().AddFonts(...)` before rendering text (examples/web_hello_web/main.go:334).
 19. `Svg.Path` and `ImageSourceFromString` with an asset path resolve through the app's `AssetSource`, which is set by `Application.WithAssets` (examples/svg_example/main.go:79-81). Without an asset source nothing renders. `ImageSourceFromPath` reads the filesystem directly.
 20. Docs drift: DESIGN 6.x and api-contracts.md disagree with the code in places (`AppContextNew` returns no error; `AppContextWithWindow` takes `EntityID` and returns `(R, bool)` at gpui.go:118). Copy signatures from code.
 
