@@ -944,9 +944,81 @@ func (n Node) IsRequired() bool {
 	return n.Data().IsRequired()
 }
 
-// Live returns the node's live setting, inherited from ancestors, defaulting to off.
+func implicitRoleLive(role a11y.Role) (a11y.Live, bool) {
+	switch role {
+	case a11y.RoleAlert:
+		return a11y.LiveAssertive, true
+	case a11y.RoleStatus, a11y.RoleLog:
+		return a11y.LivePolite, true
+	default:
+		return a11y.LiveOff, false
+	}
+}
+
+func (n Node) hasExplicitLiveOffAncestor() bool {
+	for parent, ok := n.Parent(); ok; parent, ok = parent.Parent() {
+		if live, hasLive := parent.Data().Live(); hasLive {
+			return live == a11y.LiveOff
+		}
+	}
+	return false
+}
+
+func (n Node) hasDirectLiveRegionText() bool {
+	if label, ok := n.Label(); ok && label != "" {
+		return true
+	}
+	if value, ok := n.Value(); ok && value != "" {
+		return true
+	}
+	return false
+}
+
+func (n Node) inheritsLiveFromTextBearingAncestor() bool {
+	if _, ok := n.Data().Live(); ok {
+		return false
+	}
+	if _, ok := implicitRoleLive(n.Role()); ok {
+		return false
+	}
+	for parent, ok := n.Parent(); ok; parent, ok = parent.Parent() {
+		if parent.Live() != a11y.LiveOff && parent.hasDirectLiveRegionText() {
+			return true
+		}
+		if _, hasExplicit := parent.Data().Live(); hasExplicit {
+			return false
+		}
+		if _, hasImplicit := implicitRoleLive(parent.Role()); hasImplicit {
+			return false
+		}
+	}
+	return false
+}
+
+// LiveRegionText returns the node's live-region announcement text, preferring Label over Value.
+func (n Node) LiveRegionText() (string, bool) {
+	if n.inheritsLiveFromTextBearingAncestor() {
+		return "", false
+	}
+	if label, ok := n.Label(); ok && label != "" {
+		return label, true
+	}
+	if value, ok := n.Value(); ok && value != "" {
+		return value, true
+	}
+	return "", false
+}
+
+// Live returns the node's live setting, honoring explicit settings, implicit live-region roles,
+// and ancestor inheritance, defaulting to off.
 func (n Node) Live() a11y.Live {
 	if live, ok := n.Data().Live(); ok {
+		return live
+	}
+	if live, ok := implicitRoleLive(n.Role()); ok {
+		if n.hasExplicitLiveOffAncestor() {
+			return a11y.LiveOff
+		}
 		return live
 	}
 	parent, ok := n.Parent()

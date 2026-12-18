@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -34,6 +35,62 @@ func (d *Div) A11yRole() (a11y.Role, bool) {
 // WriteA11yInfo writes the div's accessibility properties to node.
 func (d *Div) WriteA11yInfo(node *a11y.Node) {
 	d.interactivity.writeA11yInfo(node)
+	if d.interactivity.aria.label.IsSome() || d.interactivity.aria.value.IsSome() {
+		return
+	}
+	if !d.isLiveRegionForNode(node) {
+		return
+	}
+	if text := d.collectPlainChildText(); text != "" {
+		node.SetLabel(text)
+	}
+}
+
+func isLiveA11yRole(role a11y.Role) bool {
+	switch role {
+	case a11y.RoleAlert, a11y.RoleStatus, a11y.RoleLog:
+		return true
+	default:
+		return false
+	}
+}
+
+func (d *Div) isLiveRegionForNode(node *a11y.Node) bool {
+	if live, ok := d.interactivity.aria.live.Get(); ok {
+		return live != a11y.LiveOff
+	}
+	if role, ok := d.interactivity.overrideRole.Get(); ok {
+		return isLiveA11yRole(role)
+	}
+	return isLiveA11yRole(node.Role())
+}
+
+func (d *Div) collectPlainChildText() string {
+	var b strings.Builder
+	appendPlainChildText(d.children, &b)
+	return b.String()
+}
+
+func appendPlainChildText(children []AnyElement, b *strings.Builder) {
+	for i := range children {
+		if children[i].element == nil {
+			continue
+		}
+		switch inner := children[i].element.innerElement().(type) {
+		case SharedString:
+			if inner == "" {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(string(inner))
+		case *Div:
+			if _, hasRole := inner.A11yRole(); !hasRole {
+				appendPlainChildText(inner.children, b)
+			}
+		}
+	}
 }
 
 // ElementA11ySyntheticChildren adds the div's synthetic accessibility children with builder.
