@@ -1824,8 +1824,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
 								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-									element.Prepaint(window, cx)
-									return struct{}{}
+									return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+										element.Prepaint(window, cx)
+										return struct{}{}
+									})
 								})
 							})
 						})
@@ -1864,7 +1866,7 @@ func (w *Window) paintDeferredDraws(cx *App) {
 
 		paintStart := w.paintIndex()
 		var resumedTraps []int
-		if !deferredDraw.inert {
+		if !deferredDraw.inert && !deferredDraw.presentationOnly {
 			resumedTraps = w.nextFrame.enclosingFocusTraps(deferredDraw.parentNode)
 			for _, trapID := range resumedTraps {
 				w.nextFrame.tabStops.resumeTrap(trapID)
@@ -1877,8 +1879,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
 						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
 							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-								element.Paint(window, cx)
-								return struct{}{}
+								return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+									element.Paint(window, cx)
+									return struct{}{}
+								})
 							})
 						})
 					})
@@ -1962,6 +1966,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			paintRange:       draw.paintRange,
 			accessedEntities: maps.Clone(draw.accessedEntities),
 			inert:            draw.inert,
+			presentationOnly: draw.presentationOnly,
 		})
 	}
 }
@@ -2413,7 +2418,7 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 
 // WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
 func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
-	if active && !w.IsInert() {
+	if active && !w.IsInert() && !w.IsPresentationOnly() {
 		trapID := w.nextFrame.tabStops.beginTrap()
 		if nodeID, ok := w.nextFrame.dispatchTree.activeNodeID(); ok {
 			w.nextFrame.recordFocusTrap(nodeID, trapID)
@@ -2422,6 +2427,26 @@ func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
 		w.nextFrame.tabStops.endTrap()
 		return result
 	}
+	return f(w)
+}
+
+// IsPresentationOnly reports whether the element being drawn is inside a presentation-only scope.
+func (w *Window) IsPresentationOnly() bool {
+	return w.presentationOnlyDepth > 0
+}
+
+// WithPresentationOnly calls f in a presentation-only scope that keeps pointer interactions active
+// while skipping accessibility nodes, focus tracking, tab stops, keyboard listeners, and a11y actions.
+func (w *Window) WithPresentationOnly[R any](f func(window *Window) R) R {
+	return w.withPresentationOnly(true, f)
+}
+
+func (w *Window) withPresentationOnly[R any](presentationOnly bool, f func(window *Window) R) R {
+	if !presentationOnly {
+		return f(w)
+	}
+	w.presentationOnlyDepth++
+	defer func() { w.presentationOnlyDepth-- }()
 	return f(w)
 }
 
@@ -2447,6 +2472,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
 		inert:            w.IsInert(),
+		presentationOnly: w.IsPresentationOnly(),
 	})
 }
 
