@@ -153,6 +153,160 @@ func TestCheck_DoneSymbolAndCounts(t *testing.T) {
 	}
 }
 
+func TestCheck_StrictCountsAndMissingArea(t *testing.T) {
+	tests := []struct {
+		name    string
+		edits   map[string]string
+		wantMsg string
+	}{
+		{
+			name:    "item count over",
+			edits:   map[string]string{"docs/port/PARITY.md": strings.Replace(fixtureParity, "| 1 | 2 | 1 |", "| 1 | 1 | 1 |", 1)},
+			wantMsg: "item rows",
+		},
+		{
+			name:    "test count mismatch",
+			edits:   map[string]string{"docs/port/PARITY.md": strings.Replace(fixtureParity, "| 1 | 2 | 1 |", "| 1 | 2 | 0 |", 1)},
+			wantMsg: "test rows",
+		},
+		{
+			name:    "file count mismatch",
+			edits:   map[string]string{"docs/port/PARITY.md": strings.Replace(fixtureParity, "| 1 | 2 | 1 |", "| 2 | 2 | 1 |", 1)},
+			wantMsg: "file headings",
+		},
+		{
+			name: "area missing from section 2",
+			edits: map[string]string{
+				"docs/port/parity/ext-b.md": "# Parity: ext-b\n\nScope: ext-b. Milestone: M0.\n\n## src/b.rs\n\nGo target: `a.go`\n\n| Upstream item | Kind | Line | Cfg | Go symbol | Status |\n|---|---|---|---|---|---|\n| `Foo` | struct | 1 |  | `Foo` | done |\n",
+			},
+			wantMsg: "missing from PARITY.md section 2",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mustLoadRoot(t, newFixture(t, tt.edits))
+			rep, err := Check(m, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !hasProblem(rep.Problems, tt.wantMsg) {
+				t.Fatalf("want %q, got %v", tt.wantMsg, rep.Problems)
+			}
+		})
+	}
+}
+
+func TestCheck_DeviationsStrict(t *testing.T) {
+	unfoldedParity := strings.Replace(fixtureParity, "| D-NAME | `a` | x | y | z |\n", "", 1)
+	dupSec5Parity := strings.Replace(fixtureParity, "| D-NAME | `a` | x | y | z |", "| D-NAME | `a` | x | y | z |\n| D-NAME | `a` | x | y | z |", 1)
+	badSec5Parity := strings.Replace(fixtureParity, "| D-NAME | `a` | x | y | z |", "| D-NAME | `a` | x | y | z |\n| WEB-BAD | `a` | x | y | z |", 1)
+
+	tests := []struct {
+		name    string
+		edits   map[string]string
+		wantMsg string
+	}{
+		{
+			name:    "unfolded area deviation",
+			edits:   map[string]string{"docs/port/PARITY.md": unfoldedParity},
+			wantMsg: "not folded into PARITY.md section 5",
+		},
+		{
+			name:    "duplicate id in section 5",
+			edits:   map[string]string{"docs/port/PARITY.md": dupSec5Parity},
+			wantMsg: "duplicate deviation id \"D-NAME\" in PARITY.md section 5",
+		},
+		{
+			name:    "invalid prefix in section 5",
+			edits:   map[string]string{"docs/port/PARITY.md": badSec5Parity},
+			wantMsg: "invalid deviation id \"WEB-BAD\"",
+		},
+		{
+			name: "invalid prefix in area file",
+			edits: map[string]string{
+				"docs/port/parity/a.md": strings.Replace(fixtureArea, "| D-NAME | x | y | z |", "| D-NAME | x | y | z |\n| S-BAD | x | y | z |", 1),
+			},
+			wantMsg: "invalid deviation id \"S-BAD\"",
+		},
+		{
+			name: "limit id forbidden in area file",
+			edits: map[string]string{
+				"docs/port/parity/a.md": strings.Replace(fixtureArea, "| D-NAME | x | y | z |", "| D-NAME | x | y | z |\n| L-NEWLIMIT | x | y | z |", 1),
+			},
+			wantMsg: "may not be registered in an area file",
+		},
+		{
+			name: "duplicate id within area file",
+			edits: map[string]string{
+				"docs/port/parity/a.md": strings.Replace(fixtureArea, "| D-NAME | x | y | z |", "| D-NAME | x | y | z |\n| D-NAME | x2 | y2 | z2 |", 1),
+			},
+			wantMsg: "duplicate deviation id \"D-NAME\"",
+		},
+		{
+			name: "duplicate id across area files",
+			edits: map[string]string{
+				"docs/port/PARITY.md":   strings.Replace(fixtureParity, "| [parity/a.md](parity/a.md) | a | M0 | root | 1 | 2 | 1 |", "| [parity/a.md](parity/a.md) | a | M0 | root | 1 | 2 | 1 |\n| [parity/b.md](parity/b.md) | b | M0 | root | 0 | 0 | 0 |", 1),
+				"docs/port/parity/b.md": "# Parity: b\n\n## Deviations registered here\n\n| Id | Deviation | Upstream | Reason |\n|---|---|---|---|\n| D-NAME | dup | u | r |\n",
+			},
+			wantMsg: "duplicate deviation id \"D-NAME\"",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := mustLoadRoot(t, newFixture(t, tt.edits))
+			rep, err := Check(m, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !hasProblem(rep.Problems, tt.wantMsg) {
+				t.Fatalf("want %q, got %v", tt.wantMsg, rep.Problems)
+			}
+		})
+	}
+}
+
+func TestCheck_Section4PathsAndSection6Examples(t *testing.T) {
+	withSec4 := strings.Replace(fixtureParity, "## 5. Deviations and limits", `## 4. File map
+
+| Upstream file | LOC | Go file | Public items | Tests |
+|---|---|---|---|---|
+| `+"`src/a.rs`"+` | 10 | `+"`a.go`"+` | 2 | 1 |
+| `+"`src/missing.rs`"+` | 5 | `+"`does_not_exist.go`"+` | 0 | 0 |
+| `+"`src/skip.rs`"+` | 5 | `+"`-`"+` | 0 | 0 |
+
+## 5. Deviations and limits`, 1)
+
+	m := mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": withSec4}))
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `section 4 Go path "does_not_exist.go" does not exist`) {
+		t.Fatalf("want missing section 4 path, got %v", rep.Problems)
+	}
+
+	withSec6 := fixtureParity + `
+| Upstream | LOC | Go package | Notes | Status |
+|---|---|---|---|---|
+| ` + "`examples/a.rs`" + ` | 10 | ` + "`examples/a`" + ` |  | todo |
+| ` + "`examples/b.rs`" + ` | 10 | ` + "`examples/b`" + ` |  | done |
+`
+	m = mustLoadRoot(t, newFixture(t, map[string]string{
+		"docs/port/PARITY.md": withSec6,
+		"examples/a/main.go":  "package main\nfunc main() {}\n",
+	}))
+	rep, err = Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `section 6 example "examples/a" is marked todo but .go files exist`) {
+		t.Fatalf("want stale todo example, got %v", rep.Problems)
+	}
+	if !hasProblem(rep.Problems, `section 6 example "examples/b" is marked done but has no .go files`) {
+		t.Fatalf("want missing done example, got %v", rep.Problems)
+	}
+}
+
 func TestSymbolIn(t *testing.T) {
 	set := symsetFromSource(t, `package p
 type Foo struct{ Field int }
