@@ -803,7 +803,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 - M3-examples-c verify isolation: the system_notifications verify line under `dbus-run-session` still activates xdg-desktop-portal and inherits GNOME_KEYRING_CONTROL; verify.sh not changed.
 - WaylandConnection.WindowIdentifier `wayland:` prefix has no display-gated test (M2-exit handoff).
 - `PathBuilderFromSvg` is not exported; examples/painting replays lyon events (D-EXB-SVGINTO).
-- paritycheck (M3-exit): rescan skips headings of external crates (`<crate>-<x.y.z>/...`), proptest rows and descriptive row names when checking that rows are still declared; lint exempts `_test.go` from the LockOSThread rule, allowlists internal/linux/wl/display.go and platform/macos/system_notifications.go, and allows cgo under examples/ios_ios. Revisit in M4-exit.
+- paritycheck (M3-exit): resolved — rescan now reports explicit skip-count warnings for external crate headings, proptest rows, and descriptive row names; lint removes the blanket `_test.go` `LockOSThread` skip and records all cgo and `LockOSThread` exemptions (including the four test files, `internal/linux/wl/display.go`, `platform/macos/system_notifications.go`, and `examples/ios_ios`) in a single reason-annotated exemption map in `internal/cmd/paritycheck/matrix/lint.go` with visible reporting.
 - internal/cmd/shoot builds on Windows/js only as a stub that exits 1 (main_unsupported.go) so the cross-vets pass.
 
 ### M4-ios-app

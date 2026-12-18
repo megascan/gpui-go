@@ -18,24 +18,69 @@ type Row struct {
 	Status  string
 }
 
+type AreaHeading struct {
+	Name    string
+	Line    int
+	Targets []string
+}
+
+type Deviation struct {
+	ID   string
+	File string
+	Line int
+}
+
 type Area struct {
 	Name       string
 	File       string
 	Rows       []Row
+	Headings   []AreaHeading
 	Deviations map[string]int
+	AllDevs    []Deviation
 }
 
 type Expect struct {
+	Files int
 	Items int
 	Tests int
+	Line  int
+}
+
+type FileMapRow struct {
+	Area     string
+	Line     int
+	Upstream string
+	GoFile   string
+	Items    int
+	Tests    int
+}
+
+type ExampleRow struct {
+	Line     int
+	Upstream string
+	GoPkg    string
+	Status   string
+}
+
+type ExternalRow struct {
+	Line       int
+	Dependency string
+	GoPkg      string
+	AreaFile   string
+	RawArea    string
 }
 
 type Matrix struct {
-	Root       string
-	Areas      []*Area
-	Expect     map[string]Expect
-	Registered map[string]int
-	Styled     map[string]bool
+	Root         string
+	Areas        []*Area
+	Expect       map[string]Expect
+	FileMap      map[string][]FileMapRow
+	Examples     []ExampleRow
+	External     []ExternalRow
+	ExternalArea map[string]int
+	Registered   map[string]int
+	Section5Devs []Deviation
+	Styled       map[string]bool
 }
 
 type Problem struct {
@@ -64,9 +109,13 @@ func (m *Matrix) Area(name string) *Area {
 	return nil
 }
 
-func (m *Matrix) IsRegistered(id string) bool {
+func (m *Matrix) IsFolded(id string) bool {
 	_, ok := m.Registered[id]
-	if ok {
+	return ok
+}
+
+func (m *Matrix) IsRegistered(id string) bool {
+	if m.IsFolded(id) {
 		return true
 	}
 	for _, a := range m.Areas {

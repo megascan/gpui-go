@@ -22,7 +22,14 @@ const (
 var idPattern = regexp.MustCompile(`^[LD]-[A-Z0-9][A-Z0-9-]*$`)
 
 func Load(root string) (*Matrix, error) {
-	m := &Matrix{Root: root, Expect: map[string]Expect{}, Registered: map[string]int{}, Styled: map[string]bool{}}
+	m := &Matrix{
+		Root:         root,
+		Expect:       map[string]Expect{},
+		FileMap:      map[string][]FileMapRow{},
+		ExternalArea: map[string]int{},
+		Registered:   map[string]int{},
+		Styled:       map[string]bool{},
+	}
 	parity, err := readLines(filepath.Join(root, ParityFile))
 	if err != nil {
 		return nil, err
@@ -80,12 +87,34 @@ func linkTarget(cell string) string {
 	return rest[:end]
 }
 
+func parseExternalArea(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "-" || strings.HasPrefix(trimmed, "rows in ") {
+		return ""
+	}
+	target := linkTarget(trimmed)
+	if target == "" {
+		target = firstTicked(trimmed)
+	}
+	if !strings.HasPrefix(target, "parity/") || !strings.HasSuffix(target, ".md") {
+		return ""
+	}
+	return strings.TrimSuffix(path.Base(target), ".md")
+}
+
 func parseParity(m *Matrix, lines []string) error {
 	section := ""
+	subsection := ""
 	var header []string
 	for i, line := range lines {
 		if strings.HasPrefix(line, "## ") {
 			section = strings.TrimPrefix(line, "## ")
+			subsection = ""
+			header = nil
+			continue
+		}
+		if strings.HasPrefix(line, "### ") {
+			subsection = strings.TrimSpace(strings.TrimPrefix(line, "### "))
 			header = nil
 			continue
 		}
@@ -98,8 +127,8 @@ func parseParity(m *Matrix, lines []string) error {
 		case strings.HasPrefix(section, "2. "):
 			if header == nil {
 				if len(cells) > 0 && cells[0] == "Area file" {
-					if indexOf(cells, "Public items") < 0 || indexOf(cells, "Tests") < 0 {
-						return fmt.Errorf("line %d: section 2 header lacks Public items or Tests", i+1)
+					if indexOf(cells, "Files") < 0 || indexOf(cells, "Public items") < 0 || indexOf(cells, "Tests") < 0 {
+						return fmt.Errorf("line %d: section 2 header lacks Files, Public items or Tests", i+1)
 					}
 					header = cells
 				}
@@ -115,6 +144,10 @@ func parseParity(m *Matrix, lines []string) error {
 			if file == "" {
 				continue
 			}
+			files, err := atoiCell(cells[indexOf(header, "Files")])
+			if err != nil {
+				return fmt.Errorf("line %d: %w", i+1, err)
+			}
 			items, err := atoiCell(cells[indexOf(header, "Public items")])
 			if err != nil {
 				return fmt.Errorf("line %d: %w", i+1, err)
@@ -124,14 +157,111 @@ func parseParity(m *Matrix, lines []string) error {
 				return fmt.Errorf("line %d: %w", i+1, err)
 			}
 			name := strings.TrimSuffix(path.Base(file), ".md")
-			m.Expect[name] = Expect{Items: items, Tests: tests}
+			m.Expect[name] = Expect{Files: files, Items: items, Tests: tests, Line: i + 1}
+		case strings.HasPrefix(section, "4. "):
+			if subsection == "" {
+				continue
+			}
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Upstream file" {
+					if indexOf(cells, "Go file") < 0 || indexOf(cells, "Public items") < 0 || indexOf(cells, "Tests") < 0 {
+						return fmt.Errorf("line %d: section 4 header lacks Go file, Public items or Tests", i+1)
+					}
+					header = cells
+				}
+				continue
+			}
+			if isSeparator(cells) {
+				continue
+			}
+			if len(cells) != len(header) {
+				return fmt.Errorf("line %d: section 4 row has %d cells, want %d", i+1, len(cells), len(header))
+			}
+			items, err := atoiCell(cells[indexOf(header, "Public items")])
+			if err != nil {
+				return fmt.Errorf("line %d: %w", i+1, err)
+			}
+			tests, err := atoiCell(cells[indexOf(header, "Tests")])
+			if err != nil {
+				return fmt.Errorf("line %d: %w", i+1, err)
+			}
+			m.FileMap[subsection] = append(m.FileMap[subsection], FileMapRow{
+				Area:     subsection,
+				Line:     i + 1,
+				Upstream: unticks(cells[0]),
+				GoFile:   cells[indexOf(header, "Go file")],
+				Items:    items,
+				Tests:    tests,
+			})
 		case strings.HasPrefix(section, "5. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Id" {
+					header = cells
+				}
+				continue
+			}
 			if isSeparator(cells) || len(cells) == 0 {
 				continue
 			}
 			id := unticks(cells[0])
+			if id == "" {
+				continue
+			}
+			m.Section5Devs = append(m.Section5Devs, Deviation{ID: id, File: ParityFile, Line: i + 1})
 			if idPattern.MatchString(id) {
-				m.Registered[id] = i + 1
+				if _, exists := m.Registered[id]; !exists {
+					m.Registered[id] = i + 1
+				}
+			}
+		case strings.HasPrefix(section, "6. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Upstream" {
+					if indexOf(cells, "Go package") < 0 || indexOf(cells, "Status") < 0 {
+						return fmt.Errorf("line %d: section 6 header lacks Go package or Status", i+1)
+					}
+					header = cells
+				}
+				continue
+			}
+			if isSeparator(cells) {
+				continue
+			}
+			if len(cells) != len(header) {
+				return fmt.Errorf("line %d: section 6 row has %d cells, want %d", i+1, len(cells), len(header))
+			}
+			m.Examples = append(m.Examples, ExampleRow{
+				Line:     i + 1,
+				Upstream: unticks(cells[0]),
+				GoPkg:    unticks(cells[indexOf(header, "Go package")]),
+				Status:   unticks(cells[indexOf(header, "Status")]),
+			})
+		case strings.HasPrefix(section, "7. "):
+			if header == nil {
+				if len(cells) > 0 && cells[0] == "Dependency" {
+					if indexOf(cells, "Go package") < 0 || indexOf(cells, "Area file to create") < 0 {
+						return fmt.Errorf("line %d: section 7 header lacks Go package or Area file to create", i+1)
+					}
+					header = cells
+				}
+				continue
+			}
+			if isSeparator(cells) {
+				continue
+			}
+			if len(cells) != len(header) {
+				return fmt.Errorf("line %d: section 7 row has %d cells, want %d", i+1, len(cells), len(header))
+			}
+			rawArea := cells[indexOf(header, "Area file to create")]
+			areaName := parseExternalArea(rawArea)
+			m.External = append(m.External, ExternalRow{
+				Line:       i + 1,
+				Dependency: unticks(cells[0]),
+				GoPkg:      unticks(cells[indexOf(header, "Go package")]),
+				AreaFile:   areaName,
+				RawArea:    rawArea,
+			})
+			if areaName != "" {
+				m.ExternalArea[areaName] = i + 1
 			}
 		}
 	}
@@ -170,6 +300,7 @@ func loadArea(p string) (*Area, error) {
 	}
 	a := &Area{Name: name, File: filepath.ToSlash(filepath.Join(ParityDir, filepath.Base(p))), Deviations: map[string]int{}}
 	var heading, target string
+	headingIdx := -1
 	inDev := false
 	var header []string
 	kind := 0
@@ -185,14 +316,22 @@ func loadArea(p string) (*Area, error) {
 			title := strings.TrimPrefix(line, "## ")
 			inDev = title == "Deviations registered here"
 			heading, target = "", ""
+			headingIdx = -1
 			if !inDev {
 				heading = title
+				a.Headings = append(a.Headings, AreaHeading{Name: title, Line: lineNo})
+				headingIdx = len(a.Headings) - 1
 			}
 			header, kind = nil, none
 			continue
 		}
 		if strings.HasPrefix(line, "Go target:") {
 			target = parseTarget(line)
+			if headingIdx >= 0 {
+				if tok := firstTicked(strings.TrimPrefix(line, "Go target:")); tok != "" {
+					a.Headings[headingIdx].Targets = append(a.Headings[headingIdx].Targets, tok)
+				}
+			}
 			continue
 		}
 		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
@@ -222,7 +361,10 @@ func loadArea(p string) (*Area, error) {
 		}
 		if kind == devs {
 			if id := unticks(cells[0]); id != "" {
-				a.Deviations[id] = lineNo
+				a.AllDevs = append(a.AllDevs, Deviation{ID: id, File: a.File, Line: lineNo})
+				if _, exists := a.Deviations[id]; !exists {
+					a.Deviations[id] = lineNo
+				}
 			}
 			continue
 		}
