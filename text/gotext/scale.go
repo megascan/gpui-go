@@ -78,10 +78,30 @@ func (l swashOutlineLayer) path() zeno.PointsCommands {
 	return zeno.PointsCommands{Points: l.points, Verbs: l.verbs}
 }
 
+const (
+	maxOutlinePoints         = 65536
+	maxOutlineVerbs          = 65536
+	maxRetainedOutlinePoints = 4096
+	maxRetainedOutlineVerbs  = 4096
+	maxRetainedOutlineLayers = 64
+)
+
 func (o *swashOutline) clear() {
-	o.points = o.points[:0]
-	o.verbs = o.verbs[:0]
-	o.layers = o.layers[:0]
+	if cap(o.points) > maxRetainedOutlinePoints {
+		o.points = nil
+	} else {
+		o.points = o.points[:0]
+	}
+	if cap(o.verbs) > maxRetainedOutlineVerbs {
+		o.verbs = nil
+	} else {
+		o.verbs = o.verbs[:0]
+	}
+	if cap(o.layers) > maxRetainedOutlineLayers {
+		o.layers = nil
+	} else {
+		o.layers = o.layers[:0]
+	}
 }
 
 func (o *swashOutline) len() int { return len(o.layers) }
@@ -169,12 +189,56 @@ func (s *swashScaler) scaleOutline(glyphID uint16) bool {
 	return s.scaleOutlineImpl(glyphID, 0, false)
 }
 
+func outlineSegmentBudget(segments []ot.Segment, hasOpenSubpath bool, maxPoints, maxVerbs int) bool {
+	points, verbs := 0, 0
+	open := hasOpenSubpath
+	for _, seg := range segments {
+		switch seg.Op {
+		case ot.SegmentOpMoveTo:
+			if open {
+				verbs++
+			}
+			points++
+			verbs++
+			open = true
+		case ot.SegmentOpLineTo:
+			points++
+			verbs++
+			open = true
+		case ot.SegmentOpQuadTo:
+			points += 2
+			verbs++
+			open = true
+		case ot.SegmentOpCubeTo:
+			points += 3
+			verbs++
+			open = true
+		}
+		if points > maxPoints || verbs > maxVerbs {
+			return false
+		}
+	}
+	if open {
+		verbs++
+	}
+	return points <= maxPoints && verbs <= maxVerbs
+}
+
 func (s *swashScaler) scaleOutlineImpl(glyphID uint16, colorIndex uint16, hasColorIndex bool) bool {
 	data, ok := s.face.GlyphDataOutline(font.GID(glyphID))
 	if !ok {
 		return false
 	}
 	o := &s.cx.outline
+	if len(o.points) > maxOutlinePoints || len(o.verbs) > maxOutlineVerbs {
+		o.clear()
+		return false
+	}
+	hasOpenSubpath := len(o.verbs) > 0 && o.verbs[len(o.verbs)-1] != zeno.VerbClose
+	if !outlineSegmentBudget(data.Segments, hasOpenSubpath, maxOutlinePoints-len(o.points), maxOutlineVerbs-len(o.verbs)) {
+		o.clear()
+		return false
+	}
 	o.beginLayer(colorIndex, hasColorIndex)
 	pt := func(p ot.SegmentPoint) zeno.Point {
 		return zeno.NewVector(p.X*s.scale, p.Y*s.scale)
@@ -206,16 +270,18 @@ func (s *swashScaler) scaleColorOutlineImpl(glyphID uint16) bool {
 		return false
 	}
 	layers, ok := s.font.color.layers(glyphID)
-	if !ok {
+	if !ok || layers.len > maxColorGlyphLayers {
 		return false
 	}
 	s.cx.outline.clear()
 	for i := uint16(0); i < layers.len; i++ {
 		layer, ok := layers.get(i)
 		if !ok {
+			s.cx.outline.clear()
 			return false
 		}
 		if !s.scaleOutlineImpl(layer.glyphID, layer.colorIndex, layer.hasColorIndex) {
+			s.cx.outline.clear()
 			return false
 		}
 	}
@@ -341,6 +407,7 @@ func newSwashRender(sources []swashSourceEntry) swashRender {
 }
 
 func (r *swashRender) renderInto(scaler *swashScaler, glyphID uint16, image *swashImage) bool {
+	defer scaler.cx.outline.clear()
 	for _, entry := range r.sources {
 		switch entry.source {
 		case swashSourceOutline:
