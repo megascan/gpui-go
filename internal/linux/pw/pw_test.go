@@ -158,7 +158,7 @@ func TestPw_StreamConnectsToDaemon(t *testing.T) {
 	defer ml.Destroy()
 	ctx, err := NewContext(ml.Loop())
 	if err != nil {
-		t.Fatal(err)
+		t.Skipf("no PipeWire context/daemon: %v", err)
 	}
 	defer ctx.Destroy()
 	core, err := ctx.Connect(nil)
