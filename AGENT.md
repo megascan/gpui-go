@@ -16,7 +16,7 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 ## Rules (short form of STAGES.md Shared decisions)
 - Port, don't redesign: upstream names, order of operations, constants, panic messages. Only DESIGN 5.1-5.7 re-expressions. One upstream file -> one Go file (listed exceptions only).
 - References read-only: `_ref/<crate>/`, `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/<crate>-<ver>/`, `_ext/taffy`.
-- Edit only your stage's owned paths. Root package `gpui`: one writer at a time; forward refs in `stubs.go` (`panic("gpui: unimplemented <symbol>")`). Bugs elsewhere: repro in own paths + `docs/port/handoff/<stage>.md`.
+- Edit only your stage's owned paths. Root package `gpui`: one writer at a time. Bugs elsewhere: repro in own paths + `docs/port/handoff/<stage>.md`.
 - Only M0-bootstrap and exit/CI stages edit AGENT.md, TECH_DEBT.md, docs/port/PARITY.md, docs/port/OWNER-CHECKS.md, ci.yml. Others write `docs/port/{debt,handoff,owner-checks}/<stage>.md`, and `docs/port/status/<stage>.done` on completion.
 - Parity rows: `todo|done|dev:<id>|n/a:<id>|blocked:<stage>`; edit row by row with the code; new ids in the area file's `## Deviations registered here`. `go run ./internal/cmd/paritycheck -area <a> ...` must pass.
 - API shape: generic methods on concrete types, free generic funcs over sealed AppContext; `R` suffix for value-returning closures; `(T, error)`; `(T, bool)` / `gpui.Option[T]`; iter.Seq; enums `type X uint8`; TypeId -> reflect.Type. Elements: `Element[RL, PP]`, self-typed mixins, no `any`.
@@ -47,7 +47,6 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 
 ## State after M0-exit
 - Headless core complete: root package, scheduler, sumtree, collections, gpuiutil, refineable, a11y, jsonschema, internal/{taffy,lyon,etagere}. M0 parity rows are done / dev / n/a or `blocked:<M3 stage>` (profiler journal/hang, bench context, root capture, inspector reflection).
-- `stubs.go` holds only profiler-hang, journal, debug-overlay and visual-test symbols; M3-root-capture deletes it.
 - Window teardown: `Window.drop` (window_paint.go) releases root, prompt, both frames (element states via `dropElementState`, tooltip requests, input handlers, tab stops), the platform input handler and the a11y channels; app.go calls it on window removal and `Shutdown`, test teardown via `releaseAppWindows`. Tests need no manual root/drag release helpers.
 - `SetTooltip` takes ownership of the tooltip view (callers pass a clone). Element state types that own handles implement `dropElementState()`.
 - Test teardown order: release contexts, `DrainTasks`, then leak report (testing.go).
