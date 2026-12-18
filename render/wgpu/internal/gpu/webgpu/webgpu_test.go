@@ -151,11 +151,23 @@ func TestSurface_ValidateSurfaceConfiguration(t *testing.T) {
 			c.ViewFormats = []gpu.TextureFormat{gpu.TextureFormatBgra8UnormSrgb}
 		}, true},
 		{"incompatible view format", func(c *gpu.SurfaceConfiguration) { c.ViewFormats = []gpu.TextureFormat{gpu.TextureFormatRgba8Unorm} }, false},
+		{"undefined view format", func(c *gpu.SurfaceConfiguration) { c.ViewFormats = []gpu.TextureFormat{gpu.TextureFormatUndefined} }, false},
+		{"empty usage", func(c *gpu.SurfaceConfiguration) { c.Usage = 0 }, false},
+		{"transient attachment usage", func(c *gpu.SurfaceConfiguration) {
+			c.Usage = gpu.TextureUsagesRenderAttachment | gpu.TextureUsagesTransientAttachment
+		}, false},
+		{"unknown usage bit", func(c *gpu.SurfaceConfiguration) {
+			c.Usage = gpu.TextureUsagesRenderAttachment | gpu.TextureUsages(1<<30)
+		}, false},
+		{"unsupported usage", func(c *gpu.SurfaceConfiguration) { c.Usage = gpu.TextureUsagesCopySrc }, false},
 		{"too large", func(c *gpu.SurfaceConfiguration) { c.Width = 4097 }, false},
 		{"unsupported present mode", func(c *gpu.SurfaceConfiguration) { c.PresentMode = gpu.PresentModeMailbox }, false},
 		{"unsupported format", func(c *gpu.SurfaceConfiguration) { c.Format = gpu.TextureFormatRgba8Unorm }, false},
 		{"unsupported alpha mode", func(c *gpu.SurfaceConfiguration) { c.AlphaMode = gpu.CompositeAlphaModePreMultiplied }, false},
 		{"zero area", func(c *gpu.SurfaceConfiguration) { c.Height = 0 }, false},
+	}
+	if err := validateSurfaceConfiguration(nil, caps, 4096); err == nil {
+		t.Errorf("nil config: err = nil, want error")
 	}
 	for _, tc := range cases {
 		config := valid()
@@ -164,5 +176,86 @@ func TestSurface_ValidateSurfaceConfiguration(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Errorf("%s: err = %v, want ok=%v", tc.name, err, tc.ok)
 		}
+	}
+}
+
+func TestSurface_ConfigureReportsInvalidUsageToErrorScope(t *testing.T) {
+	device, _ := testDevice(t)
+	var uncaptured []string
+	device.OnUncapturedError(func(err *gpu.Error) { uncaptured = append(uncaptured, err.Message) })
+
+	surf := &surface{}
+	for _, tc := range []struct {
+		name  string
+		usage gpu.TextureUsages
+	}{
+		{"empty usage", 0},
+		{"transient attachment", gpu.TextureUsagesRenderAttachment | gpu.TextureUsagesTransientAttachment},
+		{"unknown usage bit", gpu.TextureUsagesRenderAttachment | gpu.TextureUsages(1<<30)},
+	} {
+		device.PushErrorScope(gpu.ErrorFilterValidation)
+		surf.Configure(device, &gpu.SurfaceConfiguration{
+			Usage:       tc.usage,
+			Format:      gpu.TextureFormatBgra8Unorm,
+			Width:       100,
+			Height:      100,
+			PresentMode: gpu.PresentModeFifo,
+			AlphaMode:   gpu.CompositeAlphaModeOpaque,
+		})
+		if err := device.PopErrorScope(); err == nil {
+			t.Errorf("%s: expected validation error in scope", tc.name)
+		}
+	}
+	if len(uncaptured) != 0 {
+		t.Fatalf("scoped errors leaked: %v", uncaptured)
+	}
+}
+
+func TestQueue_SubmitRejectsInvalidReusedAndDuplicateCommandBuffers(t *testing.T) {
+	device, queue := testDevice(t)
+	var uncaptured []string
+	device.OnUncapturedError(func(err *gpu.Error) { uncaptured = append(uncaptured, err.Message) })
+
+	device.PushErrorScope(gpu.ErrorFilterValidation)
+	queue.Submit(nil)
+	if err := device.PopErrorScope(); err == nil {
+		t.Fatal("nil command buffer should report validation error")
+	}
+
+	released := device.CreateCommandEncoder(nil).Finish()
+	released.Release()
+	device.PushErrorScope(gpu.ErrorFilterValidation)
+	queue.Submit(released)
+	if err := device.PopErrorScope(); err == nil {
+		t.Fatal("released command buffer should report validation error")
+	}
+
+	dup := device.CreateCommandEncoder(nil).Finish()
+	device.PushErrorScope(gpu.ErrorFilterValidation)
+	queue.Submit(dup, dup)
+	if err := device.PopErrorScope(); err == nil {
+		t.Fatal("duplicate command buffer should report validation error")
+	}
+	dup.Release()
+
+	reused := device.CreateCommandEncoder(nil).Finish()
+	queue.Submit(reused)
+	device.PushErrorScope(gpu.ErrorFilterValidation)
+	queue.Submit(reused)
+	if err := device.PopErrorScope(); err == nil {
+		t.Fatal("reused command buffer should report validation error")
+	}
+
+	otherDevice, _ := testDevice(t)
+	foreign := otherDevice.CreateCommandEncoder(nil).Finish()
+	device.PushErrorScope(gpu.ErrorFilterValidation)
+	queue.Submit(foreign)
+	if err := device.PopErrorScope(); err == nil {
+		t.Fatal("command buffer from another device should report validation error")
+	}
+	foreign.Release()
+
+	if len(uncaptured) != 0 {
+		t.Fatalf("scoped errors leaked: %v", uncaptured)
 	}
 }
