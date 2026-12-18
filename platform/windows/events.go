@@ -1261,12 +1261,18 @@ func (w *WindowsWindowInner) handleDeviceLost(lparam win32.LPARAM) msgResult {
 	if lparam == 0 {
 		return unhandled
 	}
-	devices := lparamPtr[DirectXDevices](lparam)
+	w.handleDeviceLostDevices(lparamPtr[DirectXDevices](lparam))
+	return handled(0)
+}
+
+func (w *WindowsWindowInner) handleDeviceLostDevices(devices *DirectXDevices) {
+	if w == nil || w.state.rendererDestroyed || w.state.renderer == nil {
+		return
+	}
 	if err := w.state.renderer.HandleDeviceLost(devices); err != nil {
 		panic(fmt.Sprintf("Device lost: %v", err))
 	}
 	w.state.forceRenderPending = true
-	return handled(0)
 }
 
 func (w *WindowsWindowInner) handleDmPointerHitTest(wparam win32.WPARAM) msgResult {
