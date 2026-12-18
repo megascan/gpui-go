@@ -10,7 +10,7 @@ require (
 	github.com/jezek/xgb v1.3.1
 	github.com/jezek/xgbutil v0.0.0-20260124183602-9fd151d6a51a
 	github.com/oliverbestmann/webgpu v1.38.1
-	github.com/xo/okage v0.20.1
+	github.com/xo/okage v0.24.2
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 )
