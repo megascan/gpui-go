@@ -3,6 +3,8 @@ package gpui
 import (
 	"testing"
 	"time"
+
+	"github.com/megascan/gpui-go/a11y"
 )
 
 type presenceTestView struct {
@@ -167,5 +169,131 @@ func TestPresence_ReduceMotionSkipsAnimations(t *testing.T) {
 	f.set(false)
 	if f.painted() {
 		t.Fatal("element painted after removal with reduced motion")
+	}
+}
+
+type presenceA11yReplacementView struct {
+	present          bool
+	showReplacement  bool
+	deferred         bool
+	exitingSynthetic int
+	exitingFocus     FocusHandle
+	replacementFocus FocusHandle
+}
+
+func (v *presenceA11yReplacementView) Drop(*App) {
+	v.exitingFocus.Release()
+	v.replacementFocus.Release()
+}
+
+func (v *presenceA11yReplacementView) Render(_ *Window, _ *Context[presenceA11yReplacementView]) IntoElement {
+	presence := NewPresence("slot", v.present, func(state PresenceState) IntoElement {
+		panel := NewDiv().
+			ID("panel").
+			W(Px(100)).
+			H(Px(40)).
+			Opacity(state.Visibility).
+			Role(a11y.RoleButton).
+			AriaLabel("exiting-panel").
+			TrackFocus(v.exitingFocus).
+			OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}).
+			A11ySyntheticChildren(func(builder *A11ySubtreeBuilder) {
+				v.exitingSynthetic++
+				node := a11y.NewNode(a11y.RoleLabel)
+				node.SetLabel("exiting-synthetic")
+				builder.PushChild(builder.SyntheticNodeID("syn"), node)
+			})
+		if v.deferred {
+			return NewDeferred(panel)
+		}
+		return panel
+	}).Enter(NewAnimation(100 * time.Millisecond)).Exit(NewAnimation(100 * time.Millisecond))
+
+	root := NewDiv().SizeFull().Child(presence)
+	if v.showReplacement {
+		replacement := NewDiv().
+			ID("slot").
+			Child(
+				NewDiv().
+					ID("panel").
+					W(Px(100)).
+					H(Px(40)).
+					Role(a11y.RoleButton).
+					AriaLabel("active-panel").
+					TrackFocus(v.replacementFocus),
+			)
+		root = root.Child(replacement)
+	}
+	return root
+}
+
+func TestPresence_ExitingWithSameElementIDReplacementSkipsA11y(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "deferred"}[deferred], func(t *testing.T) {
+			cx := TestAppContextSingle()
+			defer cx.Close()
+
+			var view *presenceA11yReplacementView
+			winHandle := cx.AddWindow(func(_ *Window, cx *Context[presenceA11yReplacementView]) *presenceA11yReplacementView {
+				view = &presenceA11yReplacementView{
+					present:          true,
+					deferred:         deferred,
+					exitingFocus:     cx.FocusHandle().WithTabStop(true),
+					replacementFocus: cx.FocusHandle().WithTabStop(true),
+				}
+				return view
+			})
+			win := winHandle.AnyWindowHandle
+
+			var tw *TestWindow
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				tw = window.platformWindow.(*TestWindow)
+				tw.ActivateA11y()
+			})
+			divTestDraw(cx, win)
+			cx.dispatcher.AdvanceClock(150 * time.Millisecond)
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+
+			if view.exitingSynthetic == 0 {
+				t.Fatalf("deferred=%v: expected synthetic children while present", deferred)
+			}
+
+			syntheticBeforeExit := view.exitingSynthetic
+			view.present = false
+			view.showReplacement = true
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+			cx.dispatcher.AdvanceClock(40 * time.Millisecond)
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+
+			if view.exitingSynthetic != syntheticBeforeExit {
+				t.Fatalf("deferred=%v: exiting synthetic children ran during exit (%d -> %d)", deferred, syntheticBeforeExit, view.exitingSynthetic)
+			}
+
+			update, ok := tw.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatalf("deferred=%v: expected a11y tree update", deferred)
+			}
+			var labels []string
+			for _, entry := range update.Nodes {
+				if entry.ID == rootNodeID {
+					continue
+				}
+				if label, ok := entry.Node.Label(); ok {
+					labels = append(labels, label)
+				}
+			}
+			if len(labels) != 1 || labels[0] != "active-panel" {
+				t.Fatalf("deferred=%v: a11y nodes = %v, want only [active-panel]", deferred, labels)
+			}
+
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				if len(window.a11y.actionListeners) != 0 {
+					t.Fatalf("deferred=%v: exiting element registered a11y actionListeners: %v", deferred, window.a11y.actionListeners)
+				}
+			})
+		})
 	}
 }
