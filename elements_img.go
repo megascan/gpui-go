@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -306,6 +307,25 @@ func (i *Img) ElementID() (ElementID, bool) {
 // SourceLocation returns where the element was created.
 func (i *Img) SourceLocation() *SourceLocation {
 	return i.interactivity.SourceLocation()
+}
+
+// A11yRole returns the image's accessible role, defaulting to RoleImage when labeled.
+func (i *Img) A11yRole() (a11y.Role, bool) {
+	if role, ok := i.interactivity.overrideRole.Get(); ok {
+		if role == a11y.RoleGenericContainer {
+			return 0, false
+		}
+		return role, true
+	}
+	if label, ok := i.interactivity.aria.label.Get(); ok && label != "" {
+		return a11y.RoleImage, true
+	}
+	return 0, false
+}
+
+// WriteA11yInfo writes the image's accessibility properties to node.
+func (i *Img) WriteA11yInfo(node *a11y.Node) {
+	i.interactivity.writeA11yInfo(node)
 }
 
 func (i *Img) currentImageCache(window *Window) Option[AnyImageCache] {
