@@ -29,17 +29,20 @@ type IosPlatform struct {
 var _ gpui.Platform = (*IosPlatform)(nil)
 
 type iosPlatformState struct {
-	application              *IosApplicationState
-	backgroundExecutor       gpui.BackgroundExecutor
-	foregroundExecutor       gpui.ForegroundExecutor
-	textSystem               gpui.PlatformTextSystem
-	thermalObserver          *apple.ProcessInfoObserver
-	powerModeObserver        *apple.ProcessInfoObserver
-	displayObservers         []*objc.Retained
-	displayTask              *gpui.Task[struct{}]
-	displaysChangedCallback  callbackSlot[func()]
-	closed                   bool
-	notificationCenterHandle *objc.Retained
+	application                *IosApplicationState
+	backgroundExecutor         gpui.BackgroundExecutor
+	foregroundExecutor         gpui.ForegroundExecutor
+	textSystem                 gpui.PlatformTextSystem
+	thermalObserver            *apple.ProcessInfoObserver
+	powerModeObserver          *apple.ProcessInfoObserver
+	displayObservers           []*objc.Retained
+	displayTask                *gpui.Task[struct{}]
+	displaysChangedCallback    callbackSlot[func()]
+	reduceMotionObserver       *objc.Retained
+	reduceMotionTask           *gpui.Task[struct{}]
+	reduceMotionChangeCallback callbackSlot[func()]
+	closed                     bool
+	notificationCenterHandle   *objc.Retained
 }
 
 // NewIosPlatform creates the iOS platform.
@@ -81,6 +84,38 @@ func NewIosPlatform() *IosPlatform {
 			}
 			if state := weakState.Value(); state != nil {
 				state.displaysChangedCallback.with(func(callback *func()) { (*callback)() })
+			}
+		}
+		return struct{}{}, nil
+	})
+	reduceMotionSender, reduceMotionReceiver := scheduler.Chan[struct{}](0)
+	reduceMotionBlock := objc.NewBlock(func(_ objc.Block, _ objc.ID) {
+		if reduceMotionSender.TrySend(struct{}{}) != nil {
+			slog.Debug("reduce motion observer stopped before notification delivery")
+		}
+	})
+	reduceMotionObserver := objc.Send[objc.ID](
+		center.ID(),
+		objc.Sel("addObserverForName:object:queue:usingBlock:"),
+		uikit.UIAccessibilityReduceMotionStatusDidChangeNotification(),
+		objc.Nil,
+		objc.Nil,
+		reduceMotionBlock,
+	)
+	state.reduceMotionObserver = objc.RetainObject(reduceMotionObserver)
+	reduceMotionBlock.Release()
+	state.reduceMotionTask = state.foregroundExecutor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+		defer reduceMotionReceiver.Close()
+		for {
+			if _, ok := reduceMotionReceiver.Recv(s); !ok {
+				break
+			}
+			if state := weakState.Value(); state != nil {
+				state.reduceMotionChangeCallback.with(func(callback *func()) {
+					if *callback != nil {
+						(*callback)()
+					}
+				})
 			}
 		}
 		return struct{}{}, nil
@@ -438,6 +473,16 @@ func (p *IosPlatform) DeleteCredentials(url string) *gpui.Task[struct{}] {
 // OnKeyboardLayoutChange does nothing on iOS.
 func (p *IosPlatform) OnKeyboardLayoutChange(callback func()) {}
 
+// ReduceMotion reports whether iOS Reduce Motion is enabled.
+func (p *IosPlatform) ReduceMotion() bool {
+	return uikit.UIAccessibilityIsReduceMotionEnabled()
+}
+
+// OnReduceMotionChange registers the callback run when iOS Reduce Motion changes.
+func (p *IosPlatform) OnReduceMotionChange(callback func()) {
+	p.state.reduceMotionChangeCallback.set(callback)
+}
+
 // ThermalState returns the system's thermal state.
 func (p *IosPlatform) ThermalState() gpui.ThermalState {
 	return apple.ThermalState()
@@ -480,8 +525,9 @@ func (p *IosPlatform) KeyboardMapper() gpui.PlatformKeyboardMapper {
 	return gpui.DummyKeyboardMapper{}
 }
 
-// Close removes the screen observers, cancels the display task, closes the process-info observers
-// and stops the display link. It is the platform state's drop and is idempotent.
+// Close removes the screen and reduce-motion observers, cancels their delivery tasks, closes the
+// process-info observers and stops the display link. It is the platform state's drop and is
+// idempotent.
 func (p *IosPlatform) Close() {
 	state := p.state
 	if state.closed {
@@ -493,8 +539,16 @@ func (p *IosPlatform) Close() {
 		observer.Release()
 	}
 	state.displayObservers = nil
+	if state.reduceMotionObserver != nil {
+		objc.SendVoid(state.notificationCenterHandle.ID(), objc.Sel("removeObserver:"), state.reduceMotionObserver.ID())
+		state.reduceMotionObserver.Release()
+		state.reduceMotionObserver = nil
+	}
 	state.notificationCenterHandle.Release()
 	state.displayTask.Cancel()
+	if state.reduceMotionTask != nil {
+		state.reduceMotionTask.Cancel()
+	}
 	if state.thermalObserver != nil {
 		state.thermalObserver.Close()
 	}
