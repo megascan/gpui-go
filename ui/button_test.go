@@ -242,3 +242,146 @@ func TestButton_ClickKeyboardA11yAndDisabled(t *testing.T) {
 		}
 	})
 }
+
+var customFocusRingColor = gpui.Rgb(0xe11d48).ToHsla()
+
+func customFocusRing(style *gpui.StyleRefinement) *gpui.StyleRefinement {
+	var s gpui.Styled[*gpui.StyleRefinement]
+	gpui.BindStyled(&s, style)
+	return s.Shadow([]gpui.BoxShadow{
+		gpui.NewBoxShadow(gpui.Px(0), gpui.Px(0), customFocusRingColor).
+			SpreadRadius(gpui.Px(3)).
+			ClipOutside(),
+	})
+}
+
+func renderedShadows(cx *gpui.VisualTestContext) []gpui.Shadow {
+	var out []gpui.Shadow
+	cx.Update(func(window *gpui.Window, _ *gpui.App) {
+		shadows := window.RenderedScene().Shadows
+		out = append(out, shadows...)
+	})
+	return out
+}
+
+func assertDefaultFocusRing(t *testing.T, shadows []gpui.Shadow) {
+	t.Helper()
+	if len(shadows) != 2 {
+		t.Fatalf("expected 2 focus-ring shadows, got %d", len(shadows))
+	}
+	if shadows[0].Color != defaultFocusRingOuter {
+		t.Fatalf("outer shadow color = %+v, want %+v", shadows[0].Color, defaultFocusRingOuter)
+	}
+	if shadows[1].Color != defaultFocusRingInner {
+		t.Fatalf("inner shadow color = %+v, want %+v", shadows[1].Color, defaultFocusRingInner)
+	}
+	if shadows[0].ShapeBounds.Size.Width <= shadows[1].ShapeBounds.Size.Width ||
+		shadows[0].ShapeBounds.Size.Height <= shadows[1].ShapeBounds.Size.Height {
+		t.Fatalf("outer ring bounds (%+v) must enclose inner ring bounds (%+v)", shadows[0].ShapeBounds, shadows[1].ShapeBounds)
+	}
+}
+
+type buttonFocusRingHost struct {
+	disabled      bool
+	customRing    bool
+	disabledFocus gpui.FocusHandle
+	hasHandle     bool
+}
+
+func (h *buttonFocusRingHost) Drop(_ *gpui.App) {
+	if h.hasHandle {
+		h.disabledFocus.Release()
+	}
+}
+
+func (h *buttonFocusRingHost) Render(window *gpui.Window, cx *gpui.Context[buttonFocusRingHost]) gpui.IntoElement {
+	var handle *gpui.FocusHandle
+	if h.hasHandle {
+		handle = &h.disabledFocus
+	}
+	btn := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-ring"),
+		Label:       "Action",
+		FocusHandle: handle,
+		Disabled:    h.disabled,
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				el = el.W(gpui.Px(100)).H(gpui.Px(32)).Rounded(gpui.Px(4))
+				if h.customRing {
+					el = el.FocusVisible(customFocusRing)
+				}
+				return el
+			},
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().P(gpui.Px(16)).Child(btn)
+}
+
+func TestButton_DefaultFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring before focus, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(40), gpui.Px(30)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring after pointer click, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		assertDefaultFocusRing(t, renderedShadows(cx))
+	})
+}
+
+func TestButton_DisabledOmitsFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{
+				disabled:      true,
+				disabledFocus: cx.FocusHandle(),
+				hasHandle:     true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled button after tab, got %d shadows", len(shadows))
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.Focus(view.Read(app).disabledFocus, app)
+		})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled button, got %d shadows", len(shadows))
+		}
+	})
+}
+
+func TestButton_CustomFocusVisibleOverridesDefault(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{customRing: true}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		shadows := renderedShadows(cx)
+		if len(shadows) != 1 || shadows[0].Color != customFocusRingColor {
+			t.Fatalf("expected 1 custom focus shadow (%+v), got %d shadows (%+v)", customFocusRingColor, len(shadows), shadows)
+		}
+	})
+}

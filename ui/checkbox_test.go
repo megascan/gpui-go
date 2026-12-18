@@ -195,3 +195,109 @@ func TestCheckbox_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type checkboxFocusRingHost struct {
+	disabled      bool
+	customRing    bool
+	disabledFocus gpui.FocusHandle
+	hasHandle     bool
+}
+
+func (h *checkboxFocusRingHost) Drop(_ *gpui.App) {
+	if h.hasHandle {
+		h.disabledFocus.Release()
+	}
+}
+
+func (h *checkboxFocusRingHost) Render(window *gpui.Window, cx *gpui.Context[checkboxFocusRingHost]) gpui.IntoElement {
+	var handle *gpui.FocusHandle
+	if h.hasHandle {
+		handle = &h.disabledFocus
+	}
+	cb := Checkbox(CheckboxOptions{
+		ID:          gpui.ElementIDName("cb-ring"),
+		State:       Unchecked,
+		Label:       "Subscribe",
+		FocusHandle: handle,
+		Disabled:    h.disabled,
+		Style: CheckboxStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ CheckboxState) *gpui.Stateful[*gpui.Div] {
+				el = el.W(gpui.Px(140)).H(gpui.Px(28)).Rounded(gpui.Px(4))
+				if h.customRing {
+					el = el.FocusVisible(customFocusRing)
+				}
+				return el
+			},
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().P(gpui.Px(16)).Child(cb)
+}
+
+func TestCheckbox_DefaultFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[checkboxFocusRingHost]) *checkboxFocusRingHost {
+			return &checkboxFocusRingHost{}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring before focus, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(40), gpui.Px(30)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring after pointer click, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		assertDefaultFocusRing(t, renderedShadows(cx))
+	})
+}
+
+func TestCheckbox_DisabledOmitsFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[checkboxFocusRingHost]) *checkboxFocusRingHost {
+			return &checkboxFocusRingHost{
+				disabled:      true,
+				disabledFocus: cx.FocusHandle(),
+				hasHandle:     true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled checkbox after tab, got %d shadows", len(shadows))
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.Focus(view.Read(app).disabledFocus, app)
+		})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled checkbox, got %d shadows", len(shadows))
+		}
+	})
+}
+
+func TestCheckbox_CustomFocusVisibleOverridesDefault(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[checkboxFocusRingHost]) *checkboxFocusRingHost {
+			return &checkboxFocusRingHost{customRing: true}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		shadows := renderedShadows(cx)
+		if len(shadows) != 1 || shadows[0].Color != customFocusRingColor {
+			t.Fatalf("expected 1 custom focus shadow (%+v), got %d shadows (%+v)", customFocusRingColor, len(shadows), shadows)
+		}
+	})
+}

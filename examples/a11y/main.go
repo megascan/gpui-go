@@ -16,6 +16,7 @@ import (
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/examples/internal/support"
 	"github.com/megascan/gpui-go/platform"
+	"github.com/megascan/gpui-go/ui"
 )
 
 // Tab moves focus to the next tab stop.
@@ -86,11 +87,8 @@ func actionListener[A any](listener func(event *A, window *gpui.Window, cx *gpui
 }
 
 // Render renders the view.
-func (d *A11yDemo) Render(_ *gpui.Window, cx *gpui.Context[A11yDemo]) gpui.IntoElement {
-	toggled := a11y.ToggledFalse
-	if d.enabled {
-		toggled = a11y.ToggledTrue
-	}
+func (d *A11yDemo) Render(window *gpui.Window, cx *gpui.Context[A11yDemo]) gpui.IntoElement {
+	weak := cx.WeakEntity()
 
 	labels := []string{"Write code", "Run tests", "Ship it"}
 	tasks := make([]gpui.IntoElement, 0, len(labels))
@@ -176,61 +174,60 @@ func (d *A11yDemo) Render(_ *gpui.Window, cx *gpui.Context[A11yDemo]) gpui.IntoE
 						Bg(gpui.Rgb(0x89b4fa)).
 						TextColor(gpui.Rgb(0x1e1e2e)).
 						CursorPointer().
+						FocusVisible(ui.DefaultFocusRing).
 						Child(gpui.TextMacro(gpui.SharedString(fmt.Sprintf("Count: %d", d.count)))),
 				).
 				Child(
-					gpui.NewDiv().
-						ID("reset").
-						Focusable().
-						TabStop(true).
-						Role(a11y.RoleButton).
-						AriaLabel("Reset counter").
-						Px3().
-						Py1().
-						RoundedMd().
-						Bg(gpui.Rgb(0x585b70)).
-						CursorPointer().
-						OnClick(cx.Listener(func(this *A11yDemo, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[A11yDemo]) {
+					ui.Button(ui.ButtonOptions{
+						ID:        gpui.ElementIDName("reset"),
+						Label:     "Reset",
+						AriaLabel: "Reset counter",
+						OnClick: cx.Listener(func(this *A11yDemo, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[A11yDemo]) {
 							this.count = 0
 							cx.Notify()
-						})).
-						Child(gpui.TextMacro("Reset")),
+						}),
+						Style: ui.ButtonStyle{
+							Container: func(el *gpui.Stateful[*gpui.Div], _ ui.ButtonState) *gpui.Stateful[*gpui.Div] {
+								return el.
+									Px3().
+									Py1().
+									RoundedMd().
+									Bg(gpui.Rgb(0x585b70))
+							},
+						},
+					}, window, cx.App),
 				),
 		).
 		Child(
-			gpui.NewDiv().
-				Flex().
-				ItemsCenter().
-				Gap2().
-				Child(
-					gpui.NewDiv().
-						ID("toggle").
-						Focusable().
-						TabStop(true).
-						Role(a11y.RoleSwitch).
-						AriaLabel("Enable feature").
-						AriaToggled(toggled).
-						W(gpui.Px(44.)).
-						H(gpui.Px(24.)).
-						RoundedFull().
-						CursorPointer().
-						When(d.enabled, func(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] { return el.Bg(gpui.Rgb(0x89b4fa)) }).
-						When(!d.enabled, func(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] { return el.Bg(gpui.Rgb(0x585b70)) }).
-						Child(
-							gpui.NewDiv().
-								Size(gpui.Px(20.)).
-								RoundedFull().
-								Bg(gpui.White()).
-								Mt(gpui.Px(2.)).
-								When(d.enabled, func(el *gpui.Div) *gpui.Div { return el.Ml(gpui.Px(22.)) }).
-								When(!d.enabled, func(el *gpui.Div) *gpui.Div { return el.Ml(gpui.Px(2.)) }),
-						).
-						OnClick(cx.Listener(func(this *A11yDemo, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[A11yDemo]) {
-							this.enabled = !this.enabled
-							cx.Notify()
-						})),
-				).
-				Child(gpui.TextMacro("Enable feature")),
+			ui.Switch(ui.SwitchOptions{
+				ID:      gpui.ElementIDName("toggle"),
+				Checked: d.enabled,
+				Label:   "Enable feature",
+				OnChange: func(checked bool, _ *gpui.Window, app *gpui.App) {
+					_ = weak.Update(app, func(this *A11yDemo, cx *gpui.Context[A11yDemo]) {
+						this.enabled = checked
+						cx.Notify()
+					})
+				},
+				Style: ui.SwitchStyle{
+					TrackWidth:  gpui.Px(44.),
+					TrackHeight: gpui.Px(24.),
+					ThumbInset:  gpui.Px(2.),
+					Track: func(st ui.SwitchState) gpui.IntoElement {
+						bg := gpui.Rgb(0x585b70)
+						if st.Checked {
+							bg = gpui.Rgb(0x89b4fa)
+						}
+						return gpui.NewDiv().SizeFull().RoundedFull().Bg(bg)
+					},
+					Thumb: func(_ ui.SwitchState) gpui.IntoElement {
+						return gpui.NewDiv().Size(gpui.Px(20.)).RoundedFull().Bg(gpui.White())
+					},
+					Container: func(el *gpui.Stateful[*gpui.Div], _ ui.SwitchState) *gpui.Stateful[*gpui.Div] {
+						return el.Rounded(gpui.Px(4))
+					},
+				},
+			}, window, cx.App),
 		).
 		Child(
 			gpui.NewDiv().
