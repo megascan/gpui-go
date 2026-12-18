@@ -4,7 +4,134 @@ import (
 	"errors"
 	"iter"
 	"runtime"
+	"sync"
+	"sync/atomic"
 )
+
+var (
+	coroutineOwnersMu     sync.RWMutex
+	coroutineOwners       = map[int64]int64{}
+	activeCoroutineOwners atomic.Int64
+
+	cleanupGoroutinesMu     sync.RWMutex
+	cleanupGoroutines       = map[int64]int{}
+	activeCleanupGoroutines atomic.Int64
+)
+
+// CurrentGoroutineID returns the numeric ID of the calling goroutine without heap allocation.
+func CurrentGoroutineID() int64 {
+	var buf [64]byte
+	n := runtime.Stack(buf[:], false)
+	b := buf[:n]
+	const prefix = "goroutine "
+	if len(b) <= len(prefix) {
+		return -1
+	}
+	for i := range len(prefix) {
+		if b[i] != prefix[i] {
+			return -1
+		}
+	}
+	b = b[len(prefix):]
+	var id int64
+	digits := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			break
+		}
+		id = id*10 + int64(c-'0')
+		digits++
+	}
+	if digits == 0 {
+		return -1
+	}
+	return id
+}
+
+// CurrentOwnerGoroutineID returns the root poller goroutine ID for the calling goroutine.
+// When called inside an Async coroutine (including arbitrarily nested coroutines), it returns
+// the goroutine ID of the root poller that drove the outermost coroutine; otherwise it returns
+// CurrentGoroutineID().
+func CurrentOwnerGoroutineID() int64 {
+	id := CurrentGoroutineID()
+	if activeCoroutineOwners.Load() == 0 {
+		return id
+	}
+	coroutineOwnersMu.RLock()
+	owner, ok := coroutineOwners[id]
+	coroutineOwnersMu.RUnlock()
+	if ok {
+		return owner
+	}
+	return id
+}
+
+// TrackedCoroutineCount returns the number of currently registered coroutine goroutines.
+func TrackedCoroutineCount() int {
+	coroutineOwnersMu.RLock()
+	n := len(coroutineOwners)
+	coroutineOwnersMu.RUnlock()
+	return n
+}
+
+func registerCoroutineOwner(coroGID, ownerGID int64) {
+	if coroGID <= 0 || ownerGID <= 0 {
+		return
+	}
+	coroutineOwnersMu.Lock()
+	if _, exists := coroutineOwners[coroGID]; !exists {
+		activeCoroutineOwners.Add(1)
+	}
+	coroutineOwners[coroGID] = ownerGID
+	coroutineOwnersMu.Unlock()
+}
+
+func unregisterCoroutineOwner(coroGID int64) {
+	if coroGID <= 0 {
+		return
+	}
+	coroutineOwnersMu.Lock()
+	if _, exists := coroutineOwners[coroGID]; exists {
+		delete(coroutineOwners, coroGID)
+		activeCoroutineOwners.Add(-1)
+	}
+	coroutineOwnersMu.Unlock()
+}
+
+func enterCleanupGoroutine() int64 {
+	gid := CurrentGoroutineID()
+	cleanupGoroutinesMu.Lock()
+	if cleanupGoroutines[gid] == 0 {
+		activeCleanupGoroutines.Add(1)
+	}
+	cleanupGoroutines[gid]++
+	cleanupGoroutinesMu.Unlock()
+	return gid
+}
+
+func leaveCleanupGoroutine(gid int64) {
+	cleanupGoroutinesMu.Lock()
+	if n := cleanupGoroutines[gid]; n <= 1 {
+		if n == 1 {
+			delete(cleanupGoroutines, gid)
+			activeCleanupGoroutines.Add(-1)
+		}
+	} else {
+		cleanupGoroutines[gid] = n - 1
+	}
+	cleanupGoroutinesMu.Unlock()
+}
+
+func isCleanupGoroutine() bool {
+	if activeCleanupGoroutines.Load() == 0 {
+		return false
+	}
+	gid := CurrentGoroutineID()
+	cleanupGoroutinesMu.RLock()
+	_, ok := cleanupGoroutines[gid]
+	cleanupGoroutinesMu.RUnlock()
+	return ok
+}
 
 // ErrCanceled reports that the other half of a oneshot, or a task, was dropped before producing a value.
 var ErrCanceled = errors.New("scheduler: canceled")
@@ -145,13 +272,15 @@ func (s *Scope) context() *Context {
 }
 
 type coroutine[T any] struct {
-	body    func(s *Scope) T
-	scope   Scope
-	next    func() (struct{}, bool)
-	stop    func()
-	out     T
-	done    bool
-	polling bool
+	body          func(s *Scope) T
+	scope         Scope
+	next          func() (struct{}, bool)
+	stop          func()
+	out           T
+	pollerOwnerID int64
+	coroGID       int64
+	done          bool
+	polling       bool
 }
 
 // Async returns a Future that runs body as a coroutine (an `async` block). One Poll resumes the
@@ -164,6 +293,10 @@ func Async[T any](body func(s *Scope) T) Future[T] {
 }
 
 func (c *coroutine[T]) seq(yield func(struct{}) bool) {
+	gid := CurrentGoroutineID()
+	c.coroGID = gid
+	registerCoroutineOwner(gid, c.pollerOwnerID)
+	defer unregisterCoroutineOwner(gid)
 	c.scope.yield = yield
 	defer func() {
 		if r := recover(); r != nil {
@@ -193,6 +326,10 @@ func (c *coroutine[T]) Poll(cx *Context) (T, bool) {
 	}
 	c.polling = true
 	c.scope.cx = cx
+	c.pollerOwnerID = CurrentOwnerGoroutineID()
+	if c.coroGID != 0 {
+		registerCoroutineOwner(c.coroGID, c.pollerOwnerID)
+	}
 	finished := true
 	defer func() {
 		c.scope.cx = nil
@@ -225,6 +362,10 @@ func (c *coroutine[T]) Cancel() {
 	if c.stop != nil {
 		c.polling = true
 		c.scope.cx = NewContext(noopWaker{})
+		c.pollerOwnerID = CurrentOwnerGoroutineID()
+		if c.coroGID != 0 {
+			registerCoroutineOwner(c.coroGID, c.pollerOwnerID)
+		}
 		defer func() {
 			c.scope.cx = nil
 			c.polling = false

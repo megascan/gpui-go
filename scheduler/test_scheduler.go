@@ -1,7 +1,6 @@
 package scheduler
 
 import (
-	"bytes"
 	"fmt"
 	"math/bits"
 	"math/rand/v2"
@@ -22,17 +21,17 @@ const pendingTracesVarName = "PENDING_TRACES"
 // TestScheduler is a deterministic Scheduler for tests: one goroutine drives every runnable,
 // picking the next one with a seeded RNG, and timers run on a virtual clock.
 type TestScheduler struct {
-	clock *TestClock
-	rng   *SharedRng
-	state *testSchedulerShared
+	clock    *TestClock
+	rng      *SharedRng
+	state    *testSchedulerShared
+	leakSink *LeakSink
 }
 
 type testSchedulerShared struct {
-	mu        sync.Mutex
-	state     schedulerState
-	owner     int64
-	unparker  *signal
-	coroutine sync.Map
+	mu       sync.Mutex
+	state    schedulerState
+	owner    int64
+	unparker *signal
 }
 
 // TestSchedulerOnce runs f once with the default configuration (seed 0).
@@ -181,11 +180,17 @@ func NewTestScheduler(config TestSchedulerConfig) *TestScheduler {
 				pendingTraces:        map[traceID]string{},
 				isMainThread:         true,
 			},
-			owner:    currentGoroutineID(),
+			owner:    CurrentGoroutineID(),
 			unparker: newSignal(),
 		},
-		clock: NewTestClock(),
+		clock:    NewTestClock(),
+		leakSink: NewLeakSink(),
 	}
+}
+
+// LeakSink returns the scoped leak report sink owned by this TestScheduler.
+func (s *TestScheduler) LeakSink() *LeakSink {
+	return s.leakSink
 }
 
 // EndTest panics with the recorded non-determinism error, if any, and marks the test finished
@@ -584,45 +589,14 @@ func (s *signal) parkTimeout(d time.Duration) {
 	}
 }
 
-func currentGoroutineID() int64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	b := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
-	if i := bytes.IndexByte(b, ' '); i >= 0 {
-		b = b[:i]
-	}
-	id, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
-		return -1
-	}
-	return id
-}
-
-func isCoroutineGoroutine() bool {
-	buf := make([]byte, 8<<10)
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			return bytes.Contains(buf[:n], []byte("\ncreated by iter.Pull"))
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-}
-
 func (sh *testSchedulerShared) onOwnerThread() bool {
-	id := currentGoroutineID()
-	if id == sh.owner {
-		return true
-	}
-	if v, ok := sh.coroutine.Load(id); ok {
-		return v.(bool)
-	}
-	c := isCoroutineGoroutine()
-	sh.coroutine.Store(id, c)
-	return c
+	return CurrentOwnerGoroutineID() == sh.owner
 }
 
 func assertCorrectThread(sh *testSchedulerShared) {
+	if isCleanupGoroutine() {
+		return
+	}
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if sh.state.parkingAllowedOnce {
@@ -634,7 +608,7 @@ func assertCorrectThread(sh *testSchedulerShared) {
 
 	message := fmt.Sprintf(
 		"Detected activity on goroutine %d, but test scheduler is running on goroutine %d. Your test is not deterministic.",
-		currentGoroutineID(),
+		CurrentGoroutineID(),
 		sh.owner,
 	)
 	backtrace := string(debug.Stack())
@@ -658,6 +632,10 @@ func (s *TestScheduler) ScheduleLocal(sessionID SessionID, runnable *Runnable) {
 	sh := s.state
 	assertCorrectThread(sh)
 	sh.mu.Lock()
+	if sh.state.finished && isCleanupGoroutine() {
+		sh.mu.Unlock()
+		return
+	}
 	ix := len(sh.state.runnables)
 	if sh.state.randomizeOrder {
 		startIx := 0
@@ -686,6 +664,10 @@ func (s *TestScheduler) ScheduleBackgroundWithPriority(runnable *Runnable, prior
 	sh := s.state
 	assertCorrectThread(sh)
 	sh.mu.Lock()
+	if sh.state.finished && isCleanupGoroutine() {
+		sh.mu.Unlock()
+		return
+	}
 	ix := len(sh.state.runnables)
 	if sh.state.randomizeOrder {
 		ix = s.rng.randomRangeInclusive(0, len(sh.state.runnables))

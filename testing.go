@@ -150,6 +150,12 @@ func (tc *TestRun) teardown() {
 		reportAppLeaks(cx.app)
 	}
 	tc.contexts = nil
+	if currentLeakDetectionMode() == leakDetectionStrict {
+		runPendingCleanups()
+		if reports := tc.dispatcher.Scheduler().LeakSink().Take(); len(reports) > 0 {
+			panic("Exited with leaked handles:\n" + fmt.Sprint(reports))
+		}
+	}
 }
 
 // RunTestOnce runs testFn once with a dispatcher seeded with seed and ends the scheduler's test.

@@ -37,7 +37,11 @@ func (e SendForegroundExecutor) Spawn[R any](body func(s *scheduler.Scope) (R, e
 }
 
 // DispatchCallback enqueues fn to run directly on the main thread from any goroutine without an
-// iter.Pull coroutine, so it may run during nested native modal loops when the App is not borrowed.
+// iter.Pull coroutine. Standard foreground Async tasks pause during nested Windows and macOS
+// native modal loops (window drag, live resize, native menus; D-WINMODALLOOP / D-APPLE-NESTEDLOOP)
+// because Go's runtime requires matching OS thread lock counts across coroutine switches.
+// Callbacks dispatched via DispatchCallback (using scheduler.NewCallbackRunnable) execute live
+// during those modal loops whenever the App is not borrowed.
 func (e SendForegroundExecutor) DispatchCallback(fn func()) {
 	e.inner.DispatchCallbackAt(scheduler.CallerLocation(1), fn)
 }
@@ -80,6 +84,11 @@ func NewBackgroundExecutor(dispatcher PlatformDispatcher) BackgroundExecutor {
 // SchedulerExecutor returns the underlying scheduler.BackgroundExecutor.
 func (e BackgroundExecutor) SchedulerExecutor() scheduler.BackgroundExecutor {
 	return e.inner
+}
+
+func (e BackgroundExecutor) withLeakSink(sink weak.Pointer[scheduler.LeakSink]) BackgroundExecutor {
+	e.inner = e.inner.WithLeakSink(sink)
+	return e
 }
 
 // PreventAppNap prevents App Nap-style throttling until the returned guard is released.
@@ -281,9 +290,19 @@ func (e ForegroundExecutor) Spawn[R any](body func(s *scheduler.Scope) (R, error
 }
 
 // DispatchCallback enqueues fn to run directly on the main thread without an iter.Pull
-// coroutine, so it may run during nested native modal loops when the App is not borrowed.
+// coroutine. Standard foreground Async tasks pause during nested Windows and macOS native modal
+// loops (window drag, live resize, native menus; D-WINMODALLOOP / D-APPLE-NESTEDLOOP) because
+// Go's runtime requires matching OS thread lock counts across coroutine switches. Latency-sensitive
+// UI updates dispatched via DispatchCallback (using scheduler.NewCallbackRunnable) execute live
+// during those modal loops whenever the App is not borrowed, while paused Async tasks resume
+// cleanly once the modal loop exits.
 func (e ForegroundExecutor) DispatchCallback(fn func()) {
 	e.inner.DispatchCallbackAt(scheduler.CallerLocation(1), fn)
+}
+
+func (e ForegroundExecutor) withLeakSink(sink weak.Pointer[scheduler.LeakSink]) ForegroundExecutor {
+	e.inner = e.inner.WithLeakSink(sink)
+	return e
 }
 
 // SpawnWithPriority enqueues body on the main thread; foreground tasks ignore priority and run

@@ -17,6 +17,7 @@ import (
 
 	"github.com/megascan/gpui-go/collections"
 	"github.com/megascan/gpui-go/gpuiutil"
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 // EntityID is a unique identifier for an entity across the application.
@@ -143,6 +144,7 @@ type entityRefCounts struct {
 	counts           entitySlotMap
 	droppedEntityIDs []EntityID
 	leakDetector     leakDetector
+	leakSink         *scheduler.LeakSink
 }
 
 type leaseInner struct {
@@ -162,6 +164,7 @@ func newEntityMap() *entityMap {
 			nextHandleID:  0,
 			entityHandles: map[EntityID]*entityLeakData{},
 		},
+		leakSink: scheduler.NewLeakSink(),
 	}
 	return &entityMap{
 		entities: map[EntityID]any{},
@@ -175,6 +178,14 @@ func newEntityMap() *entityMap {
 
 func (m *entityMap) refCountsDropHandle() *entityRefCounts {
 	return m.refCounts
+}
+
+func (m *entityMap) leakSink() *scheduler.LeakSink {
+	return m.refCounts.leakSink
+}
+
+func (m *entityMap) takeStrictLeakReports() []string {
+	return m.refCounts.leakSink.Take()
 }
 
 func (m *entityMap) leakDetectorSnapshot() LeakDetectorSnapshot {
@@ -194,7 +205,7 @@ func (m *entityMap) assertNoNewLeaks(snapshot *LeakDetectorSnapshot) {
 
 func (m *entityMap) report() {
 	m.refCounts.mu.Lock()
-	msg := m.refCounts.leakDetector.reportMessage()
+	msg := m.refCounts.leakDetector.reportMessage(m.refCounts.leakSink)
 	m.refCounts.mu.Unlock()
 	if msg != "" {
 		panic(msg)
@@ -257,6 +268,11 @@ func (m *entityMap) readErased(pointer AnyEntity) any {
 	return state
 }
 
+type leaseCleanup struct {
+	entityType string
+	leakSink   weak.Pointer[scheduler.LeakSink]
+}
+
 func (m *entityMap) leaseErased(pointer AnyEntity, entityType string) *leaseInner {
 	m.assertValidContext(pointer)
 	entity, ok := m.leaseInner(pointer.EntityID())
@@ -265,9 +281,12 @@ func (m *entityMap) leaseErased(pointer AnyEntity, entityType string) *leaseInne
 	}
 	inner := &leaseInner{entity: entity}
 	if currentLeakDetectionMode() == leakDetectionStrict {
-		inner.cleanup = runtime.AddCleanup(inner, func(entityType string) {
-			recordStrictLeak("Leases must be ended with EntityMap::end_lease (lease of " + entityType + " was collected)")
-		}, entityType)
+		inner.cleanup = runtime.AddCleanup(inner, func(c leaseCleanup) {
+			recordStrictLeak(c.leakSink, "Leases must be ended with EntityMap::end_lease (lease of "+c.entityType+" was collected)")
+		}, leaseCleanup{
+			entityType: entityType,
+			leakSink:   weak.Make(m.refCounts.leakSink),
+		})
 	}
 	return inner
 }
@@ -420,6 +439,7 @@ type entityHandleCleanup struct {
 	entityMap  weak.Pointer[entityRefCounts]
 	handleID   handleID
 	entityType reflect.Type
+	leakSink   weak.Pointer[scheduler.LeakSink]
 }
 
 // AnyEntity is a dynamically typed strong handle to an entity, which can be downcast into an
@@ -431,8 +451,12 @@ type AnyEntity struct {
 
 func newAnyEntity(id EntityID, entityType reflect.Type, entityMap weak.Pointer[entityRefCounts], typeName string) AnyEntity {
 	var hid handleID
-	if currentLeakDetectionMode() != leakDetectionOff {
-		if refCounts := entityMap.Value(); refCounts != nil {
+	var leakSink weak.Pointer[scheduler.LeakSink]
+	if refCounts := entityMap.Value(); refCounts != nil {
+		if refCounts.leakSink != nil {
+			leakSink = weak.Make(refCounts.leakSink)
+		}
+		if currentLeakDetectionMode() != leakDetectionOff {
 			refCounts.mu.Lock()
 			hid = refCounts.leakDetector.handleCreated(id, typeName)
 			refCounts.mu.Unlock()
@@ -449,8 +473,16 @@ func newAnyEntity(id EntityID, entityType reflect.Type, entityMap weak.Pointer[e
 		entityMap:  entityMap,
 		handleID:   hid,
 		entityType: entityType,
+		leakSink:   leakSink,
 	})
 	return AnyEntity{h: h}
+}
+
+func entityTypeName(t reflect.Type) string {
+	if t == nil {
+		return "<unknown>"
+	}
+	return t.String()
 }
 
 func collectEntityHandle(c entityHandleCleanup) {
@@ -461,9 +493,48 @@ func collectEntityHandle(c entityHandleCleanup) {
 			site = refCounts.leakDetector.allocationSite(c.entityID, c.handleID)
 			refCounts.mu.RUnlock()
 		}
-		recordStrictLeak(fmt.Sprintf("Handle for entity %s (%s) was collected without Release: %s", c.entityType.String(), c.entityID.debugString(), site))
+		recordStrictLeak(c.leakSink, fmt.Sprintf("Handle for entity %s (%s) was collected without Release: %s", entityTypeName(c.entityType), c.entityID.debugString(), site))
 	}
-	dropEntityHandle(c.entityID, c.entityMap, c.handleID)
+	dropEntityHandleFromCleanup(c.entityID, c.entityMap, c.handleID, c.entityType, c.leakSink)
+}
+
+func atomicDecrIfNotZero(count *atomic.Uint64) (prev uint64, ok bool) {
+	for {
+		cur := count.Load()
+		if cur == 0 {
+			return 0, false
+		}
+		if count.CompareAndSwap(cur, cur-1) {
+			return cur, true
+		}
+	}
+}
+
+func dropEntityHandleFromCleanup(entityID EntityID, entityMap weak.Pointer[entityRefCounts], hid handleID, entityType reflect.Type, leakSink weak.Pointer[scheduler.LeakSink]) {
+	refCounts := entityMap.Value()
+	if refCounts != nil {
+		refCounts.mu.RLock()
+		count, ok := refCounts.counts.get(entityID)
+		if !ok {
+			refCounts.mu.RUnlock()
+			recordStrictLeak(leakSink, fmt.Sprintf("Detected missing entity entry for %s (%s) during GC cleanup", entityTypeName(entityType), entityID.debugString()))
+		} else {
+			prevCount, decremented := atomicDecrIfNotZero(count)
+			refCounts.mu.RUnlock()
+			if !decremented {
+				recordStrictLeak(leakSink, fmt.Sprintf("Detected over-release of entity %s (%s) during GC cleanup", entityTypeName(entityType), entityID.debugString()))
+			} else if prevCount == 1 {
+				refCounts.mu.Lock()
+				refCounts.droppedEntityIDs = append(refCounts.droppedEntityIDs, entityID)
+				refCounts.mu.Unlock()
+			}
+		}
+	}
+	if currentLeakDetectionMode() != leakDetectionOff && refCounts != nil {
+		refCounts.mu.Lock()
+		refCounts.leakDetector.handleReleased(entityID, hid)
+		refCounts.mu.Unlock()
+	}
 }
 
 func dropEntityHandle(entityID EntityID, entityMap weak.Pointer[entityRefCounts], hid handleID) {
@@ -866,23 +937,8 @@ var leakBacktrace = sync.OnceValue(func() bool {
 	return os.Getenv("LEAK_BACKTRACE") != ""
 })
 
-var strictLeaks struct {
-	mu      sync.Mutex
-	reports []string
-}
-
-func recordStrictLeak(report string) {
-	strictLeaks.mu.Lock()
-	strictLeaks.reports = append(strictLeaks.reports, report)
-	strictLeaks.mu.Unlock()
-}
-
-func takeStrictLeakReports() []string {
-	strictLeaks.mu.Lock()
-	reports := strictLeaks.reports
-	strictLeaks.reports = nil
-	strictLeaks.mu.Unlock()
-	return reports
+func recordStrictLeak(sink weak.Pointer[scheduler.LeakSink], report string) {
+	scheduler.RecordStrictLeak(sink, report)
 }
 
 type handleID struct {
@@ -1013,14 +1069,14 @@ func writeLeakedHandles(out *strings.Builder, entityID EntityID, data *entityLea
 	}
 }
 
-func (d *leakDetector) report() {
-	if msg := d.reportMessage(); msg != "" {
+func (d *leakDetector) report(sink *scheduler.LeakSink) {
+	if msg := d.reportMessage(sink); msg != "" {
 		panic(msg)
 	}
 }
 
-func (d *leakDetector) reportMessage() string {
-	strict := takeStrictLeakReports()
+func (d *leakDetector) reportMessage(sink *scheduler.LeakSink) string {
+	strict := sink.Take()
 	if len(d.entityHandles) == 0 && len(strict) == 0 {
 		return ""
 	}

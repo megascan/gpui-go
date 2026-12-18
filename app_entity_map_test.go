@@ -311,7 +311,7 @@ func entityMapDropCloneUnreleased(handle Entity[entityMapTestEntity]) {
 func TestEntityMap_CollectedHandleIsReleasedAndReported(t *testing.T) {
 	entityMap := newEntityMap()
 	handle := entityMap.insert(entityMap.reserve[entityMapTestEntity](), &entityMapTestEntity{i: 1})
-	takeStrictLeakReports()
+	entityMap.takeStrictLeakReports()
 	entityMapDropCloneUnreleased(handle)
 	handle.Release()
 
@@ -323,7 +323,7 @@ func TestEntityMap_CollectedHandleIsReleasedAndReported(t *testing.T) {
 		t.Fatal("the collected clone was never released")
 	}
 	if currentLeakDetectionMode() == leakDetectionStrict {
-		reports := takeStrictLeakReports()
+		reports := entityMap.takeStrictLeakReports()
 		if len(reports) != 1 || !strings.Contains(reports[0], "was collected without Release") {
 			t.Fatalf("strict reports = %q", reports)
 		}
@@ -344,12 +344,12 @@ func TestEntityMap_LeaseWithoutEndLeaseIsReported(t *testing.T) {
 	entityMap := newEntityMap()
 	handle := entityMap.insert(entityMap.reserve[entityMapTestEntity](), &entityMapTestEntity{i: 1})
 	defer handle.Release()
-	takeStrictLeakReports()
+	entityMap.takeStrictLeakReports()
 	entityMapAbandonLease(entityMap, handle)
 
 	var reports []string
 	if !entityMapWaitFor(func() bool {
-		reports = append(reports, takeStrictLeakReports()...)
+		reports = append(reports, entityMap.takeStrictLeakReports()...)
 		return len(reports) > 0
 	}) {
 		t.Fatal("the abandoned lease was never reported")
