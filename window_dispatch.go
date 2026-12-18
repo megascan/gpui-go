@@ -1815,7 +1815,7 @@ func (w *Window) takeElementState(globalID *GlobalElementID, stateType reflect.T
 		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
 		return key, state, true
 	}
-	key := elementStateKey{id: GlobalElementID{ids: slices.Clone(globalID.ids), hash: globalID.hash}, typ: stateType}
+	key := elementStateKey{id: *globalID, typ: stateType}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
 	return key, elementStateBox{}, false
 }
