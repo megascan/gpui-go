@@ -11,7 +11,7 @@ go run ./examples/<name>
 Build the web example for WebAssembly:
 
 ```sh
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./examples/web_hello_web
+GOOS=js GOARCH=wasm go build -o web/gpui-web-examples.wasm ./examples/web_hello_web
 ```
 
 Four examples also include `go test` suites (`animation`, `input`, `testing`, and `view_example`):
