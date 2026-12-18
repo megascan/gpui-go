@@ -11,6 +11,7 @@ import (
 	"github.com/jezek/xgb/xproto"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 func TestWindow_EdgeConstraintsToTiling(t *testing.T) {
@@ -131,5 +132,88 @@ func TestWindow_WmNormalSizeHintsFixedWhenNotResizable(t *testing.T) {
 	params.WindowMinSize = gpui.None[gpui.Size[gpui.Pixels]]()
 	if minSize, _ = wmNormalSizeHints(params, size, 8192); minSize.IsSome() {
 		t.Fatalf("resizable min without WindowMinSize = %v", minSize)
+	}
+}
+
+type mockX11A11yAdapter struct {
+	focusCalls  []bool
+	boundsCalls [][2]a11y.Rect
+}
+
+func (m *mockX11A11yAdapter) UpdateWindowFocusState(isFocused bool) {
+	m.focusCalls = append(m.focusCalls, isFocused)
+}
+
+func (m *mockX11A11yAdapter) UpdateIfActive(func() a11y.TreeUpdate) {}
+
+func (m *mockX11A11yAdapter) SetRootWindowBounds(outer, inner a11y.Rect) {
+	m.boundsCalls = append(m.boundsCalls, [2]a11y.Rect{outer, inner})
+}
+
+func (m *mockX11A11yAdapter) Release() {}
+
+func TestWindow_A11yInitSyncsFocusAndBounds(t *testing.T) {
+	origFactory := newA11yAdapter
+	t.Cleanup(func() { newA11yAdapter = origFactory })
+
+	for _, active := range []bool{true, false} {
+		mock := &mockX11A11yAdapter{}
+		newA11yAdapter = func(gpui.A11yCallbacks) a11yAdapter { return mock }
+
+		state := &X11WindowState{
+			active:      active,
+			scaleFactor: 2.0,
+			bounds: gpui.NewBounds(
+				gpui.NewPoint(gpui.Px(100), gpui.Px(50)),
+				gpui.NewSize(gpui.Px(400), gpui.Px(300)),
+			),
+			lastInsets: [4]uint32{10, 12, 14, 16},
+		}
+		w := &X11Window{ptr: X11WindowStatePtr{state: state}}
+		w.A11yInit(gpui.A11yCallbacks{})
+
+		if len(mock.focusCalls) != 1 || mock.focusCalls[0] != active {
+			t.Fatalf("active=%v: focusCalls = %v, want [%v]", active, mock.focusCalls, active)
+		}
+		if len(mock.boundsCalls) != 1 {
+			t.Fatalf("active=%v: boundsCalls len = %d, want 1", active, len(mock.boundsCalls))
+		}
+		wantOuter := a11y.Rect{X0: 200, Y0: 100, X1: 1000, Y1: 700}
+		wantInner := a11y.Rect{X0: 210, Y0: 114, X1: 988, Y1: 684}
+		if mock.boundsCalls[0][0] != wantOuter || mock.boundsCalls[0][1] != wantInner {
+			t.Fatalf("active=%v: bounds = (%+v, %+v), want (%+v, %+v)", active, mock.boundsCalls[0][0], mock.boundsCalls[0][1], wantOuter, wantInner)
+		}
+	}
+}
+
+func TestWindow_A11yUpdateWindowBoundsTracksChanges(t *testing.T) {
+	mock := &mockX11A11yAdapter{}
+	state := &X11WindowState{
+		scaleFactor: 1.5,
+		bounds: gpui.NewBounds(
+			gpui.NewPoint(gpui.Px(20), gpui.Px(40)),
+			gpui.NewSize(gpui.Px(200), gpui.Px(100)),
+		),
+		lastInsets:       [4]uint32{4, 4, 4, 4},
+		accesskitAdapter: mock,
+	}
+	w := &X11Window{ptr: X11WindowStatePtr{state: state}}
+	w.A11yUpdateWindowBounds()
+
+	state.bounds = gpui.NewBounds(
+		gpui.NewPoint(gpui.Px(80), gpui.Px(60)),
+		gpui.NewSize(gpui.Px(500), gpui.Px(400)),
+	)
+	state.scaleFactor = 2.0
+	state.lastInsets = [4]uint32{8, 8, 8, 8}
+	w.A11yUpdateWindowBounds()
+
+	if len(mock.boundsCalls) != 2 {
+		t.Fatalf("boundsCalls len = %d, want 2", len(mock.boundsCalls))
+	}
+	wantOuter := a11y.Rect{X0: 160, Y0: 120, X1: 1160, Y1: 920}
+	wantInner := a11y.Rect{X0: 168, Y0: 128, X1: 1152, Y1: 912}
+	if mock.boundsCalls[1][0] != wantOuter || mock.boundsCalls[1][1] != wantInner {
+		t.Fatalf("updated bounds = (%+v, %+v), want (%+v, %+v)", mock.boundsCalls[1][0], mock.boundsCalls[1][1], wantOuter, wantInner)
 	}
 }

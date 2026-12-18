@@ -1649,6 +1649,7 @@ func (w *X11Window) SetClientInset(inset gpui.Pixels) {
 		logErr(checkReply("X11 ChangeProperty for _GTK_FRAME_EXTENTS failed.",
 			xproto.ChangePropertyChecked(w.ptr.conn.X, xproto.PropModeReplace, w.ptr.xWindow, state.atoms._GTK_FRAME_EXTENTS,
 				xproto.AtomCardinal, 32, 4, u32Bytes(insets[:]...)).Check()))
+		w.A11yUpdateWindowBounds()
 	}
 }
 
@@ -1696,7 +1697,12 @@ func (w *X11Window) PlaySystemBell() {
 
 // A11yInit creates the window's accessibility adapter.
 func (w *X11Window) A11yInit(callbacks gpui.A11yCallbacks) {
-	w.ptr.state.accesskitAdapter = newA11yAdapter(callbacks)
+	adapter := newA11yAdapter(callbacks)
+	w.ptr.state.accesskitAdapter = adapter
+	if adapter != nil {
+		adapter.UpdateWindowFocusState(w.IsActive())
+	}
+	w.A11yUpdateWindowBounds()
 }
 
 // A11yTreeUpdate pushes treeUpdate to an active adapter.
