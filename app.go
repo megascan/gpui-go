@@ -224,6 +224,7 @@ func (a *Application) WithAssets(assetSource AssetSource) *Application {
 	contextLock := a.app.BorrowMut()
 	contextLock.assetSource = assetSource
 	contextLock.svgRenderer = NewSvgRenderer(assetSource)
+	contextLock.svgRenderer.prewarmFonts(contextLock.bgExecutor)
 	contextLock.Release()
 	return a
 }
@@ -1108,6 +1109,9 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 
 	refCounts := entities.refCountsDropHandle()
 
+	svgRenderer := NewSvgRenderer(assetSource)
+	svgRenderer.prewarmFonts(backgroundExecutor)
+
 	textRenderingMode := TextRenderingModePlatformDefault
 	app := &AppCell{borrowOrigin: None[appBorrowOrigin]()}
 	app.app = App{
@@ -1124,7 +1128,7 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		foregroundExecutor:         foregroundExecutor,
 		foregroundJournal:          foregroundJournal,
 		hangMonitor:                nil,
-		svgRenderer:                NewSvgRenderer(assetSource),
+		svgRenderer:                svgRenderer,
 		loadingAssets:              newAssetCache(),
 		assetSource:                assetSource,
 		httpClient:                 httpClient,
