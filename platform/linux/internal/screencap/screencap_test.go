@@ -359,6 +359,11 @@ func TestX11_CapturesADisplayFrame(t *testing.T) {
 	if os.Getenv("GPUI_TEST_DISPLAY") != "1" || os.Getenv("DISPLAY") == "" {
 		t.Skip("needs an X server; set GPUI_TEST_DISPLAY=1 and DISPLAY")
 	}
+	conn, err := xgb.NewConn()
+	if err != nil {
+		t.Skipf("X11 unavailable: %v", err)
+	}
+	defer conn.Close()
 	targets, err := getX11Targets()
 	if err != nil {
 		t.Skipf("X11 targets unavailable: %v", err)
@@ -389,11 +394,6 @@ func TestX11_CapturesADisplayFrame(t *testing.T) {
 		t.Fatalf("frame: %v %v", err, res.err)
 	}
 	f := res.frame.(gpui.ScapFrameBGRx)
-	conn, err := xgb.NewConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
 	xc := &x11Conn{conn: conn, noShm: shm.Init(conn) != nil}
 	defer xc.closeShm()
 	shmData, err := getImage(xc, xproto.Window(display.RawHandle), display.XOffset, display.YOffset, display.Width, display.Height)
