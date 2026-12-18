@@ -270,3 +270,66 @@ func TestEventQueue_DestroyAfterDisconnectIsNoop(t *testing.T) {
 		t.Fatal("Destroy touched a queue of a disconnected display")
 	}
 }
+
+func TestBuildMessages_NonNullTypes(t *testing.T) {
+	target := &Interface{Name: "test_target", Version: 1}
+	iface := &Interface{
+		Name:    "test_types",
+		Version: 2,
+		Methods: []Message{
+			{Name: "omitted", Signature: "usun", Since: 1},
+			{Name: "shorter", Signature: "o?uo", Since: 2, Types: []*Interface{target}},
+			{Name: "empty", Signature: "", Since: 1, Destructor: true},
+		},
+		Events: []Message{
+			{Name: "omitted_event", Signature: "ous", Since: 1},
+			{Name: "empty_event", Signature: "", Since: 1},
+		},
+	}
+
+	_ = target.C()
+	_ = iface.C()
+	ci := iface.c
+
+	methods := unsafe.Slice(ci.methods, ci.methodCount)
+	for k, m := range methods {
+		if m.types == nil {
+			t.Fatalf("method %d (%s) has nil types pointer", k, iface.Methods[k].Name)
+		}
+	}
+	omittedSlots := unsafe.Slice(methods[0].types, 4)
+	for j, slot := range omittedSlots {
+		if slot != nil {
+			t.Fatalf("method omitted types[%d] = %v, want nil", j, slot)
+		}
+	}
+	shorterSlots := unsafe.Slice(methods[1].types, 3)
+	if shorterSlots[0] != target.c {
+		t.Fatalf("method shorter types[0] = %p, want %p", shorterSlots[0], target.c)
+	}
+	if shorterSlots[1] != nil || shorterSlots[2] != nil {
+		t.Fatalf("method shorter trailing slots = [%v, %v], want [nil, nil]", shorterSlots[1], shorterSlots[2])
+	}
+	if *methods[2].types != nil {
+		t.Fatalf("method empty types[0] = %v, want nil", *methods[2].types)
+	}
+
+	events := unsafe.Slice(ci.events, ci.eventCount)
+	for k, m := range events {
+		if m.types == nil {
+			t.Fatalf("event %d (%s) has nil types pointer", k, iface.Events[k].Name)
+		}
+	}
+	eventOmittedSlots := unsafe.Slice(events[0].types, 3)
+	for j, slot := range eventOmittedSlots {
+		if slot != nil {
+			t.Fatalf("event omitted_event types[%d] = %v, want nil", j, slot)
+		}
+	}
+	if *events[1].types != nil {
+		t.Fatalf("event empty_event types[0] = %v, want nil", *events[1].types)
+	}
+	if methods[2].types != events[1].types {
+		t.Fatalf("empty messages did not share pinned zero entry: %p vs %p", methods[2].types, events[1].types)
+	}
+}
