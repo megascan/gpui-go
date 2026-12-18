@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -73,17 +74,32 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		cx.ActivateA11y()
 		cx.RunUntilParked()
 
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing initial a11y update")
+		}
+		_, saveNode, ok := findA11yNodeByLabel(update, "Save")
+		if !ok {
+			t.Fatal("missing Save button node")
+		}
+		if desc, ok := saveNode.Description(); !ok || desc != "Save changes" {
+			t.Fatalf("trigger description before hover = %q (%v), want Save changes", desc, ok)
+		}
+		if got := saveNode.DescribedBy(); len(got) != 0 {
+			t.Fatalf("trigger describedBy while tooltip hidden = %v, want empty", got)
+		}
+
 		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(60), gpui.Px(50)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
 		cx.Executor().AdvanceClock(120 * time.Millisecond)
 		cx.RunUntilParked()
 		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
 		cx.RunUntilParked()
 
-		update, ok := cx.LastA11yTreeUpdate()
+		update, ok = cx.LastA11yTreeUpdate()
 		if !ok {
 			t.Fatal("missing a11y update")
 		}
-		_, tipNode, ok := findA11yNodeByRole(update, a11y.RoleTooltip)
+		tipID, tipNode, ok := findA11yNodeByRole(update, a11y.RoleTooltip)
 		if !ok {
 			t.Fatal("expected RoleTooltip node on hover")
 		}
@@ -93,12 +109,60 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		if ks, ok := tipNode.KeyboardShortcut(); !ok || ks != "Ctrl+S" {
 			t.Fatalf("tooltip shortcut = %q (%v), want Ctrl+S", ks, ok)
 		}
+		_, saveNode, ok = findA11yNodeByLabel(update, "Save")
+		if !ok {
+			t.Fatal("missing Save button node while tooltip visible")
+		}
+		if desc, ok := saveNode.Description(); !ok || desc != "Save changes" {
+			t.Fatalf("trigger description = %q (%v), want Save changes", desc, ok)
+		}
+		if got, want := saveNode.DescribedBy(), []a11y.NodeID{tipID}; !slices.Equal(got, want) {
+			t.Fatalf("trigger describedBy = %v, want %v", got, want)
+		}
+
+		tipBounds, ok := tipNode.Bounds()
+		if !ok {
+			t.Fatal("tooltip node missing bounds")
+		}
+		var scale float32
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		tipCenter := gpui.NewPoint(
+			gpui.Px(float32((tipBounds.X0+tipBounds.X1)/2)/scale),
+			gpui.Px(float32((tipBounds.Y0+tipBounds.Y1)/2)/scale),
+		)
+		gapPoint := gpui.NewPoint(
+			tipCenter.X,
+			gpui.Px(float32(tipBounds.Y0)/scale-3),
+		)
+		cx.SimulateMouseMove(gapPoint, gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.Executor().AdvanceClock(100 * time.Millisecond)
+		cx.RunUntilParked()
+		cx.SimulateMouseMove(tipCenter, gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.RunUntilParked()
+		cx.Executor().AdvanceClock(600 * time.Millisecond)
+		cx.RunUntilParked()
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		cx.RunUntilParked()
+
+		update, _ = cx.LastA11yTreeUpdate()
+		hoverTipID, _, ok := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !ok {
+			t.Fatal("expected hoverable RoleTooltip node to stay visible while pointer is over tooltip bounds")
+		}
+		_, saveNode, _ = findA11yNodeByLabel(update, "Save")
+		if got, want := saveNode.DescribedBy(), []a11y.NodeID{hoverTipID}; !slices.Equal(got, want) {
+			t.Fatalf("trigger describedBy while hovering tooltip = %v, want %v", got, want)
+		}
 
 		cx.SimulateKeystrokes("escape")
 		cx.RunUntilParked()
 		update, _ = cx.LastA11yTreeUpdate()
 		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); found {
 			t.Fatal("tooltip still in a11y tree after Escape")
+		}
+		_, saveNode, _ = findA11yNodeByLabel(update, "Save")
+		if got := saveNode.DescribedBy(); len(got) != 0 {
+			t.Fatalf("trigger describedBy after Escape = %v, want empty", got)
 		}
 
 		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(10), gpui.Px(10)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
@@ -110,8 +174,13 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		cx.RunUntilParked()
 
 		update, _ = cx.LastA11yTreeUpdate()
-		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); !found {
+		focusTipID, _, found := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !found {
 			t.Fatal("expected RoleTooltip node on keyboard focus")
+		}
+		_, saveNode, _ = findA11yNodeByLabel(update, "Save")
+		if got, want := saveNode.DescribedBy(), []a11y.NodeID{focusTipID}; !slices.Equal(got, want) {
+			t.Fatalf("trigger describedBy on keyboard focus = %v, want %v", got, want)
 		}
 
 		cx.SimulateKeystrokes("tab")
@@ -129,6 +198,150 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		update, _ = cx.LastA11yTreeUpdate()
 		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); found {
 			t.Fatal("custom tooltip still in a11y tree after Escape")
+		}
+	})
+}
+
+type tooltipOptionsHost struct {
+	focusA gpui.FocusHandle
+	focusB gpui.FocusHandle
+}
+
+func (h *tooltipOptionsHost) Drop(_ *gpui.App) {
+	h.focusA.Release()
+	h.focusB.Release()
+}
+
+func (h *tooltipOptionsHost) Render(window *gpui.Window, cx *gpui.Context[tooltipOptionsHost]) gpui.IntoElement {
+	nonHoverable := WithTooltip(
+		Button(ButtonOptions{
+			ID:          gpui.ElementIDName("tip-non-hoverable"),
+			Label:       "Immediate",
+			FocusHandle: &h.focusA,
+			Style: ButtonStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+					return el.W(gpui.Px(80)).H(gpui.Px(28))
+				},
+			},
+		}, window, cx.App),
+		"Dismisses immediately",
+		TooltipDelay(100*time.Millisecond),
+		TooltipHoverable(false),
+		TooltipPlacement(gpui.TooltipPlacementBelow),
+	)
+
+	withCallerDesc := WithTooltip(
+		Button(ButtonOptions{
+			ID:          gpui.ElementIDName("tip-custom-desc"),
+			Label:       "Described",
+			FocusHandle: &h.focusB,
+			Style: ButtonStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+					return el.W(gpui.Px(80)).H(gpui.Px(28))
+				},
+			},
+		}, window, cx.App).AriaDescription("Caller description"),
+		"Secondary tooltip",
+		TooltipDelay(100*time.Millisecond),
+		TooltipPlacement(gpui.TooltipPlacementBelow),
+	)
+
+	return gpui.NewDiv().
+		SizeFull().
+		P(gpui.Px(40)).
+		Flex().
+		FlexRow().
+		Gap(gpui.Px(20)).
+		Child(nonHoverable).
+		Child(withCallerDesc)
+}
+
+func TestTooltip_HoverableFalseAndCustomDescription(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[tooltipOptionsHost]) *tooltipOptionsHost {
+			return &tooltipOptionsHost{
+				focusA: cx.FocusHandle(),
+				focusB: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(60), gpui.Px(50)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.Executor().AdvanceClock(120 * time.Millisecond)
+		cx.RunUntilParked()
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		cx.RunUntilParked()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		firstTipID, firstTipNode, ok := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !ok {
+			t.Fatal("expected RoleTooltip node for non-hoverable tooltip")
+		}
+		firstAuthorID, ok := firstTipNode.AuthorID()
+		if !ok || firstAuthorID == "" {
+			t.Fatal("expected non-empty AuthorID on first tooltip")
+		}
+		_, immNode, _ := findA11yNodeByLabel(update, "Immediate")
+		if got, want := immNode.DescribedBy(), []a11y.NodeID{firstTipID}; !slices.Equal(got, want) {
+			t.Fatalf("Immediate describedBy = %v, want %v", got, want)
+		}
+
+		tipBounds, ok := firstTipNode.Bounds()
+		if !ok {
+			t.Fatal("non-hoverable tooltip missing bounds")
+		}
+		var scale float32
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		tipCenter := gpui.NewPoint(
+			gpui.Px(float32((tipBounds.X0+tipBounds.X1)/2)/scale),
+			gpui.Px(float32((tipBounds.Y0+tipBounds.Y1)/2)/scale),
+		)
+		cx.SimulateMouseMove(tipCenter, gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.RunUntilParked()
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		cx.RunUntilParked()
+
+		update, _ = cx.LastA11yTreeUpdate()
+		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); found {
+			t.Fatal("expected TooltipHoverable(false) to hide immediately when pointer leaves trigger")
+		}
+		_, immNode, _ = findA11yNodeByLabel(update, "Immediate")
+		if got := immNode.DescribedBy(); len(got) != 0 {
+			t.Fatalf("Immediate describedBy after hide = %v, want empty", got)
+		}
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(160), gpui.Px(50)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.Executor().AdvanceClock(120 * time.Millisecond)
+		cx.RunUntilParked()
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		cx.RunUntilParked()
+
+		update, _ = cx.LastA11yTreeUpdate()
+		secondTipID, secondTipNode, ok := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !ok {
+			t.Fatal("expected RoleTooltip node for second trigger")
+		}
+		secondAuthorID, ok := secondTipNode.AuthorID()
+		if !ok || secondAuthorID == "" {
+			t.Fatal("expected non-empty AuthorID on second tooltip")
+		}
+		if secondAuthorID == firstAuthorID {
+			t.Fatalf("expected distinct tooltip AuthorIDs for distinct triggers, both were %q", firstAuthorID)
+		}
+		_, descNode, ok := findA11yNodeByLabel(update, "Described")
+		if !ok {
+			t.Fatal("missing Described button node")
+		}
+		if desc, ok := descNode.Description(); !ok || desc != "Caller description" {
+			t.Fatalf("Described description = %q (%v), want Caller description", desc, ok)
+		}
+		if got, want := descNode.DescribedBy(), []a11y.NodeID{secondTipID}; !slices.Equal(got, want) {
+			t.Fatalf("Described describedBy = %v, want %v", got, want)
 		}
 	})
 }

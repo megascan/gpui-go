@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -510,6 +511,21 @@ func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.aria.readOnly = Some(readOnly)
 }
 
+// AriaDescribedBy links this element to describing elements by their AccessibilityID.
+func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
+	for _, id := range ids {
+		if id == "" || slices.Contains(i.aria.describedBy, id) {
+			continue
+		}
+		i.aria.describedBy = append(i.aria.describedBy, id)
+	}
+}
+
+// HasAriaDescription reports whether an accessible description has been set.
+func (i *Interactivity) HasAriaDescription() bool {
+	return i.aria.description.IsSome()
+}
+
 func (i *Interactivity) hasPinchListeners() bool {
 	return len(i.pinchListeners) != 0
 }
@@ -881,6 +897,12 @@ func (m *StatefulInteractive[S]) AriaLabel(label SharedString) S {
 // AriaDescription sets the accessible description.
 func (m *StatefulInteractive[S]) AriaDescription(description SharedString) S {
 	m.self.Interactivity().aria.description = Some(description)
+	return m.self
+}
+
+// AriaDescribedBy links this element to describing elements by their AccessibilityID.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaDescribedBy(ids...)
 	return m.self
 }
 
@@ -1347,6 +1369,7 @@ type ariaProperties struct {
 	authorID         Option[SharedString]
 	label            Option[SharedString]
 	description      Option[SharedString]
+	describedBy      []SharedString
 	keyshortcuts     Option[SharedString]
 	selected         Option[bool]
 	expanded         Option[bool]
