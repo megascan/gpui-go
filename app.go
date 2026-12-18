@@ -261,6 +261,8 @@ func (a *Application) WithWindowing(request WindowingRequest) *Application {
 }
 
 // Run starts the application. onFinishLaunching is called once the app is fully launched.
+// On WebAssembly (GOOS=js), Run blocks after starting asynchronous browser initialization so
+// standalone programs do not exit; embedders that drive their own lifecycle should use RunEmbedded.
 func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	this := a.app
 	borrow := a.app.Borrow()
@@ -274,6 +276,7 @@ func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	})
 	if runtime.GOOS == "js" {
 		retainedApplications = append(retainedApplications, a)
+		select {}
 	}
 	runtime.KeepAlive(a)
 }

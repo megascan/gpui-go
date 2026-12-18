@@ -116,9 +116,9 @@ Fix: check the weak handle's error and stop. The table in [Async work and tasks]
 
 `TestAppContext` has no `AdvanceClock`: call `cx.Executor().AdvanceClock(d)`. `VisualTestContext` is one window inside a test app. `VisualTestAppContext` is a different type that runs on the real platform.
 
-### The web build needs two extra steps
+### The web build needs bundled fonts (and `select {}` only for embedded hosts)
 
-`Run` returns on `GOOS=js`, so end `main` with `select {}`. The browser has no system fonts: load fonts with `cx.TextSystem().AddFonts(...)` before rendering text. See [Platforms](platforms.md#web-goosjs).
+`Application.Run` blocks on `GOOS=js` so standard apps do not exit at launch. Only callers of `Application.RunEmbedded` or direct `WebPlatform.Run` must end `main` with `select {}`. In all web builds, the browser has no system fonts: load fonts with `cx.TextSystem().AddFonts(...)` before rendering text. See [Platforms](platforms.md#web-goosjs).
 
 ### SVGs and asset images render nothing
 
