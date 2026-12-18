@@ -563,6 +563,7 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 										if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
 											window.nextFrame.tabStops.insert(&focusHandle)
 										}
+										clickListeners := i.clickListeners
 										if hitbox != nil {
 											if gpuiutil.DebugAssertions {
 												i.paintDebugInfo(globalID, hitbox, style, window, cx)
@@ -594,13 +595,28 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 
 										if window.a11y.isActive() && !window.IsInert() {
 											if globalID != nil {
+												nodeID := globalID.accesskitNodeID()
+												hasExplicitClick := false
 												if len(i.a11yActionListeners) != 0 {
-													nodeID := globalID.accesskitNodeID()
 													listeners := i.a11yActionListeners
 													i.a11yActionListeners = nil
 													for _, entry := range listeners {
+														if entry.action == a11y.ActionClick {
+															hasExplicitClick = true
+														}
 														window.OnA11yAction(nodeID, entry.action, entry.listener)
 													}
+												}
+												if len(clickListeners) != 0 && !hasExplicitClick {
+													window.OnA11yAction(nodeID, a11y.ActionClick, func(_ a11y.ActionData, window *Window, cx *App) {
+														event := ClickEventKeyboard(KeyboardClickEvent{
+															Button: KeyboardButtonEnter,
+															Bounds: bounds,
+														})
+														for _, listener := range clickListeners {
+															listener(&event, window, cx)
+														}
+													})
 												}
 											}
 										}
