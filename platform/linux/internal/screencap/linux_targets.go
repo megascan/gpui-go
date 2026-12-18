@@ -133,7 +133,7 @@ func getX11Targets() ([]gpui.ScapTarget, error) {
 		return nil, err
 	}
 	if wmClientList == atomNone {
-		panic("EWMH not supported")
+		return nil, errors.New("EWMH not supported")
 	}
 	atomNetWMName, err := getAtom(conn, "_NET_WM_NAME")
 	if err != nil {
