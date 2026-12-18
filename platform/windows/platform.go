@@ -784,9 +784,7 @@ func (p *WindowsPlatform) ScreenCaptureSources() *scheduler.OneshotReceiver[sche
 }
 
 func scapScreenSources(executor gpui.ForegroundExecutor) *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]] {
-	tx, rx := scheduler.Oneshot[scheduler.Result[[]gpui.ScreenCaptureSource]]()
-	gpuiutil.LogErr(tx.Send(scheduler.Result[[]gpui.ScreenCaptureSource]{Err: errors.New("screen capture sources are not available yet")}))
-	return rx
+	return gpui.ScapScreenSources(executor)
 }
 
 // ActiveWindow returns the window that has activation, if gpui owns it.
