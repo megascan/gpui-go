@@ -270,3 +270,61 @@ func TestEventQueue_DestroyAfterDisconnectIsNoop(t *testing.T) {
 		t.Fatal("Destroy touched a queue of a disconnected display")
 	}
 }
+
+func TestBuildMessages_NonNullTypes(t *testing.T) {
+	other := &Interface{Name: "test_other", Version: 1}
+	iface := &Interface{
+		Name:    "test_types",
+		Version: 1,
+		Methods: []Message{
+			{Name: "empty", Signature: "", Since: 1},
+			{Name: "bind", Signature: "usun", Since: 1},
+			{Name: "short", Signature: "oo", Since: 1, Types: []*Interface{other}},
+		},
+	}
+	addr := iface.C()
+	msgs := loadPtr(addr + 16)
+	for k, wantLen := range []int{1, 4, 2} {
+		m := msgs + uintptr(k)*24
+		types := loadPtr(m + 16)
+		if types == 0 {
+			t.Fatalf("message %d has null types pointer", k)
+		}
+		for j := 0; j < wantLen; j++ {
+			got := loadPtr(types + uintptr(j)*8)
+			if k == 2 && j == 0 {
+				if got == 0 || goString(loadPtr(got)) != "test_other" {
+					t.Fatalf("message %d arg %d = %#x, want test_other", k, j, got)
+				}
+			} else if got != 0 {
+				t.Fatalf("message %d arg %d = %#x, want 0", k, j, got)
+			}
+		}
+	}
+	desc := DescribeC(addr)
+	if strings.Contains(desc, "<null-types>") {
+		t.Fatalf("unexpected <null-types> in:\n%s", desc)
+	}
+	if !strings.Contains(desc, `request bind "usun" 3:<nil>`) || !strings.Contains(desc, `request short "oo" 0:test_other 1:<nil>`) {
+		t.Fatalf("unexpected description:\n%s", desc)
+	}
+}
+
+func TestDescribeC_ReportsNullTypes(t *testing.T) {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	name := cString("test_null")
+	mname := cString("bind")
+	sig := cString("usun")
+	pin.Pin(&name[0])
+	pin.Pin(&mname[0])
+	pin.Pin(&sig[0])
+	msg := cMessage{name: &mname[0], signature: &sig[0]}
+	pin.Pin(&msg)
+	ci := cInterface{name: &name[0], version: 1, methodCount: 1, methods: &msg}
+	pin.Pin(&ci)
+	got := DescribeC(uintptr(unsafe.Pointer(&ci)))
+	if !strings.Contains(got, "<null-types>") {
+		t.Fatalf("DescribeC did not flag null types:\n%s", got)
+	}
+}
