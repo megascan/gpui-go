@@ -170,3 +170,38 @@ func TestLint_DocsCaseCollision(t *testing.T) {
 		t.Fatalf("want case problem, got %v", probs)
 	}
 }
+
+func TestLint_UnusedDirectRequires(t *testing.T) {
+	goMod := `module example.com/m
+
+go 1.27
+
+require (
+	example.com/active v1.0.0
+	example.com/darwinonly v1.0.0
+	example.com/wasmonly v1.0.0
+	example.com/unused v1.0.0
+	example.com/stubonly v1.0.0
+)
+
+require example.com/indirect v1.0.0 // indirect
+`
+	probs := lintTree(t, map[string]string{
+		"go.mod":                goMod,
+		"pkg/a.go":              "package pkg\n\nimport _ \"example.com/active/sub\"\n",
+		"pkg/d_darwin.go":       "package pkg\n\nimport _ \"example.com/darwinonly\"\n",
+		"pkg/w_js.go":           "//go:build js && wasm\n\npackage pkg\n\nimport _ \"example.com/wasmonly\"\n",
+		"internal/deps/deps.go": "//go:build deps\n\npackage deps\n\nimport _ \"example.com/stubonly\"\n",
+	})
+	if !hasProblem(probs, "direct require example.com/unused is not imported") {
+		t.Fatalf("want unused require problem, got %v", probs)
+	}
+	if !hasProblem(probs, "direct require example.com/stubonly is not imported") {
+		t.Fatalf("want stubonly require problem, got %v", probs)
+	}
+	for _, okMod := range []string{"example.com/active", "example.com/darwinonly", "example.com/wasmonly", "example.com/indirect"} {
+		if hasProblem(probs, okMod) {
+			t.Fatalf("unexpected problem for %s: %v", okMod, probs)
+		}
+	}
+}
