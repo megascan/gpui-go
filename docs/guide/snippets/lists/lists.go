@@ -134,3 +134,82 @@ func (n *Notes) Render(_ *gpui.Window, _ *gpui.Context[Notes]) gpui.IntoElement 
 	}
 	return column
 }
+
+// Feed is a variable-height list with height estimation, targeted scrolling, and focusable rows.
+type Feed struct {
+	items   []string
+	handles []gpui.FocusHandle
+	state   gpui.ListState
+}
+
+// NewFeed creates a feed with count focusable rows and an estimated height hint.
+func NewFeed(count int, cx *gpui.Context[Feed]) *Feed {
+	state := gpui.NewListState(0, gpui.ListAlignmentTop, gpui.Px(0)).
+		WithEstimatedHeight(func(_ int) gpui.Pixels { return gpui.Px(40) })
+	items := make([]string, count)
+	handles := make([]gpui.FocusHandle, count)
+	opts := make([]gpui.Option[gpui.FocusHandle], count)
+	for ix := range count {
+		items[ix] = fmt.Sprintf("Item %d", ix)
+		handles[ix] = cx.FocusHandle().WithTabStop(true)
+		opts[ix] = gpui.Some(handles[ix].Clone())
+	}
+	state.SpliceFocusable(gpui.Range{Start: 0, End: 0}, opts...)
+	return &Feed{items: items, handles: handles, state: state}
+}
+
+// Drop releases the list state's focus handles and the view's own focus handles.
+func (f *Feed) Drop(_ *gpui.App) {
+	f.state.Release()
+	for _, h := range f.handles {
+		h.Release()
+	}
+}
+
+// Resize appends or truncates items and synchronizes the list state count.
+func (f *Feed) Resize(count int, cx *gpui.Context[Feed]) {
+	for len(f.items) < count {
+		ix := len(f.items)
+		f.items = append(f.items, fmt.Sprintf("Item %d", ix))
+		f.handles = append(f.handles, cx.FocusHandle().WithTabStop(true))
+	}
+	if count < len(f.items) {
+		for _, h := range f.handles[count:] {
+			h.Release()
+		}
+		f.items = f.items[:count]
+		f.handles = f.handles[:count]
+	}
+	f.state.SyncCount(count)
+	cx.Notify()
+}
+
+// JumpTo scrolls item ix into view using strategy.
+func (f *Feed) JumpTo(ix int, strategy gpui.ScrollStrategy, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItem(ix, strategy)
+	cx.Notify()
+}
+
+// JumpToWithInset scrolls item ix into view with a viewport edge inset.
+func (f *Feed) JumpToWithInset(ix int, strategy gpui.ScrollStrategy, offset gpui.Pixels, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItemWithOffset(ix, strategy, offset)
+	cx.Notify()
+}
+
+// Render renders the feed in a bounded viewport.
+func (f *Feed) Render(_ *gpui.Window, cx *gpui.Context[Feed]) gpui.IntoElement {
+	return gpui.NewDiv().
+		SizeFull().
+		Child(
+			gpui.NewList(f.state, weakProcessor(cx, func(this *Feed, ix int, _ *gpui.Window, _ *gpui.Context[Feed]) gpui.AnyElement {
+				return gpui.NewDiv().
+					H(gpui.Px(40)).
+					WFull().
+					TrackFocus(this.handles[ix]).
+					ChildText(this.items[ix]).
+					IntoAnyElement()
+			})).
+				W(gpui.Px(200)).
+				H(gpui.Px(100)),
+		)
+}

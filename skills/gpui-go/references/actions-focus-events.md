@@ -6,6 +6,7 @@
 - Key bindings and contexts
 - Handling actions on elements
 - Focus handles
+- Focus trapping
 - Mouse and keyboard events
 - Drag and drop
 - Complete example: keyboard todo list
@@ -150,6 +151,16 @@ func (e *Editor) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 			panic(err)
 		}
 ```
+
+## Focus trapping
+
+- `.FocusTrap()` and `.FocusTrapWhen(active bool)` are on `Interactive` (no `ID` needed) and restrict Tab / Shift-Tab traversal to the element's subtree while painted.
+- `.FocusTrapOptions(gpui.FocusTrapOptions{Active, AutoFocus, RestoreFocus, InitialFocus})` requires `.ID(...)` (`StatefulInteractive`):
+  - `AutoFocus`: moves focus into the trap on activation if focus is outside.
+  - `RestoreFocus`: saves the focused handle on activation and restores it on deactivation or unmount.
+  - `InitialFocus`: `gpui.Option[gpui.FocusHandle]` overriding the first tab stop. Downgraded internally, so the caller still owns and releases its handle.
+  - Pair modal containers with `.Role(a11y.RoleDialog).AriaModal(true)`.
+- Custom elements without a `Div` can wrap painting their trapped subtree with `window.WithFocusTrap(active, func(window *gpui.Window) R { ... })`.
 
 ## Mouse and keyboard events
 
