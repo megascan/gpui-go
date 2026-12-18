@@ -57,10 +57,7 @@ func (p *PreparedWebGraphics) Release() {
 		p.Surface = nil
 	}
 	if p.Context != nil {
-		p.Context.Queue.Release()
-		p.Context.Device.Release()
-		p.Context.Adapter.Release()
-		p.Context.Instance.Release()
+		p.Context.Release()
 		p.Context = nil
 	}
 }
