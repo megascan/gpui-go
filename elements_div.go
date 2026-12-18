@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -1040,6 +1041,66 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaRequired sets whether the element is required.
+func (m *StatefulInteractive[S]) AriaRequired(required bool) S {
+	m.self.Interactivity().aria.required = Some(required)
+	return m.self
+}
+
+// AriaInvalid sets the accessible invalid state.
+func (m *StatefulInteractive[S]) AriaInvalid(invalid a11y.Invalid) S {
+	m.self.Interactivity().aria.invalid = Some(invalid)
+	return m.self
+}
+
+// AriaCurrent sets the accessible current state.
+func (m *StatefulInteractive[S]) AriaCurrent(current a11y.AriaCurrent) S {
+	m.self.Interactivity().aria.current = Some(current)
+	return m.self
+}
+
+// AriaBusy sets whether the element is busy.
+func (m *StatefulInteractive[S]) AriaBusy(busy bool) S {
+	m.self.Interactivity().aria.busy = Some(busy)
+	return m.self
+}
+
+// AriaLiveAtomic sets whether live-region updates are announced atomically.
+func (m *StatefulInteractive[S]) AriaLiveAtomic(atomic bool) S {
+	m.self.Interactivity().aria.liveAtomic = Some(atomic)
+	return m.self
+}
+
+// AriaSort sets the accessible sort direction.
+func (m *StatefulInteractive[S]) AriaSort(sort a11y.SortDirection) S {
+	m.self.Interactivity().aria.sortDirection = Some(sort)
+	return m.self
+}
+
+// AriaLabelledBy sets the author ids of elements that label this element.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().aria.labelledBy = slices.Clone(ids)
+	return m.self
+}
+
+// AriaDescribedBy sets the author ids of elements that describe this element.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().aria.describedBy = slices.Clone(ids)
+	return m.self
+}
+
+// AriaControls sets the author ids of elements controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().aria.controls = slices.Clone(ids)
+	return m.self
+}
+
+// AriaErrorMessage sets the author id of the element describing an error on this element.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().aria.errorMessage = Some(id)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1370,6 +1431,16 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	required         Option[bool]
+	invalid          Option[a11y.Invalid]
+	current          Option[a11y.AriaCurrent]
+	busy             Option[bool]
+	liveAtomic       Option[bool]
+	sortDirection    Option[a11y.SortDirection]
+	labelledBy       []SharedString
+	describedBy      []SharedString
+	controls         []SharedString
+	errorMessage     Option[SharedString]
 }
 
 // Interactivity powers the general-purpose interactivity of the Div element.

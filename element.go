@@ -383,6 +383,11 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 							hasTransform: hasTransform,
 							transform:    activeTransform,
 						}
+						if interactive, ok := any(d.Element).(InteractiveElement); ok {
+							if rels, ok := interactive.Interactivity().a11yPendingRelations(); ok {
+								window.a11y.nodes.recordPendingRelations(nodeID, rels)
+							}
+						}
 						if gpuiutil.DebugAssertions {
 							window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
 								synthetic:      false,
