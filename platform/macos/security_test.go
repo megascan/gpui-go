@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+
+	"github.com/megascan/gpui-go/internal/urlcheck"
 )
 
 type securityLogWriter func([]byte) (int, error)
@@ -45,6 +47,28 @@ func TestSecurity_SEC018_OpenURLRefusesNonWebSchemes(t *testing.T) {
 		p.OpenURL(raw)
 		if len(*logs) == before {
 			t.Errorf("OpenURL(%q) logged no rejection error", raw)
+		}
+	}
+}
+
+func TestSecurity_OpenURLAllowedCustomSchemes(t *testing.T) {
+	logs := captureSecurityLogs(t)
+	var p MacPlatform
+	input := []string{" ZED ", "file", "javascript", "1bad"}
+	p.SetAllowedURLSchemes(input)
+	input[0] = "mutated"
+
+	if len(p.state.allowedURLSchemes) != 1 || p.state.allowedURLSchemes[0] != "zed" {
+		t.Fatalf("allowedURLSchemes = %q, want [zed]", p.state.allowedURLSchemes)
+	}
+	if got, err := urlcheck.ValidateOpenURL("zed://file/tmp/a", p.state.allowedURLSchemes...); err != nil || got != "zed://file/tmp/a" {
+		t.Fatalf("ValidateOpenURL(zed://file/tmp/a) = %q, %v; want zed://file/tmp/a", got, err)
+	}
+	for _, blocked := range []string{"other://blocked", "file:///etc/passwd", "javascript:alert(1)"} {
+		before := len(*logs)
+		p.OpenURL(blocked)
+		if len(*logs) == before {
+			t.Errorf("OpenURL(%q) logged no rejection error", blocked)
 		}
 	}
 }

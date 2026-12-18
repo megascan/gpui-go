@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"sync"
 
+	"github.com/megascan/gpui-go/internal/urlcheck"
 	"github.com/megascan/gpui-go/scheduler"
 )
 
@@ -20,6 +21,7 @@ type VisualTestPlatform struct {
 	clipboard          Option[ClipboardItem]
 	findPasteboardMu   sync.Mutex
 	findPasteboard     Option[ClipboardItem]
+	allowedURLSchemes  []string
 }
 
 var _ Platform = (*VisualTestPlatform)(nil)
@@ -138,6 +140,15 @@ func (p *VisualTestPlatform) WindowAppearance() WindowAppearance {
 // OpenURL opens url through the wrapped platform.
 func (p *VisualTestPlatform) OpenURL(url string) {
 	p.platform.OpenURL(url)
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *VisualTestPlatform) SetAllowedURLSchemes(schemes []string) {
+	normalized := urlcheck.NormalizeAllowedSchemes(schemes)
+	p.allowedURLSchemes = normalized
+	if p.platform != nil {
+		p.platform.SetAllowedURLSchemes(normalized)
+	}
 }
 
 // OnOpenURLs ignores the callback.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -135,6 +136,7 @@ type LinuxCommon struct {
 	systemNotifications  *dbus.SystemNotificationState
 	sessionBus           lazyBus
 	systemBus            lazyBus
+	allowedURLSchemes    []string
 }
 
 type lazyBus struct {
@@ -470,9 +472,19 @@ func spawnDetached(executor gpui.BackgroundExecutor, body func()) {
 	}).Detach()
 }
 
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURIInternal.
+func (c *LinuxCommon) SetAllowedURLSchemes(schemes []string) {
+	c.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
+}
+
+// AllowedURLSchemes returns a defensive copy of the custom URL schemes allowed by OpenURIInternal.
+func (c *LinuxCommon) AllowedURLSchemes() []string {
+	return slices.Clone(c.allowedURLSchemes)
+}
+
 // OpenURIInternal opens uri with the desktop's launchers, falling back to the OpenURI portal.
-func OpenURIInternal(executor gpui.BackgroundExecutor, bus func() (*godbus.Conn, error), uri string, activationToken gpui.Option[string], environment gpui.GraphicalEnvironment) {
-	validated, err := urlcheck.ValidateOpenURL(uri)
+func OpenURIInternal(executor gpui.BackgroundExecutor, bus func() (*godbus.Conn, error), uri string, activationToken gpui.Option[string], environment gpui.GraphicalEnvironment, extraSchemes ...string) {
+	validated, err := urlcheck.ValidateOpenURL(uri, extraSchemes...)
 	if err != nil {
 		slog.Error(err.Error())
 		return

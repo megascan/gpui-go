@@ -1309,7 +1309,7 @@ func (c *WaylandConnection) OpenURI(uri string) {
 		return
 	}
 	state := c.state()
-	common.OpenURIInternal(state.Common.BackgroundExecutor, state.Common.SessionBus, uri, gpui.None[string](), state.graphicalEnvironment)
+	common.OpenURIInternal(state.Common.BackgroundExecutor, state.Common.SessionBus, uri, gpui.None[string](), state.graphicalEnvironment, state.Common.AllowedURLSchemes()...)
 }
 
 // RevealPath shows path in the file manager, with an activation token when the compositor
@@ -1798,7 +1798,7 @@ func (p WaylandClientStatePtr) activationTokenListener(token *wlproto.XdgActivat
 			environment := state.graphicalEnvironment
 			switch pending := pending.(type) {
 			case PendingActivationURI:
-				common.OpenURIInternal(executor, state.Common.SessionBus, pending.URI, gpui.Some(activationToken), environment)
+				common.OpenURIInternal(executor, state.Common.SessionBus, pending.URI, gpui.Some(activationToken), environment, state.Common.AllowedURLSchemes()...)
 			case PendingActivationPath:
 				common.RevealPathInternal(executor, state.Common.SessionBus, pending.Path, gpui.Some(activationToken), environment)
 			case PendingActivationWindow:
@@ -1807,7 +1807,9 @@ func (p WaylandClientStatePtr) activationTokenListener(token *wlproto.XdgActivat
 					activation.Activate(activationToken, window.Surface())
 				}
 			}
-			token.Destroy()
+			if token != nil {
+				token.Destroy()
+			}
 		},
 	}
 }

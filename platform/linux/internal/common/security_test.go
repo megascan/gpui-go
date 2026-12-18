@@ -140,6 +140,54 @@ func TestSecurity_SEC018_OpenURIRefusesNonWebSchemes(t *testing.T) {
 	}
 }
 
+func TestOpenURIInternal_ConfiguredCustomSchemes(t *testing.T) {
+	calls := secStubLaunchers(t)
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(eventLoop.Close)
+	c, mainReceiver, powerReceiver := NewLinuxCommon(eventLoop.GetSignal())
+	t.Cleanup(func() {
+		c.Close()
+		mainReceiver.Close()
+		powerReceiver.Close()
+	})
+
+	input := []string{" ZED ", "file", "javascript", "1bad"}
+	c.SetAllowedURLSchemes(input)
+	input[0] = "mutated"
+
+	gotSchemes := c.AllowedURLSchemes()
+	if len(gotSchemes) != 1 || gotSchemes[0] != "zed" {
+		t.Fatalf("AllowedURLSchemes() = %q, want [zed]", gotSchemes)
+	}
+	gotSchemes[0] = "tampered"
+	if again := c.AllowedURLSchemes(); len(again) != 1 || again[0] != "zed" {
+		t.Fatalf("AllowedURLSchemes() aliased internal slice: %q", again)
+	}
+
+	var bus atomic.Int64
+	for _, uri := range []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"other://blocked",
+	} {
+		OpenURIInternal(c.BackgroundExecutor, secFailingBus(&bus), uri, gpui.None[string](), gpui.GraphicalEnvironment{}, c.AllowedURLSchemes()...)
+	}
+	OpenURIInternal(c.BackgroundExecutor, secFailingBus(&bus), "zed://file/tmp/a", gpui.None[string](), gpui.GraphicalEnvironment{}, c.AllowedURLSchemes()...)
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(secLauncherCalls(t, calls)) < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(200 * time.Millisecond)
+	got := secLauncherCalls(t, calls)
+	if len(got) != 1 || got[0] != "zed://file/tmp/a" || bus.Load() != 0 {
+		t.Fatalf("launches = %q, bus calls = %d; want [zed://file/tmp/a]", got, bus.Load())
+	}
+}
+
 func TestSecurity_SEC027_ReadFdWithTimeoutHasTotalDeadline(t *testing.T) {
 	read, write := newPipe(t)
 	timeout := 200 * time.Millisecond

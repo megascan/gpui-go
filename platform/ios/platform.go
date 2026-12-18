@@ -23,7 +23,8 @@ import (
 // IosPlatform is the iOS implementation of gpui.Platform. Close is its drop.
 type IosPlatform struct {
 	gpui.PlatformDefaults
-	state *iosPlatformState
+	state             *iosPlatformState
+	allowedURLSchemes []string
 }
 
 var _ gpui.Platform = (*IosPlatform)(nil)
@@ -256,7 +257,7 @@ func (p *IosPlatform) WindowAppearance() gpui.WindowAppearance {
 
 // OpenURL presents http(s) URLs in a Safari view controller and hands others to the system.
 func (p *IosPlatform) OpenURL(url string) {
-	validated, err := urlcheck.ValidateOpenURL(url)
+	validated, err := urlcheck.ValidateOpenURL(url, p.allowedURLSchemes...)
 	if err != nil {
 		slog.Error("GPUI iOS: " + err.Error())
 		return
@@ -279,6 +280,11 @@ func (p *IosPlatform) OpenURL(url string) {
 		}
 	}
 	openURLWithSystem(nativeURL)
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *IosPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
 }
 
 // OnOpenURLs registers the callback for URLs the app is asked to open.

@@ -36,6 +36,7 @@ type WebPlatform struct {
 	gestures               *webGestures
 	cursorRestoreListeners []*EventListenerHandle
 	reduceMotionListener   *EventListenerHandle
+	allowedURLSchemes      []string
 }
 
 var _ gpui.Platform = (*WebPlatform)(nil)
@@ -435,7 +436,7 @@ func (p *WebPlatform) OnReduceMotionChange(callback func()) {
 
 // OpenURL opens url with window.open.
 func (p *WebPlatform) OpenURL(url string) {
-	validated, err := urlcheck.ValidateOpenURL(url)
+	validated, err := urlcheck.ValidateOpenURL(url, p.allowedURLSchemes...)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("Refusing to open URL '%s': %v", url, err))
 		return
@@ -443,6 +444,11 @@ func (p *WebPlatform) OpenURL(url string) {
 	if _, err := jsCall(p.browserWindow, "open", validated, "_blank", "noopener,noreferrer"); err != nil {
 		slog.Warn(fmt.Sprintf("Failed to open URL '%s': %s", validated, jsErrorDebug(err)))
 	}
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *WebPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
 }
 
 // OnOpenURLs registers the open-URLs callback.
