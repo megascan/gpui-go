@@ -12,11 +12,21 @@ const fixtureParity = `# Parity
 
 ## 2. Totals
 
+<!-- paritycheck:begin section-2-areas -->
 | Area file | Upstream scope | Milestone | Go paths owned | Files | Public items | Tests |
 |---|---|---|---|---|---|---|
 | [parity/a.md](parity/a.md) | a | M0 | root | 1 | 2 | 1 |
+<!-- paritycheck:end section-2-areas -->
 
-| Total | | | | | 2 | 1 |
+## 4. File map
+
+### a
+
+| Upstream file | LOC | Go file | Public items | Tests |
+|---|---|---|---|---|
+| ` + "`src/a.rs`" + ` | 10 | ` + "`a.go`" + ` | 2 | 1 |
+| ` + "`src/omitted.rs`" + ` | 5 | ` + "`-`" + ` | 0 | 0 |
+| ` + "`src/index.rs`" + ` | 5 | ` + "`internal/cmd/(index)`" + ` | 0 | 0 |
 
 ## 5. Deviations and limits
 
@@ -24,7 +34,19 @@ const fixtureParity = `# Parity
 |---|---|---|---|
 | L-GLYPH | x | y | z |
 
+### Area-local deviations
+
+<!-- paritycheck:begin section-5-area-deviations -->
+| Id | Area | Deviation | Upstream |
+|---|---|---|---|
+| D-NAME | [parity/a.md](parity/a.md) | x | y |
+<!-- paritycheck:end section-5-area-deviations -->
+
 ## 6. Examples
+
+| Upstream | LOC | Go package | Notes | Status |
+|---|---|---|---|---|
+| ` + "`examples/ex.rs`" + ` | 10 | ` + "`examples/ex`" + ` |  | done |
 `
 
 const fixtureArea = `# Parity: a
@@ -84,6 +106,7 @@ func baseTree() map[string]string {
 		"docs/port/parity/styled-methods.tsv": "# rust_method\tgo_method\tmacro\tsource\nw_0p5\tW0p5\tstyle_helpers\tstyles.rs:1\n",
 		"a.go":                                fixtureGo,
 		"a_test.go":                           fixtureGoTest,
+		"examples/ex/main.go":                 "package main\nfunc main() {}\n",
 	}
 }
 

@@ -18,16 +18,39 @@ type Row struct {
 	Status  string
 }
 
+type Deviation struct {
+	ID          string
+	Area        string
+	Line        int
+	Description string
+	Upstream    string
+}
+
+type FileMapRow struct {
+	Line     int
+	Upstream string
+	GoFile   string
+}
+
+type ExampleRow struct {
+	Line     int
+	Upstream string
+	GoPkg    string
+	Status   string
+}
+
 type Area struct {
-	Name       string
-	File       string
-	Rows       []Row
-	Deviations map[string]int
+	Name          string
+	File          string
+	Rows          []Row
+	Deviations    map[string]int
+	DeviationRows []Deviation
 }
 
 type Expect struct {
 	Items int
 	Tests int
+	Line  int
 }
 
 type Matrix struct {
@@ -36,6 +59,8 @@ type Matrix struct {
 	Expect     map[string]Expect
 	Registered map[string]int
 	Styled     map[string]bool
+	FileMap    []FileMapRow
+	Examples   []ExampleRow
 }
 
 type Problem struct {
