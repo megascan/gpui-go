@@ -156,9 +156,10 @@ Go-port-specific items come first:
 
 Read only what the task needs:
 
-- references/api-cheatsheet.md: entities, contexts, windows, globals, subscriptions, the "who releases what" table and leak-detection modes.
-- references/elements-styling.md: Div and its mixins, units, colors, text, conditional styling, components, uniform_list and list, img/svg/canvas, popovers, animation and tooltips.
+- references/api-cheatsheet.md: entities, contexts, windows, globals, subscriptions, Go-only UI packages (`textinput`, `slider`, `sticky`, `ui`), the "who releases what" table and leak-detection modes.
+- references/elements-styling.md: Div and its mixins, units, colors, text, conditional styling, components, uniform_list and list (see `docs/guide/lists-and-scrolling.md` for `sticky` pinned headers), img/svg/canvas, popovers, animation and tooltips.
 - references/actions-focus-events.md: actions (hand-written and actiongen), keymaps, key contexts, focus handles, mouse, keyboard, drag-and-drop, and the full todo-list example.
 - references/async-testing.md: tasks, timers, background work, debouncing, RunTest, VisualTestContext clicks and keystrokes, fake clock, and headless screenshots.
 - references/platforms.md: per-OS build requirements, backend selection, env vars, the web (wasm) build and known limits.
 - references/rust-to-go.md: the D-* deviation table and a Rust to Go API mapping, for porting upstream GPUI or Zed code.
+- Go-only package guides: `docs/guide/text-input.md` (`textinput`), `docs/guide/slider.md` (`slider`), `docs/guide/lists-and-scrolling.md` (`sticky`), `docs/guide/ui-primitives.md` (`ui`).

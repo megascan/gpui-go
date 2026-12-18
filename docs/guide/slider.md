@@ -1,6 +1,6 @@
 # Slider
 
-Package `slider` adds a horizontal slider with one or more ordered thumbs: a single value, a min/max range, or nested limits such as a hard range around a soft one. Upstream GPUI has no slider, so this is a gpui-go addition rather than a port. A runnable demo with all three shapes is `go run ./examples/slider`.
+Package `slider` adds a horizontal slider with one or more ordered thumbs: a single value, a min/max range, or nested limits such as a hard range around a soft one. Upstream GPUI has no slider, so this is a gpui-go addition rather than a port. The snippet below is in [snippets/slider](snippets/slider/), with a test in [slider_test.go](snippets/slider/slider_test.go). A runnable demo with all three shapes is `go run ./examples/slider`.
 
 ## Handle and values
 

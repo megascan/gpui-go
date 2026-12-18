@@ -1,6 +1,6 @@
 # UI Primitives
 
-Package `ui` (`github.com/megascan/gpui-go/ui`) provides unstyled-by-default accessible form and chrome primitives built on `gpui` and `a11y`: `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, and `VirtualGrid`. Run the demo with `go run ./examples/ui_primitives`.
+Package `ui` (`github.com/megascan/gpui-go/ui`) provides unstyled-by-default accessible form and chrome primitives built on `gpui` and `a11y`: `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, and `VirtualGrid`. The snippets below are in [snippets/ui](snippets/ui/), with tests in [ui_test.go](snippets/ui/ui_test.go). Run the demo with `go run ./examples/ui_primitives`.
 
 ## Pattern
 

@@ -43,3 +43,26 @@ func TestLog_Append(t *testing.T) {
 		}
 	})
 }
+
+func TestMenu_PinsHeader(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		menu, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[Menu]) *Menu {
+			return NewMenu()
+		})
+		defer menu.Release()
+		vcx.RunUntilParked()
+
+		menu.Update(vcx, func(m *Menu, cx *gpui.Context[Menu]) {
+			m.sticky.Scroll().SetOffset(gpui.NewPoint(gpui.Px(0), gpui.Px(-80)))
+			cx.Notify()
+		})
+		vcx.RunUntilParked()
+
+		vcx.Update(func(_ *gpui.Window, cx *gpui.App) {
+			pin, ok := menu.Read(cx).sticky.Pinned()
+			if !ok || pin.Section != 0 {
+				t.Fatalf("pinned = (%+v, %v), want section 0 pinned", pin, ok)
+			}
+		})
+	})
+}
