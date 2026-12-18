@@ -242,3 +242,146 @@ func TestButton_ClickKeyboardA11yAndDisabled(t *testing.T) {
 		}
 	})
 }
+
+type expandableButtonHost struct {
+	expanded    bool
+	toggleCount int
+	popupCount  int
+}
+
+func (h *expandableButtonHost) Render(window *gpui.Window, cx *gpui.Context[expandableButtonHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	disclosure := Button(ButtonOptions{
+		ID:       gpui.ElementIDName("btn-disclosure"),
+		Label:    "Details",
+		Expanded: gpui.Some(h.expanded),
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *expandableButtonHost, cx *gpui.Context[expandableButtonHost]) {
+				h.toggleCount++
+				h.expanded = !h.expanded
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	popupOnly := Button(ButtonOptions{
+		ID:       gpui.ElementIDName("btn-popup-only"),
+		Label:    "Actions",
+		HasPopup: gpui.Some(a11y.HasPopupMenu),
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *expandableButtonHost, cx *gpui.Context[expandableButtonHost]) {
+				h.popupCount++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	return gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Gap(gpui.Px(8)).
+		Child(disclosure).
+		Child(popupOnly)
+}
+
+func TestButton_A11yExpandCollapseAndPopupOnly(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[expandableButtonHost]) *expandableButtonHost {
+			return &expandableButtonHost{}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *expandableButtonHost {
+			var h *expandableButtonHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		detailsID, detailsNode, ok := findA11yNodeByLabel(update, "Details")
+		if !ok {
+			t.Fatal("Details button missing from a11y tree")
+		}
+		if !detailsNode.SupportsAction(a11y.ActionExpand) || !detailsNode.SupportsAction(a11y.ActionCollapse) {
+			t.Fatal("Details button missing ActionExpand or ActionCollapse")
+		}
+
+		actionsID, actionsNode, ok := findA11yNodeByLabel(update, "Actions")
+		if !ok {
+			t.Fatal("Actions button missing from a11y tree")
+		}
+		if _, hasExp := actionsNode.IsExpanded(); hasExp {
+			t.Fatal("Actions button should not have IsExpanded")
+		}
+		if popup, ok := actionsNode.HasPopup(); !ok || popup != a11y.HasPopupMenu {
+			t.Fatalf("Actions hasPopup = %v (%v), want HasPopupMenu", popup, ok)
+		}
+		if !actionsNode.SupportsAction(a11y.ActionClick) {
+			t.Fatal("Actions button missing ActionClick")
+		}
+		if actionsNode.SupportsAction(a11y.ActionExpand) || actionsNode.SupportsAction(a11y.ActionCollapse) {
+			t.Fatal("Actions popup-only button should not advertise ActionExpand or ActionCollapse")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionExpand,
+			TargetNode: detailsID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().toggleCount != 1 || !read().expanded {
+			t.Fatalf("after ActionExpand: toggleCount=%d expanded=%v", read().toggleCount, read().expanded)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionExpand,
+			TargetNode: detailsID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().toggleCount != 1 || !read().expanded {
+			t.Fatalf("duplicate ActionExpand changed state: toggleCount=%d expanded=%v", read().toggleCount, read().expanded)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionCollapse,
+			TargetNode: detailsID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().toggleCount != 2 || read().expanded {
+			t.Fatalf("after ActionCollapse: toggleCount=%d expanded=%v", read().toggleCount, read().expanded)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionCollapse,
+			TargetNode: detailsID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().toggleCount != 2 || read().expanded {
+			t.Fatalf("duplicate ActionCollapse changed state: toggleCount=%d expanded=%v", read().toggleCount, read().expanded)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: actionsID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if read().popupCount != 1 {
+			t.Fatalf("Actions popupCount = %d, want 1", read().popupCount)
+		}
+	})
+}

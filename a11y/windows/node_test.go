@@ -525,3 +525,167 @@ func TestNode_EnqueueSimplePropertyChanges_ControlsUnchangedPreservesExistingRef
 		t.Fatalf("target 2 refcount %d after unchanged enqueue, want 1", target2Obj.RefCount())
 	}
 }
+
+func TestNode_HasPopupOnlyExposesInvokeAndAriaProperties(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetLabel("Window")
+	window.SetChildren([]a11y.NodeID{1, 2})
+
+	menuBtn := a11y.NewNode(a11y.RoleButton)
+	menuBtn.SetLabel("Menu")
+	menuBtn.SetHasPopup(a11y.HasPopupMenu)
+	menuBtn.AddAction(a11y.ActionClick)
+
+	dialogBtn := a11y.NewNode(a11y.RoleButton)
+	dialogBtn.SetLabel("Settings")
+	dialogBtn.SetHasPopup(a11y.HasPopupDialog)
+	dialogBtn.AddAction(a11y.ActionClick)
+
+	tree := a11y.NewTree(0)
+	tree.ToolkitName = gpuiutil.Some("gpui")
+	update := a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: menuBtn},
+			{ID: 2, Node: dialogBtn},
+		},
+		Tree:   gpuiutil.Some(tree),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}
+
+	handler := &recordingHandler{}
+	context := newContext(WindowHandle{}, consumer.NewTree(update, true), handler, false)
+	defer context.Release()
+
+	var buf []uint16
+	menuNode := nodeByLocalID(t, context, 1)
+	mw := nodeWrapper{node: &menuNode, stringBuffer: &buf}
+	if !mw.isInvokePatternSupported() {
+		t.Fatal("HasPopupMenu-only button should support Invoke")
+	}
+	if mw.isExpandCollapsePatternSupported() {
+		t.Fatal("HasPopupMenu-only button should not support ExpandCollapse")
+	}
+	if got := mw.ariaProperties(); got != (optString{value: "haspopup=menu", ok: true}) {
+		t.Fatalf("menu ariaProperties = %+v, want haspopup=menu", got)
+	}
+
+	dialogNode := nodeByLocalID(t, context, 2)
+	dw := nodeWrapper{node: &dialogNode, stringBuffer: &buf}
+	if !dw.isInvokePatternSupported() {
+		t.Fatal("HasPopupDialog-only button should support Invoke")
+	}
+	if dw.isExpandCollapsePatternSupported() {
+		t.Fatal("HasPopupDialog-only button should not support ExpandCollapse")
+	}
+	if got := dw.ariaProperties(); got != (optString{value: "haspopup=dialog", ok: true}) {
+		t.Fatalf("dialog ariaProperties = %+v, want haspopup=dialog", got)
+	}
+
+	obj := context.getOrCreatePlatformNode(menuNode.ID())
+	defer obj.Release()
+	p := platformNodeOf(obj.Interface(platformNodeSimple))
+	if err := p.invoke(); err != nil {
+		t.Fatalf("invoke failed: %v", err)
+	}
+	if len(handler.requests) != 1 || handler.requests[0].Action != a11y.ActionClick || handler.requests[0].TargetNode != 1 {
+		t.Fatalf("requests = %+v, want single ActionClick on node 1", handler.requests)
+	}
+}
+
+func TestNode_ExpandCollapseProviderAndActions(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetLabel("Window")
+	window.SetChildren([]a11y.NodeID{1, 2})
+
+	collapsed := a11y.NewNode(a11y.RoleButton)
+	collapsed.SetLabel("Disclosure")
+	collapsed.SetExpanded(false)
+	collapsed.AddAction(a11y.ActionClick)
+	collapsed.AddAction(a11y.ActionExpand)
+	collapsed.AddAction(a11y.ActionCollapse)
+
+	expanded := a11y.NewNode(a11y.RoleButton)
+	expanded.SetLabel("Dropdown")
+	expanded.SetHasPopup(a11y.HasPopupMenu)
+	expanded.SetExpanded(true)
+	expanded.AddAction(a11y.ActionClick)
+	expanded.AddAction(a11y.ActionExpand)
+	expanded.AddAction(a11y.ActionCollapse)
+
+	tree := a11y.NewTree(0)
+	tree.ToolkitName = gpuiutil.Some("gpui")
+	update := a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: collapsed},
+			{ID: 2, Node: expanded},
+		},
+		Tree:   gpuiutil.Some(tree),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}
+
+	handler := &recordingHandler{}
+	context := newContext(WindowHandle{}, consumer.NewTree(update, true), handler, false)
+	defer context.Release()
+
+	var buf []uint16
+	cNode := nodeByLocalID(t, context, 1)
+	cw := nodeWrapper{node: &cNode, stringBuffer: &buf}
+	if !cw.isExpandCollapsePatternSupported() {
+		t.Fatal("collapsed button should support ExpandCollapse")
+	}
+	if cw.isInvokePatternSupported() {
+		t.Fatal("collapsed button should not support Invoke")
+	}
+	if got := cw.expandCollapseState(); got != expandCollapseStateCollapsed {
+		t.Fatalf("collapsed state = %v, want %v", got, expandCollapseStateCollapsed)
+	}
+
+	cObj := context.getOrCreatePlatformNode(cNode.ID())
+	defer cObj.Release()
+	cp := platformNodeOf(cObj.Interface(platformNodeSimple))
+	if err := cp.setExpanded(false); err != invalidOperation() {
+		t.Fatalf("collapse on collapsed returned %v, want invalidOperation", err)
+	}
+	if err := cp.setExpanded(true); err != nil {
+		t.Fatalf("expand on collapsed failed: %v", err)
+	}
+
+	eNode := nodeByLocalID(t, context, 2)
+	ew := nodeWrapper{node: &eNode, stringBuffer: &buf}
+	if !ew.isExpandCollapsePatternSupported() {
+		t.Fatal("expanded button should support ExpandCollapse")
+	}
+	if ew.isInvokePatternSupported() {
+		t.Fatal("expanded button should not support Invoke")
+	}
+	if got := ew.expandCollapseState(); got != expandCollapseStateExpanded {
+		t.Fatalf("expanded state = %v, want %v", got, expandCollapseStateExpanded)
+	}
+	if got := ew.ariaProperties(); got != (optString{value: "haspopup=menu", ok: true}) {
+		t.Fatalf("expanded popup ariaProperties = %+v, want haspopup=menu", got)
+	}
+
+	eObj := context.getOrCreatePlatformNode(eNode.ID())
+	defer eObj.Release()
+	ep := platformNodeOf(eObj.Interface(platformNodeSimple))
+	if err := ep.setExpanded(true); err != invalidOperation() {
+		t.Fatalf("expand on expanded returned %v, want invalidOperation", err)
+	}
+	if err := ep.setExpanded(false); err != nil {
+		t.Fatalf("collapse on expanded failed: %v", err)
+	}
+
+	if len(handler.requests) != 2 {
+		t.Fatalf("requests = %+v, want 2", handler.requests)
+	}
+	if handler.requests[0].Action != a11y.ActionExpand || handler.requests[0].TargetNode != 1 {
+		t.Fatalf("request[0] = %+v, want ActionExpand on 1", handler.requests[0])
+	}
+	if handler.requests[1].Action != a11y.ActionCollapse || handler.requests[1].TargetNode != 2 {
+		t.Fatalf("request[1] = %+v, want ActionCollapse on 2", handler.requests[1])
+	}
+}
