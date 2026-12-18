@@ -94,6 +94,15 @@ func (d *WindowsDispatcher) Dispatch(runnable gpui.RunnableVariant, priority gpu
 	}
 }
 
+var postMainThreadWake = func(hwnd HWND, validationNumber uintptr) error {
+	return win32.PostMessageW(
+		hwnd,
+		WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
+		win32.WPARAM(validationNumber),
+		win32.LPARAM(0),
+	)
+}
+
 // DispatchOnMainThread queues runnable for the main thread and posts one wake-up message until
 // the main thread drains the queue.
 func (d *WindowsDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
@@ -101,12 +110,7 @@ func (d *WindowsDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, 
 		return
 	}
 	if !d.WakePosted.Swap(true) {
-		if err := win32.PostMessageW(
-			d.PlatformWindowHandle.AsRaw(),
-			WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
-			win32.WPARAM(d.validationNumber),
-			win32.LPARAM(0),
-		); err != nil {
+		if err := postMainThreadWake(d.PlatformWindowHandle.AsRaw(), d.validationNumber); err != nil {
 			d.WakePosted.Store(false)
 			gpuiutil.LogErr(err)
 		}
@@ -195,15 +199,11 @@ func (d *WindowsDispatcher) RepostDeferredWake() {
 	if !d.ForegroundDeferred.Swap(false) {
 		return
 	}
-	d.WakePosted.Store(true)
-	if err := win32.PostMessageW(
-		d.PlatformWindowHandle.AsRaw(),
-		WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD,
-		win32.WPARAM(d.validationNumber),
-		win32.LPARAM(0),
-	); err != nil {
-		d.WakePosted.Store(false)
-		gpuiutil.LogErr(err)
+	if !d.WakePosted.Swap(true) {
+		if err := postMainThreadWake(d.PlatformWindowHandle.AsRaw(), d.validationNumber); err != nil {
+			d.WakePosted.Store(false)
+			gpuiutil.LogErr(err)
+		}
 	}
 }
 

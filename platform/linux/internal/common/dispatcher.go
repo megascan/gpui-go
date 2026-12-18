@@ -181,7 +181,6 @@ func (s *PriorityQueueCalloopSender[T]) Close() {
 type PriorityQueueCalloopReceiver[T any] struct {
 	receiver *gpui.PriorityQueueReceiver[T]
 	source   *PingSource
-	ping     *Ping
 }
 
 // NewPriorityQueueCalloopReceiver creates a priority queue whose receiver is an event source.
@@ -191,10 +190,9 @@ func NewPriorityQueueCalloopReceiver[T any]() (*PriorityQueueCalloopSender[T], *
 		panic(fmt.Sprintf("Failed to create a Ping.: %v", err))
 	}
 	tx, rx := gpui.NewPriorityQueueReceiver[T]()
-	return newPriorityQueueCalloopSender(tx, ping.Clone()), &PriorityQueueCalloopReceiver[T]{
+	return newPriorityQueueCalloopSender(tx, ping), &PriorityQueueCalloopReceiver[T]{
 		receiver: rx,
 		source:   source,
-		ping:     ping,
 	}
 }
 
@@ -215,10 +213,8 @@ func (r *PriorityQueueCalloopReceiver[T]) Interest() Interest { return InterestR
 
 // ProcessEvents delivers every queued item, then Closed and removal once the senders are gone.
 func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, callback func(ChannelEvent[T])) (PostAction, error) {
-	clearReadiness := false
 	disconnected := false
 	action, err := r.source.ProcessEvents(readiness, func(struct{}) {
-		isEmpty := true
 		receiver := r.receiver.Clone()
 		defer receiver.Close()
 		for item, err := range receiver.TryIter() {
@@ -227,13 +223,9 @@ func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, cal
 				continue
 			}
 			callback(ChannelEvent[T]{Msg: item})
-			isEmpty = false
 		}
 		if disconnected {
 			callback(ChannelEvent[T]{Closed: true})
-		}
-		if isEmpty {
-			clearReadiness = true
 		}
 	})
 	if err != nil {
@@ -241,11 +233,8 @@ func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, cal
 	}
 	if disconnected {
 		return PostActionRemove, nil
-	} else if clearReadiness {
-		return action, nil
 	}
-	r.ping.Ping()
-	return PostActionContinue, nil
+	return action, nil
 }
 
 // Close drops the receiver and closes its ping source.

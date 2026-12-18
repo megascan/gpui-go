@@ -3,11 +3,13 @@
 package apple
 
 import (
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/apple/cf"
 	"github.com/megascan/gpui-go/internal/apple/gcd"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/scheduler"
@@ -207,25 +209,26 @@ func TestDispatcher_DispatchAfterCoroutine(t *testing.T) {
 
 func TestDispatcher_NestedLoopRunsCallbackAndDefersCoroutine(t *testing.T) {
 	prevDepth := callbackDepth
-	prevSchedule := scheduleRetry
-	prevDeferred := deferredMain
-	prevPending := deferredRetryPending
+	prevEnqueue := enqueueMainWake
+	prevInstall := installRunLoopObserver
 	t.Cleanup(func() {
-		for _, r := range deferredMain {
-			r.Close()
-		}
-		deferredMain = prevDeferred
-		deferredRetryPending = prevPending
 		callbackDepth = prevDepth
-		scheduleRetry = prevSchedule
+		enqueueMainWake = prevEnqueue
+		installRunLoopObserver = prevInstall
 	})
-	deferredMain = nil
-	deferredRetryPending = false
+
+	d := NewAppleDispatcher()
+	defer d.Close()
 
 	depth := 2
-	retries := 0
+	observerInstalls := 0
+	wakes := 0
 	callbackDepth = func() int { return depth }
-	scheduleRetry = func() { retries++ }
+	enqueueMainWake = func(uintptr) { wakes++ }
+	installRunLoopObserver = func(uintptr) *cf.Owned[cf.RunLoopObserver] {
+		observerInstalls++
+		return nil
+	}
 
 	coroRan := false
 	coroFuture := scheduler.Async(func(*scheduler.Scope) struct{} {
@@ -235,93 +238,170 @@ func TestDispatcher_NestedLoopRunsCallbackAndDefersCoroutine(t *testing.T) {
 	coroRunnable, coroTask := scheduler.SpawnAsyncTask(scheduler.NewRunnableMetaWithCallersLocation(), coroFuture, func(*scheduler.Runnable) {})
 	coroTask.Detach()
 
-	handleMainRunnable(coroRunnable)
+	d.DispatchOnMainThread(coroRunnable, scheduler.PriorityMedium)
+	if wakes != 1 {
+		t.Fatalf("wakes = %d, want 1", wakes)
+	}
+	trampoline(d.handle)
 	if coroRan {
 		t.Fatal("coroutine runnable executed inside nested callback depth")
 	}
-	if len(deferredMain) != 1 {
-		t.Fatalf("len(deferredMain) = %d, want 1", len(deferredMain))
+	if !d.hasDeferredMain() {
+		t.Fatal("coroutine runnable was not deferred")
 	}
-	if retries != 1 {
-		t.Fatalf("retries = %d, want 1", retries)
+	if observerInstalls != 1 {
+		t.Fatalf("observerInstalls = %d, want 1", observerInstalls)
 	}
 
 	cbRan := false
 	cbRunnable := scheduler.NewCallbackRunnable(func() {
 		cbRan = true
 	})
-	handleMainRunnable(cbRunnable)
+	d.DispatchOnMainThread(cbRunnable, scheduler.PriorityMedium)
+	trampoline(d.handle)
 	if !cbRan {
 		t.Fatal("non-coroutine callback did not execute immediately inside nested callback depth")
 	}
 	if coroRan {
 		t.Fatal("coroutine runnable executed while running non-coroutine callback at nested depth")
 	}
-	if len(deferredMain) != 1 {
-		t.Fatalf("len(deferredMain) = %d, want 1", len(deferredMain))
+	if !d.hasDeferredMain() {
+		t.Fatal("deferred coroutine unexpectedly dropped")
 	}
 
-	retryDeferredMain()
+	d.flushDeferredFromObserver()
 	if coroRan {
-		t.Fatal("retryDeferredMain executed coroutine at nested depth")
+		t.Fatal("flushDeferredFromObserver executed coroutine at nested depth")
 	}
-	if retries != 2 {
-		t.Fatalf("retries = %d, want 2", retries)
+	if observerInstalls != 1 {
+		t.Fatalf("observerInstalls = %d, want 1", observerInstalls)
 	}
 
 	depth = foregroundCallbackDepth
-	retryDeferredMain()
+	d.flushDeferredFromObserver()
 	if !coroRan {
 		t.Fatal("deferred coroutine did not run once depth returned to top level")
 	}
-	if len(deferredMain) != 0 {
-		t.Fatalf("len(deferredMain) = %d, want 0", len(deferredMain))
+	if d.hasDeferredMain() {
+		t.Fatal("deferredMain not empty after top-level flush")
 	}
 }
 
 func TestDispatcher_NestedLoopDefersCallbackWhileAppBorrowed(t *testing.T) {
 	prevDepth := callbackDepth
-	prevSchedule := scheduleRetry
-	prevDeferred := deferredMain
-	prevPending := deferredRetryPending
+	prevEnqueue := enqueueMainWake
+	prevInstall := installRunLoopObserver
 	t.Cleanup(func() {
-		for _, r := range deferredMain {
-			r.Close()
-		}
-		deferredMain = prevDeferred
-		deferredRetryPending = prevPending
 		callbackDepth = prevDepth
-		scheduleRetry = prevSchedule
+		enqueueMainWake = prevEnqueue
+		installRunLoopObserver = prevInstall
 	})
-	deferredMain = nil
-	deferredRetryPending = false
+
+	d := NewAppleDispatcher()
+	defer d.Close()
 
 	callbackDepth = func() int { return 2 }
-	retries := 0
-	scheduleRetry = func() { retries++ }
+	observerInstalls := 0
+	enqueueMainWake = func(uintptr) {}
+	installRunLoopObserver = func(uintptr) *cf.Owned[cf.RunLoopObserver] {
+		observerInstalls++
+		return nil
+	}
 
 	var cell gpui.AppCell
 	borrow := cell.BorrowMut()
 
 	cbRan := false
-	handleMainRunnable(scheduler.NewCallbackRunnable(func() {
+	d.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
 		cbRan = true
-	}))
+	}), scheduler.PriorityMedium)
+	trampoline(d.handle)
 	if cbRan {
 		borrow.Release()
 		t.Fatal("callback ran while App was borrowed")
 	}
-	if len(deferredMain) != 1 || retries != 1 {
+	if observerInstalls != 1 {
 		borrow.Release()
-		t.Fatalf("deferred = %d, retries = %d, want 1, 1", len(deferredMain), retries)
+		t.Fatalf("observerInstalls = %d, want 1", observerInstalls)
 	}
 
 	borrow.Release()
-	retryDeferredMain()
+	d.flushDeferredFromObserver()
 	if !cbRan {
 		t.Fatal("callback did not run once App borrow ended at nested depth")
 	}
-	if len(deferredMain) != 0 {
-		t.Fatalf("len(deferredMain) = %d, want 0", len(deferredMain))
+	if d.hasDeferredMain() {
+		t.Fatal("deferredMain not empty after App borrow ended")
+	}
+}
+
+func TestDispatcher_MainQueueCoalescesWakesAndRespectsPriority(t *testing.T) {
+	prevDepth := callbackDepth
+	prevEnqueue := enqueueMainWake
+	t.Cleanup(func() {
+		callbackDepth = prevDepth
+		enqueueMainWake = prevEnqueue
+	})
+
+	d := NewAppleDispatcher()
+	defer d.Close()
+
+	callbackDepth = func() int { return foregroundCallbackDepth }
+	wakes := 0
+	enqueueMainWake = func(uintptr) { wakes++ }
+
+	var order []string
+	d.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+		order = append(order, "low")
+	}), scheduler.PriorityLow)
+	d.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+		order = append(order, "high")
+	}), scheduler.PriorityHigh)
+	d.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {
+		order = append(order, "medium")
+	}), scheduler.PriorityMedium)
+
+	if wakes != 1 {
+		t.Fatalf("three main-thread dispatches produced %d wakes, want 1", wakes)
+	}
+
+	trampoline(d.handle)
+	want := []string{"high", "medium", "low"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order = %v, want %v", order, want)
+	}
+	if d.wakePosted.Load() {
+		t.Fatal("wakePosted remained true after draining main queue")
+	}
+}
+
+func TestDispatcher_CloseShutsDownQueuesAndDeferredRunnables(t *testing.T) {
+	prevEnqueue := enqueueMainWake
+	prevInstall := installRunLoopObserver
+	t.Cleanup(func() {
+		enqueueMainWake = prevEnqueue
+		installRunLoopObserver = prevInstall
+	})
+	enqueueMainWake = func(uintptr) {}
+	installRunLoopObserver = func(uintptr) *cf.Owned[cf.RunLoopObserver] { return nil }
+
+	d := NewAppleDispatcher()
+	d.deferMainRunnable(scheduler.NewCallbackRunnable(func() {}))
+	d.DispatchOnMainThread(scheduler.NewCallbackRunnable(func() {}), scheduler.PriorityMedium)
+
+	d.Close()
+	d.Close()
+
+	if !d.closed.Load() {
+		t.Fatal("Close did not mark dispatcher closed")
+	}
+	if d.hasDeferredMain() {
+		t.Fatal("Close did not clear deferred runnables")
+	}
+	if _, ok := dispatchers.Get(d.handle); ok {
+		t.Fatal("Close did not unregister dispatcher handle")
+	}
+	if _, ok, err := d.mainReceiver.TryPop(); ok || err == nil {
+		t.Fatalf("TryPop after Close = (%v, %v), want disconnect", ok, err)
 	}
 }
