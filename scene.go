@@ -68,9 +68,11 @@ type Scene struct {
 	// Surfaces are the scene's surfaces, in drawing order after Finish.
 	Surfaces []PaintSurface
 	// NativeViews are where the scene's native views show through, in drawing order after Finish.
-	NativeViews []PaintNativeView
-	animations  []spriteAnimation
-	transform   Option[sceneTransform]
+	NativeViews            []PaintNativeView
+	animations             []spriteAnimation
+	transform              Option[sceneTransform]
+	subtreeBoundsStack     []Bounds[ScaledPixels]
+	anyPrimitiveSinceScans int
 }
 
 // Clear empties the scene, keeping its allocations.
@@ -91,6 +93,8 @@ func (s *Scene) Clear() {
 	s.NativeViews = s.NativeViews[:0]
 	s.animations = s.animations[:0]
 	s.transform = None[sceneTransform]()
+	s.subtreeBoundsStack = s.subtreeBoundsStack[:0]
+	s.anyPrimitiveSinceScans = 0
 }
 
 func (s *Scene) insertAnimatedSprite(sprite MonochromeSprite, animation spriteAnimation) {
@@ -495,6 +499,9 @@ func (s *Scene) recordPrimitive(kind primitiveKind, index uint32, clipped Bounds
 		order := s.primitiveBounds.insert(clipped, kind, kind.maxSharedKind())
 		s.pushOp(op, order)
 	}
+	if n := len(s.subtreeBoundsStack); n > 0 {
+		s.subtreeBoundsStack[n-1] = s.subtreeBoundsStack[n-1].Join(clipped)
+	}
 	s.paintOperations = append(s.paintOperations, op)
 }
 
@@ -587,6 +594,9 @@ func (s *Scene) replayOp(op paintOperation, prev *Scene) {
 func (s *Scene) Finish() {
 	if gpuiutil.DebugAssertions && len(s.layerStack) != 0 {
 		panic("unbalanced scene layers")
+	}
+	if gpuiutil.DebugAssertions && len(s.subtreeBoundsStack) != 0 {
+		panic("unbalanced scene subtree bounds")
 	}
 	keys := &s.sortKeys
 	sortInPlace(s.Shadows, keys, func(shadow *Shadow) (uint32, uint32) { return shadow.Order, 0 })
@@ -1691,10 +1701,27 @@ func (s *Scene) updateQuads(from, to sceneMark, f func(quad *Quad)) {
 	}
 }
 
+func (s *Scene) pushSubtreeBounds() {
+	s.subtreeBoundsStack = append(s.subtreeBoundsStack, Bounds[ScaledPixels]{})
+}
+
+func (s *Scene) popSubtreeBounds() Bounds[ScaledPixels] {
+	n := len(s.subtreeBoundsStack) - 1
+	bounds := s.subtreeBoundsStack[n]
+	s.subtreeBoundsStack = s.subtreeBoundsStack[:n]
+	if n > 0 {
+		s.subtreeBoundsStack[n-1] = s.subtreeBoundsStack[n-1].Join(bounds)
+	}
+	return bounds
+}
+
 func (s *Scene) anyPrimitiveSince(from sceneMark, f func(bounds Bounds[ScaledPixels]) bool) bool {
 	for _, operation := range s.paintOperations[from.operations:] {
-		if operation.kind == paintOperationPrimitive && f(s.opClippedBounds(operation)) {
-			return true
+		if operation.kind == paintOperationPrimitive {
+			s.anyPrimitiveSinceScans++
+			if f(s.opClippedBounds(operation)) {
+				return true
+			}
 		}
 	}
 	return false
