@@ -1777,7 +1777,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 }
 
 func assertElementIDStackEmpty(stack *elementIDStack) {
-	if n := len(stack.ids); n != 0 {
+	if n := stack.len(); n != 0 {
 		panic(fmt.Sprintf("assertion `left == right` failed\n  left: %d\n right: 0", n))
 	}
 }
