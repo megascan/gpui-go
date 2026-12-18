@@ -75,3 +75,14 @@ func (f *Form) Drop(_ *gpui.App) {
 func (f *Form) Render(_ *gpui.Window, _ *gpui.Context[Form]) gpui.IntoElement {
 	return gpui.NewDiv().P(gpui.Px(16)).TextSize(gpui.Px(14)).Child(f.name.Clone())
 }
+
+func newPlainName(cx *gpui.Context[Form]) gpui.Entity[textinput.TextInput] {
+	name := cx.New(func(cx *gpui.Context[textinput.TextInput]) *textinput.TextInput {
+		return textinput.New(cx, textinput.Options{
+			Placeholder: "Preset name",
+			MaxRunes:    24,
+			AriaLabel:   "Preset name",
+		})
+	})
+	return name
+}
