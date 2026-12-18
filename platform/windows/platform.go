@@ -608,10 +608,17 @@ func (p *WindowsPlatform) beginVsyncThread() {
 }
 
 func encodeRestartArguments(arguments []string) string {
+	return encodeCommandLineArguments(arguments)
+}
+
+func encodeCommandLineArguments(arguments []string) string {
 	var encoded strings.Builder
 	for index, argument := range arguments {
 		if index > 0 {
 			encoded.WriteByte(' ')
+		}
+		if i := strings.IndexByte(argument, 0); i >= 0 {
+			argument = argument[:i]
 		}
 		encoded.WriteByte('"')
 		backslashCount := 0
