@@ -342,7 +342,7 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 			return struct{}{}
 		},
 		func(_ gpui.Bounds[gpui.Pixels], _ struct{}, window *gpui.Window, _ *gpui.App) {
-			if !s.dragging {
+			if !s.dragging && (!visible || target == nil) {
 				return
 			}
 			window.OnMouseEvent(func(ev *gpui.MouseMoveEvent, phase gpui.DispatchPhase, window *gpui.Window, _ *gpui.App) {
