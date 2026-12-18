@@ -1,6 +1,7 @@
 package gpui
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -119,6 +120,110 @@ func TestStyle_TextStyleRefinement(t *testing.T) {
 	}
 	if got := style.TextStyle().FontWeight; got != Some(FontWeightSemibold) {
 		t.Fatalf("font_weight = %v", got)
+	}
+}
+
+func TestStyle_StyleFromRefinement(t *testing.T) {
+	got := StyleFromRefinement(StyleRefinement{})
+	want := DefaultStyle()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("StyleFromRefinement(empty) != DefaultStyle()\n got %+v\nwant %+v", got, want)
+	}
+	if got.Display != DisplayBlock {
+		t.Errorf("Display = %v, want DisplayBlock", got.Display)
+	}
+	if got.FlexShrink != 1.0 {
+		t.Errorf("FlexShrink = %v, want 1.0", got.FlexShrink)
+	}
+	if got.Overflow != (PointOf[Overflow]{X: OverflowVisible, Y: OverflowVisible}) {
+		t.Errorf("Overflow = %+v, want OverflowVisible", got.Overflow)
+	}
+	if got.Inset != EdgesLengthAuto() {
+		t.Errorf("Inset = %+v, want EdgesLengthAuto()", got.Inset)
+	}
+	if got.Size != SizeLengthAuto() || got.MinSize != SizeLengthAuto() || got.MaxSize != SizeLengthAuto() {
+		t.Errorf("Size/MinSize/MaxSize = %+v/%+v/%+v, want SizeLengthAuto()", got.Size, got.MinSize, got.MaxSize)
+	}
+	if got.FlexBasis != LengthAuto() {
+		t.Errorf("FlexBasis = %+v, want LengthAuto()", got.FlexBasis)
+	}
+	if got.Margin != EdgesLengthZero() {
+		t.Errorf("Margin = %+v, want EdgesLengthZero()", got.Margin)
+	}
+
+	partial := StyleRefinement{
+		Display:    Some(DisplayFlex),
+		FlexGrow:   Some[float32](2.0),
+		Inset:      EdgesOfRefinement[Length]{Top: Some(LengthDefinite(DefiniteLengthAbsolute(Px(8).ToAbsoluteLength())))},
+		Size:       SizeOfRefinement[Length]{Width: Some(LengthDefinite(DefiniteLengthAbsolute(Px(100).ToAbsoluteLength())))},
+		Margin:     EdgesOfRefinement[Length]{Left: Some(LengthDefinite(DefiniteLengthAbsolute(Px(4).ToAbsoluteLength())))},
+		Background: Some[Fill](Red().ToFill()),
+	}
+	gotPartial := StyleFromRefinement(partial)
+	wantPartial := DefaultStyle().Refined(partial)
+	if !reflect.DeepEqual(gotPartial, wantPartial) {
+		t.Fatalf("StyleFromRefinement(partial) != DefaultStyle().Refined(partial)\n got %+v\nwant %+v", gotPartial, wantPartial)
+	}
+	if gotPartial.Display != DisplayFlex {
+		t.Errorf("partial Display = %v, want DisplayFlex", gotPartial.Display)
+	}
+	if gotPartial.FlexGrow != 2.0 || gotPartial.FlexShrink != 1.0 {
+		t.Errorf("partial FlexGrow/FlexShrink = %v/%v, want 2.0/1.0", gotPartial.FlexGrow, gotPartial.FlexShrink)
+	}
+	if gotPartial.Inset.Top != LengthDefinite(DefiniteLengthAbsolute(Px(8).ToAbsoluteLength())) || gotPartial.Inset.Bottom != LengthAuto() {
+		t.Errorf("partial Inset = %+v, want Top=8px and Bottom=Auto", gotPartial.Inset)
+	}
+	if gotPartial.Size.Width != LengthDefinite(DefiniteLengthAbsolute(Px(100).ToAbsoluteLength())) || gotPartial.Size.Height != LengthAuto() {
+		t.Errorf("partial Size = %+v, want Width=100px and Height=Auto", gotPartial.Size)
+	}
+	if gotPartial.Margin.Left != LengthDefinite(DefiniteLengthAbsolute(Px(4).ToAbsoluteLength())) || gotPartial.Margin.Right != LengthDefinite(DefiniteLengthAbsolute(AbsoluteLength{})) {
+		t.Errorf("partial Margin = %+v, want Left=4px and Right=0px", gotPartial.Margin)
+	}
+}
+
+func TestStyle_TextStyleFromRefinement(t *testing.T) {
+	got := TextStyleFromRefinement(TextStyleRefinement{})
+	want := DefaultTextStyle()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("TextStyleFromRefinement(empty) != DefaultTextStyle()\n got %+v\nwant %+v", got, want)
+	}
+	if got.Color != Black() {
+		t.Errorf("Color = %+v, want Black()", got.Color)
+	}
+	if got.FontFamily != ".SystemUIFont" {
+		t.Errorf("FontFamily = %q, want .SystemUIFont", got.FontFamily)
+	}
+	if got.FontSize != Rems(1.).ToAbsoluteLength() {
+		t.Errorf("FontSize = %+v, want 1rem", got.FontSize)
+	}
+	if got.LineHeight != Phi() {
+		t.Errorf("LineHeight = %+v, want Phi()", got.LineHeight)
+	}
+	if got.FontWeight != DefaultFontWeight() {
+		t.Errorf("FontWeight = %v, want DefaultFontWeight()", got.FontWeight)
+	}
+
+	partial := TextStyleRefinement{
+		Color:      Some(Blue()),
+		FontWeight: Some(FontWeightBold),
+		LineClamp:  Some(3),
+	}
+	gotPartial := TextStyleFromRefinement(partial)
+	wantPartial := DefaultTextStyle().Refined(partial)
+	if !reflect.DeepEqual(gotPartial, wantPartial) {
+		t.Fatalf("TextStyleFromRefinement(partial) != DefaultTextStyle().Refined(partial)\n got %+v\nwant %+v", gotPartial, wantPartial)
+	}
+	if gotPartial.Color != Blue() {
+		t.Errorf("partial Color = %+v, want Blue()", gotPartial.Color)
+	}
+	if gotPartial.FontWeight != FontWeightBold {
+		t.Errorf("partial FontWeight = %v, want FontWeightBold", gotPartial.FontWeight)
+	}
+	if gotPartial.LineClamp != Some(3) {
+		t.Errorf("partial LineClamp = %v, want Some(3)", gotPartial.LineClamp)
+	}
+	if gotPartial.FontFamily != ".SystemUIFont" || gotPartial.FontSize != Rems(1.).ToAbsoluteLength() || gotPartial.LineHeight != Phi() {
+		t.Errorf("partial unset fields changed: family=%q size=%+v lineHeight=%+v", gotPartial.FontFamily, gotPartial.FontSize, gotPartial.LineHeight)
 	}
 }
 
