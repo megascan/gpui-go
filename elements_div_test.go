@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -716,14 +717,15 @@ func TestDiv_AccessibilityIDBuilderWritesAuthorID(t *testing.T) {
 
 func TestDiv_WriteA11yInfoStringAndNumericProperties(t *testing.T) {
 	var interactivity Interactivity
-	interactivity.aria.authorID = Some(SharedString("settings.buffer-font-size"))
-	interactivity.aria.label = Some(SharedString("Buffer Font Size"))
-	interactivity.aria.value = Some(SharedString("15"))
-	interactivity.aria.placeholder = Some(SharedString("Search"))
-	interactivity.aria.numericValue = Some(15.0)
-	interactivity.aria.minNumericValue = Some(6.0)
-	interactivity.aria.maxNumericValue = Some(72.0)
-	interactivity.aria.numericValueStep = Some(1.0)
+	aria := interactivity.ensureAria()
+	aria.authorID = Some(SharedString("settings.buffer-font-size"))
+	aria.label = Some(SharedString("Buffer Font Size"))
+	aria.value = Some(SharedString("15"))
+	aria.placeholder = Some(SharedString("Search"))
+	aria.numericValue = Some(15.0)
+	aria.minNumericValue = Some(6.0)
+	aria.maxNumericValue = Some(72.0)
+	aria.numericValueStep = Some(1.0)
 
 	node := a11y.NewNode(a11y.RoleSpinButton)
 	interactivity.writeA11yInfo(&node)
@@ -1206,5 +1208,35 @@ func TestKeystroke_ShiftF10AndMenuParse(t *testing.T) {
 		if source == "menu" && k.Key != "menu" {
 			t.Fatalf("menu = %+v", k)
 		}
+	}
+}
+
+func TestDiv_InteractivityStructSizeAndLazyExtra(t *testing.T) {
+	divSize := unsafe.Sizeof(Div{})
+	interactivitySize := unsafe.Sizeof(Interactivity{})
+	t.Logf("unsafe.Sizeof(Div{}) = %d, unsafe.Sizeof(Interactivity{}) = %d", divSize, interactivitySize)
+	if divSize >= 1350 {
+		t.Fatalf("unsafe.Sizeof(Div{}) = %d, want < 1350", divSize)
+	}
+	if interactivitySize >= 1250 {
+		t.Fatalf("unsafe.Sizeof(Interactivity{}) = %d, want < 1250", interactivitySize)
+	}
+
+	plain := NewDiv().Flex().Bg(Red())
+	if plain.interactivity.extra != nil {
+		t.Fatal("non-interactive Div allocated interactivity extra")
+	}
+
+	plain.OnMouseDown(MouseButtonLeft, func(*MouseDownEvent, *Window, *App) {})
+	if plain.interactivity.extra == nil {
+		t.Fatal("interactive setter did not allocate interactivity extra")
+	}
+	if plain.interactivity.extra.aria != nil {
+		t.Fatal("non-aria setter allocated ariaProperties")
+	}
+
+	withAria := NewDiv().ID("aria-test").AriaLabel("label")
+	if withAria.Interactivity().extra == nil || withAria.Interactivity().extra.aria == nil {
+		t.Fatal("AriaLabel did not allocate extra.aria")
 	}
 }

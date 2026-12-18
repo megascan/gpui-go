@@ -130,3 +130,130 @@ func TestElementGlobalElementIDTests_FrameCost(t *testing.T) {
 		}
 	})
 }
+
+type panicPhaseElement struct {
+	panicOnRequestLayout bool
+	panicOnPrepaint      bool
+	panicOnPaint         bool
+}
+
+func (e *panicPhaseElement) ElementID() (ElementID, bool) { return ElementID{}, false }
+
+func (e *panicPhaseElement) SourceLocation() *SourceLocation { return nil }
+
+func (e *panicPhaseElement) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, int) {
+	if e.panicOnRequestLayout {
+		panic("boom in request_layout")
+	}
+	return window.RequestLayout(DefaultStyle(), nil, cx), 42
+}
+
+func (e *panicPhaseElement) Prepaint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], rl *int, _ *Window, _ *App) int {
+	if e.panicOnPrepaint {
+		panic("boom in prepaint")
+	}
+	return *rl + 1
+}
+
+func (e *panicPhaseElement) Paint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *int, _ *int, _ *Window, _ *App) {
+	if e.panicOnPaint {
+		panic("boom in paint")
+	}
+}
+
+func assertPanicsWith(t *testing.T, want string, fn func()) {
+	t.Helper()
+	var got any
+	func() {
+		defer func() {
+			got = recover()
+		}()
+		fn()
+	}()
+	if got == nil {
+		t.Fatalf("expected panic %q, got none", want)
+	}
+	if s, ok := got.(string); !ok || s != want {
+		t.Fatalf("panic = %#v, want %q", got, want)
+	}
+}
+
+func TestDrawable_PhaseOrderAndPanicRecovery(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := cx.AddWindow(func(_ *Window, _ *Context[Empty]) *Empty {
+			return &Empty{}
+		}).AnyWindowHandle
+
+		divTestUpdateWindow(cx, window, func(window *Window, cx *App) {
+			window.invalidator.setPhase(drawPhasePrepaint)
+			defer window.invalidator.setPhase(drawPhaseNone)
+
+			space := NewSizeOf(AvailableSpaceDefinite(Px(100)), AvailableSpaceDefinite(Px(100)))
+
+			d := newDrawable[int, int](&panicPhaseElement{})
+			assertPanicsWith(t, "must call request_layout before prepaint", func() {
+				d.prepaint(window, cx)
+			})
+			assertPanicsWith(t, "must call prepaint before paint", func() {
+				d.paint(window, cx)
+			})
+
+			d2 := newDrawable[int, int](&panicPhaseElement{})
+			d2.layoutAsRoot(space, window, cx)
+			assertPanicsWith(t, "must call request_layout only once", func() {
+				d2.requestLayout(window, cx)
+			})
+			assertPanicsWith(t, "must call prepaint before paint", func() {
+				d2.paint(window, cx)
+			})
+			d2.prepaint(window, cx)
+			rl, pp := d2.paint(window, cx)
+			if rl != 42 || pp != 43 {
+				t.Fatalf("paint returned (%d, %d), want (42, 43)", rl, pp)
+			}
+			assertPanicsWith(t, "cannot measure after painting", func() {
+				d2.layoutAsRoot(space, window, cx)
+			})
+			assertPanicsWith(t, "must call prepaint before paint", func() {
+				d2.paint(window, cx)
+			})
+
+			dPanicRL := newDrawable[int, int](&panicPhaseElement{panicOnRequestLayout: true})
+			assertPanicsWith(t, "boom in request_layout", func() {
+				dPanicRL.requestLayout(window, cx)
+			})
+			assertPanicsWith(t, "must call request_layout only once", func() {
+				dPanicRL.requestLayout(window, cx)
+			})
+			assertPanicsWith(t, "must call request_layout before prepaint", func() {
+				dPanicRL.prepaint(window, cx)
+			})
+
+			dPanicPP := newDrawable[int, int](&panicPhaseElement{panicOnPrepaint: true})
+			dPanicPP.layoutAsRoot(space, window, cx)
+			assertPanicsWith(t, "boom in prepaint", func() {
+				dPanicPP.prepaint(window, cx)
+			})
+			assertPanicsWith(t, "must call request_layout before prepaint", func() {
+				dPanicPP.prepaint(window, cx)
+			})
+			assertPanicsWith(t, "must call prepaint before paint", func() {
+				dPanicPP.paint(window, cx)
+			})
+
+			dPanicPaint := newDrawable[int, int](&panicPhaseElement{panicOnPaint: true})
+			dPanicPaint.layoutAsRoot(space, window, cx)
+			dPanicPaint.prepaint(window, cx)
+			assertPanicsWith(t, "boom in paint", func() {
+				dPanicPaint.paint(window, cx)
+			})
+			assertPanicsWith(t, "must call prepaint before paint", func() {
+				dPanicPaint.paint(window, cx)
+			})
+			assertPanicsWith(t, "cannot measure after painting", func() {
+				dPanicPaint.layoutAsRoot(space, window, cx)
+			})
+		})
+	})
+}

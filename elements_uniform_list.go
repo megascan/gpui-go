@@ -303,7 +303,10 @@ func (l *UniformList) Prepaint(globalID *GlobalElementID, inspectorID *Inspector
 	}
 	contentSize := Size[Pixels]{Width: contentWidth, Height: pixelsMulUsize(longestItemSize.Height, l.itemCount)}
 
-	sharedScrollOffset := l.interactivity.scrollOffset
+	var sharedScrollOffset *Point[Pixels]
+	if l.interactivity.extra != nil {
+		sharedScrollOffset = l.interactivity.extra.scrollOffset
+	}
 	if sharedScrollOffset == nil {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
@@ -547,7 +550,7 @@ func (l *UniformList) measureItem(listWidth Option[Pixels], window *Window, cx *
 // TrackUniformListScroll tracks and renders scroll state of this list with reference to the
 // given scroll handle; it is upstream's UniformList::track_scroll.
 func (l *UniformList) TrackUniformListScroll(handle UniformListScrollHandle) *UniformList {
-	l.interactivity.trackedScrollHandle = Some(handle.State.BaseHandle)
+	l.interactivity.ensureExtra().trackedScrollHandle = Some(handle.State.BaseHandle)
 	l.scrollHandle = Some(handle)
 	return l
 }
