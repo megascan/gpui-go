@@ -6,8 +6,8 @@ import (
 )
 
 const (
-	defaultSwitchTrackWidth  = gpui.Pixels(36)
-	defaultSwitchTrackHeight = gpui.Pixels(20)
+	defaultSwitchTrackWidth  = gpui.Pixels(44)
+	defaultSwitchTrackHeight = gpui.Pixels(24)
 	defaultSwitchThumbInset  = gpui.Pixels(2)
 )
 
@@ -22,9 +22,9 @@ type SwitchState struct {
 
 // SwitchStyle configures how Switch draws its container, track, and sliding thumb.
 type SwitchStyle struct {
-	// TrackWidth is the width of the switch track; defaults to 36px.
+	// TrackWidth is the width of the switch track; defaults to 44px.
 	TrackWidth gpui.Pixels
-	// TrackHeight is the height of the switch track; defaults to 20px.
+	// TrackHeight is the height of the switch track; defaults to 24px.
 	TrackHeight gpui.Pixels
 	// ThumbInset is the gap between the track edge and the thumb; defaults to 2px.
 	ThumbInset gpui.Pixels
@@ -65,6 +65,8 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		Flex().
 		FlexRow().
 		ItemsCenter().
+		MinW(gpui.Px(24)).
+		MinH(gpui.Px(24)).
 		Gap(gpui.Px(8))
 	if label := firstNonEmpty(opts.AriaLabel, opts.Label); label != "" {
 		el = el.AriaLabel(gpui.SharedString(label))
@@ -158,7 +160,7 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 func defaultSwitchTrack(state SwitchState, height gpui.Pixels) gpui.IntoElement {
 	bg := gpui.Rgba{R: 0.30, G: 0.33, B: 0.39, A: 1}
 	if state.Checked {
-		bg = gpui.Rgba{R: 0.38, G: 0.69, B: 0.94, A: 1}
+		bg = gpui.Rgb(0x1f6feb)
 	}
 	if state.Disabled {
 		bg.A = 0.4

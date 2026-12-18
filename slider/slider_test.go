@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 type sliderHost struct {
@@ -306,5 +307,44 @@ func TestSlider_KeyboardStepEases(t *testing.T) {
 		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
 		f.cx.RunUntilParked()
 		check(t, "lands", f.host().thumbs[0].Fraction, 0.5)
+	})
+}
+
+func TestSlider_DefaultTargetSizeAndA11yBounds(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{2, 8}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+
+		trackBounds := f.host().handle.s.bounds
+		if trackBounds.Size.Height < gpui.Px(24) {
+			t.Fatalf("default slider track height = %v, want >= 24px", trackBounds.Size.Height)
+		}
+
+		var scale float32
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		f.cx.ActivateA11y()
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		slidersFound := 0
+		for _, entry := range update.Nodes {
+			if entry.Node.Role() != a11y.RoleSlider {
+				continue
+			}
+			slidersFound++
+			bounds, ok := entry.Node.Bounds()
+			if !ok {
+				t.Fatal("slider thumb missing a11y bounds")
+			}
+			w := (bounds.X1 - bounds.X0) / float64(scale)
+			h := (bounds.Y1 - bounds.Y0) / float64(scale)
+			if w < 24 || h < 24 {
+				t.Fatalf("slider thumb a11y bounds = %.1fx%.1f logical px, want >= 24x24", w, h)
+			}
+		}
+		if slidersFound != 2 {
+			t.Fatalf("found %d slider a11y nodes, want 2", slidersFound)
+		}
 	})
 }
