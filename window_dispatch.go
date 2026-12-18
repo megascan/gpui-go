@@ -877,12 +877,15 @@ func (w *Window) defaultTabNavigation(event any, cx *App) {
 	if w.renderedFrame.tabStops.tabStopCount() == 0 {
 		return
 	}
+	var moved bool
 	if ks.Modifiers.Shift {
-		w.FocusPrev(cx)
+		moved = w.focusPrev(cx)
 	} else {
-		w.FocusNext(cx)
+		moved = w.focusNext(cx)
 	}
-	cx.propagateEvent = false
+	if moved {
+		cx.propagateEvent = false
+	}
 }
 
 // SetTabNavigation turns the default Tab and Shift-Tab focus traversal on or off. It is on
