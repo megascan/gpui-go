@@ -1963,6 +1963,7 @@ func platformWindowProcedure(hwnd HWND, msg uint32, wparam win32.WPARAM, lparam 
 			creationContext.innerSet = true
 			return 0
 		}
+		creationContext.dispatcher.setMainReceiver(inner.mainReceiver.Clone())
 		platformRegistryMu.Lock()
 		nextPlatformRegistry++
 		id := nextPlatformRegistry

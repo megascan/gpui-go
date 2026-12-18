@@ -25,6 +25,9 @@ type timerAfter struct {
 type LinuxDispatcher struct {
 	gpui.PlatformDispatcherDefaults
 	mainSender       *PriorityQueueCalloopSender[gpui.RunnableVariant]
+	mainReceiver     *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
+	mainThread       gpui.ThreadID
+	afterRunnable    func()
 	timerSender      *ChannelSender[timerAfter]
 	backgroundSender *gpui.PriorityQueueSender[gpui.RunnableVariant]
 	mainThreadID     int64
@@ -106,6 +109,12 @@ func NewLinuxDispatcher(mainSender *PriorityQueueCalloopSender[gpui.RunnableVari
 	return d
 }
 
+func (d *LinuxDispatcher) setMainPump(receiver *gpui.PriorityQueueReceiver[gpui.RunnableVariant], mainThread gpui.ThreadID, afterRunnable func()) {
+	d.mainReceiver = receiver
+	d.mainThread = mainThread
+	d.afterRunnable = afterRunnable
+}
+
 // Close drops the dispatcher's senders, which ends the worker and timer goroutines; runnables
 // dispatched afterwards are dropped.
 func (d *LinuxDispatcher) Close() {
@@ -115,11 +124,31 @@ func (d *LinuxDispatcher) Close() {
 	d.backgroundSender.Close()
 	d.timerSender.Close()
 	d.mainSender.Close()
+	if d.mainReceiver != nil {
+		d.mainReceiver.Close()
+	}
 }
 
 // IsMainThread reports whether the caller runs on the goroutine that created the dispatcher.
 func (d *LinuxDispatcher) IsMainThread() bool {
 	return currentThreadGoroutineID() == d.mainThreadID
+}
+
+// PumpMainThread runs one ready main-thread runnable when called on the main thread while no App
+// is borrowed.
+func (d *LinuxDispatcher) PumpMainThread() bool {
+	if !d.IsMainThread() || gpui.AppBorrowed() || d.mainReceiver == nil {
+		return false
+	}
+	runnable, ok, err := d.mainReceiver.TryPop()
+	if err != nil || !ok {
+		return false
+	}
+	runProfiled(d.mainThread, runnable)
+	if d.afterRunnable != nil {
+		d.afterRunnable()
+	}
+	return true
 }
 
 // Dispatch runs runnable on a worker goroutine.
@@ -132,7 +161,9 @@ func (d *LinuxDispatcher) Dispatch(runnable gpui.RunnableVariant, priority gpui.
 // DispatchOnMainThread sends runnable to the platform's event loop. If the loop is gone the
 // runnable is forgotten, since the app is shutting down.
 func (d *LinuxDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
-	_ = d.mainSender.Send(priority, runnable)
+	if err := d.mainSender.Send(priority, runnable); err == nil {
+		d.NotifyMainThreadWakers()
+	}
 }
 
 // DispatchAfter runs runnable on the timer goroutine after duration. If the timer goroutine has

@@ -186,6 +186,7 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 	textSystem := newTextSystem()
 	dispatcher := NewLinuxDispatcher(mainSender)
 	backgroundExecutor := gpui.NewBackgroundExecutor(dispatcher)
+	mainThread := gpui.NewMainThreadID(gpui.None[string]())
 	common := &LinuxCommon{
 		BackgroundExecutor: backgroundExecutor,
 		ForegroundExecutor: gpui.NewForegroundExecutor(dispatcher),
@@ -199,8 +200,13 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 		ConnectSessionBus:  func() (*godbus.Conn, error) { return godbus.ConnectSessionBus() },
 		ConnectSystemBus:   func() (*godbus.Conn, error) { return godbus.ConnectSystemBus() },
 		dispatcher:         dispatcher,
-		mainThread:         gpui.NewMainThreadID(gpui.None[string]()),
+		mainThread:         mainThread,
 	}
+	dispatcher.setMainPump(mainReceiver.receiver.Clone(), mainThread, func() {
+		if afterRunnable := common.AfterRunnable; afterRunnable != nil {
+			afterRunnable()
+		}
+	})
 	return common, mainReceiver, powerReceiver
 }
 
