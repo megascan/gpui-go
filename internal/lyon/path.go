@@ -24,6 +24,11 @@ type Path struct {
 	numAttributes int
 }
 
+// VerbCount returns the number of verbs in the path.
+func (p Path) VerbCount() int {
+	return len(p.verbs)
+}
+
 // Builder is lyon_path's Builder, a path builder without custom attributes.
 type Builder = NoAttributes[*BuilderImpl]
 

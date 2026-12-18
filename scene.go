@@ -71,6 +71,8 @@ type Scene struct {
 	NativeViews []PaintNativeView
 	animations  []spriteAnimation
 	transform   Option[sceneTransform]
+	pathTiles   []PathTile
+	pathCurves  []PathCurve
 }
 
 // Clear empties the scene, keeping its allocations.
@@ -91,6 +93,8 @@ func (s *Scene) Clear() {
 	s.NativeViews = s.NativeViews[:0]
 	s.animations = s.animations[:0]
 	s.transform = None[sceneTransform]()
+	s.pathTiles = s.pathTiles[:0]
+	s.pathCurves = s.pathCurves[:0]
 }
 
 func (s *Scene) insertAnimatedSprite(sprite MonochromeSprite, animation spriteAnimation) {
@@ -423,6 +427,65 @@ func (s *Scene) insertPath(p PaintedPath) bool {
 	return true
 }
 
+func (s *Scene) paintPath(path Path, scaleFactor float32, contentMask ContentMask[Pixels], color Background, aliased PaddedBool32) {
+	tileBase := len(s.pathTiles)
+	curveBase := len(s.pathCurves)
+
+	scaledMask := ContentMask[ScaledPixels]{Bounds: contentMask.Bounds.Scale(scaleFactor)}
+	tiles := path.binInto(scaleFactor, &s.pathTiles, &s.pathCurves)
+	tiles.retainVisible(scaledMask.Bounds)
+	if len(tiles.tileList) == 0 {
+		s.pathTiles = s.pathTiles[:tileBase]
+		s.pathCurves = s.pathCurves[:curveBase]
+		tiles.tileList = nil
+		tiles.curveList = nil
+	} else {
+		tileEnd := tileBase + len(tiles.tileList)
+		s.pathTiles = s.pathTiles[:tileEnd]
+		tiles.tileList = s.pathTiles[tileBase:tileEnd:tileEnd]
+	}
+	paint := PathPaint{
+		Bounds:      tiles.bounds(),
+		ContentMask: scaledMask,
+		Color:       color,
+		EvenOdd:     PaddedBool32FromBool(path.evenOdd()),
+		Aliased:     aliased,
+	}
+	painted := PaintedPath{
+		order:  0,
+		bounds: tiles.paintedBounds(),
+		tiles:  tiles,
+		paint:  paint,
+	}
+	if !s.insertPath(painted) {
+		s.pathTiles = s.pathTiles[:tileBase]
+		s.pathCurves = s.pathCurves[:curveBase]
+	}
+}
+
+func (s *Scene) replayPath(p PaintedPath) {
+	tileBase := len(s.pathTiles)
+	curveBase := len(s.pathCurves)
+	if len(p.tiles.tileList) > 0 {
+		s.pathTiles = append(s.pathTiles, p.tiles.tileList...)
+		tileEnd := len(s.pathTiles)
+		p.tiles.tileList = s.pathTiles[tileBase:tileEnd:tileEnd]
+	} else {
+		p.tiles.tileList = nil
+	}
+	if len(p.tiles.curveList) > 0 {
+		s.pathCurves = append(s.pathCurves, p.tiles.curveList...)
+		curveEnd := len(s.pathCurves)
+		p.tiles.curveList = s.pathCurves[curveBase:curveEnd:curveEnd]
+	} else {
+		p.tiles.curveList = nil
+	}
+	if !s.insertPath(p) {
+		s.pathTiles = s.pathTiles[:tileBase]
+		s.pathCurves = s.pathCurves[:curveBase]
+	}
+}
+
 func (s *Scene) insertUnderline(p Underline) bool {
 	clipped := underlineClippedBounds(&p)
 	if clipped.IsEmpty() {
@@ -562,7 +625,7 @@ func (s *Scene) replayOp(op paintOperation, prev *Scene) {
 	case primitiveKindQuad:
 		s.insertQuad(prev.ops.quads[op.index])
 	case primitiveKindPath:
-		s.insertPath(prev.ops.paths[op.index])
+		s.replayPath(prev.ops.paths[op.index])
 	case primitiveKindUnderline:
 		s.insertUnderline(prev.ops.underlines[op.index])
 	case primitiveKindMonochromeSprite:
@@ -1626,7 +1689,7 @@ type PathTile struct {
 type PaintedPath struct {
 	order  DrawOrder
 	bounds Bounds[ScaledPixels]
-	tiles  *pathTiles
+	tiles  pathTiles
 	paint  PathPaint
 }
 
