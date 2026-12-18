@@ -11,23 +11,65 @@ import (
 	"github.com/megascan/gpui-go/scheduler"
 )
 
+const ringQueueMinCap = 8
+
+type ringQueue[T any] struct {
+	buf   []T
+	head  int
+	count int
+}
+
+func (q *ringQueue[T]) len() int {
+	return q.count
+}
+
+func (q *ringQueue[T]) isEmpty() bool {
+	return q.count == 0
+}
+
+func (q *ringQueue[T]) push(item T) {
+	if q.count == len(q.buf) {
+		q.grow()
+	}
+	tail := (q.head + q.count) & (len(q.buf) - 1)
+	q.buf[tail] = item
+	q.count++
+}
+
+func (q *ringQueue[T]) grow() {
+	newCap := len(q.buf) * 2
+	if newCap == 0 {
+		newCap = ringQueueMinCap
+	}
+	newBuf := make([]T, newCap)
+	if q.count > 0 {
+		n := copy(newBuf, q.buf[q.head:])
+		copy(newBuf[n:], q.buf[:q.head])
+	}
+	q.buf = newBuf
+	q.head = 0
+}
+
+func (q *ringQueue[T]) popFront() T {
+	if q.count == 0 {
+		panic("gpui: popFront on empty ringQueue")
+	}
+	item := q.buf[q.head]
+	var zero T
+	q.buf[q.head] = zero
+	q.head = (q.head + 1) & (len(q.buf) - 1)
+	q.count--
+	return item
+}
+
 type priorityQueues[T any] struct {
-	highPriority   []T
-	mediumPriority []T
-	lowPriority    []T
+	highPriority   ringQueue[T]
+	mediumPriority ringQueue[T]
+	lowPriority    ringQueue[T]
 }
 
 func (q *priorityQueues[T]) isEmpty() bool {
-	return len(q.highPriority) == 0 && len(q.mediumPriority) == 0 && len(q.lowPriority) == 0
-}
-
-func popFront[T any](queue *[]T) T {
-	q := *queue
-	item := q[0]
-	var zero T
-	q[0] = zero
-	*queue = q[1:]
-	return item
+	return q.highPriority.isEmpty() && q.mediumPriority.isEmpty() && q.lowPriority.isEmpty()
 }
 
 type priorityQueueState[T any] struct {
@@ -71,11 +113,11 @@ func (s *priorityQueueState[T]) push(priority Priority, item T) {
 	case scheduler.PriorityRealtimeAudio:
 		panic("internal error: entered unreachable code: Realtime audio priority runs on a dedicated thread and is never queued")
 	case scheduler.PriorityHigh:
-		s.queues.highPriority = append(s.queues.highPriority, item)
+		s.queues.highPriority.push(item)
 	case scheduler.PriorityMedium:
-		s.queues.mediumPriority = append(s.queues.mediumPriority, item)
+		s.queues.mediumPriority.push(item)
 	case scheduler.PriorityLow:
-		s.queues.lowPriority = append(s.queues.lowPriority, item)
+		s.queues.lowPriority.push(item)
 	}
 }
 
@@ -216,7 +258,7 @@ func (r *PriorityQueueReceiver[T]) len() int {
 	r.state.mu.Lock()
 	defer r.state.mu.Unlock()
 	q := &r.state.queues
-	return len(q.highPriority) + len(q.mediumPriority) + len(q.lowPriority)
+	return q.highPriority.len() + q.mediumPriority.len() + q.lowPriority.len()
 }
 
 // TryPop pops one element without blocking; ok is false when the queue is empty. It returns
@@ -271,28 +313,28 @@ func (r *PriorityQueueReceiver[T]) choose() (item T, ok bool, err error) {
 	q := &r.state.queues
 	defer r.state.mu.Unlock()
 
-	high := scheduler.PriorityHigh.Weight() * b2u(len(q.highPriority) != 0)
-	medium := scheduler.PriorityMedium.Weight() * b2u(len(q.mediumPriority) != 0)
-	low := scheduler.PriorityLow.Weight() * b2u(len(q.lowPriority) != 0)
+	high := scheduler.PriorityHigh.Weight() * b2u(q.highPriority.len() != 0)
+	medium := scheduler.PriorityMedium.Weight() * b2u(q.mediumPriority.len() != 0)
+	low := scheduler.PriorityLow.Weight() * b2u(q.lowPriority.len() != 0)
 	mass := high + medium + low
 
-	if len(q.highPriority) != 0 {
+	if q.highPriority.len() != 0 {
 		if r.rand.randomRatio(scheduler.PriorityHigh.Weight(), mass) {
-			return popFront(&q.highPriority), true, nil
+			return q.highPriority.popFront(), true, nil
 		}
 		mass -= scheduler.PriorityHigh.Weight()
 	}
 
-	if len(q.mediumPriority) != 0 {
+	if q.mediumPriority.len() != 0 {
 		if r.rand.randomRatio(scheduler.PriorityMedium.Weight(), mass) {
-			return popFront(&q.mediumPriority), true, nil
+			return q.mediumPriority.popFront(), true, nil
 		}
 		mass -= scheduler.PriorityMedium.Weight()
 	}
 
-	if len(q.lowPriority) != 0 {
+	if q.lowPriority.len() != 0 {
 		if r.rand.randomRatio(scheduler.PriorityLow.Weight(), mass) {
-			return popFront(&q.lowPriority), true, nil
+			return q.lowPriority.popFront(), true, nil
 		}
 	}
 

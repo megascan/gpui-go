@@ -132,37 +132,33 @@ func getX11Targets() ([]gpui.ScapTarget, error) {
 	if err != nil {
 		return nil, err
 	}
-	var atomNetWMName, atomText, atomUTF8String, atomCompoundText xproto.Atom
-	if wmClientList != atomNone {
-		atomNetWMName, err = getAtom(conn, "_NET_WM_NAME")
-		if err != nil {
-			return nil, err
-		}
-		atomText, err = getAtom(conn, "TEXT")
-		if err != nil {
-			return nil, err
-		}
-		atomUTF8String, err = getAtom(conn, "UTF8_STRING")
-		if err != nil {
-			return nil, err
-		}
-		atomCompoundText, err = getAtom(conn, "COMPOUND_TEXT")
-		if err != nil {
-			return nil, err
-		}
+	if wmClientList == atomNone {
+		return nil, errors.New("EWMH not supported")
+	}
+	atomNetWMName, err := getAtom(conn, "_NET_WM_NAME")
+	if err != nil {
+		return nil, err
+	}
+	atomText, err := getAtom(conn, "TEXT")
+	if err != nil {
+		return nil, err
+	}
+	atomUTF8String, err := getAtom(conn, "UTF8_STRING")
+	if err != nil {
+		return nil, err
+	}
+	atomCompoundText, err := getAtom(conn, "COMPOUND_TEXT")
+	if err != nil {
+		return nil, err
 	}
 
 	var targets []gpui.ScapTarget
 	for _, screen := range screens {
-		var clients []xproto.Window
-		if wmClientList != atomNone {
-			windowList, err := getProperty(conn, screen.Root, wmClientList, atomNone, 100)
-			if err != nil {
-				return nil, err
-			}
-			clients = propertyWindows(windowList)
+		windowList, err := getProperty(conn, screen.Root, wmClientList, atomNone, 100)
+		if err != nil {
+			return nil, err
 		}
-		for _, client := range clients {
+		for _, client := range propertyWindows(windowList) {
 			cr, err := getProperty(conn, client, atomNetWMName, atomString, 4096)
 			if err != nil {
 				return nil, err
