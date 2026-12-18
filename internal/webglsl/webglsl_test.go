@@ -4,6 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -62,4 +65,65 @@ func TestWebglsl_SourceHashMatchesRendererWGSL(t *testing.T) {
 	if got := hex.EncodeToString(sum[:]); got != WebglWGSLSHA256 {
 		t.Fatalf("WGSL changed (%s != %s); run go generate ./internal/webglsl", got, WebglWGSLSHA256)
 	}
+}
+
+func isCI() bool {
+	v := strings.TrimSpace(os.Getenv("CI"))
+	return v != "" && !strings.EqualFold(v, "false") && v != "0"
+}
+
+func TestWebglsl_CompileWithGlslangValidator(t *testing.T) {
+	compiler, err := exec.LookPath("glslangValidator")
+	if err != nil {
+		if isCI() && runtime.GOOS == "linux" {
+			t.Fatalf("glslangValidator not found in PATH (required in Linux CI): %v", err)
+		}
+		t.Skipf("glslangValidator not found in PATH: %v", err)
+	}
+
+	programs := WebglPrograms()
+	if len(programs) == 0 {
+		t.Fatal("WebglPrograms() returned no programs")
+	}
+
+	tmpDir := t.TempDir()
+	compiled := 0
+	for _, p := range programs {
+		for _, stage := range []struct {
+			flag string
+			st   Stage
+		}{
+			{flag: "vert", st: p.Vertex},
+			{flag: "frag", st: p.Fragment},
+		} {
+			st := stage.st
+			t.Run(st.File, func(t *testing.T) {
+				srcPath := filepath.Join(tmpDir, st.File)
+				if err := os.WriteFile(srcPath, []byte(st.Source), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command(compiler, "-S", stage.flag, srcPath)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("glslangValidator failed for %s: %v\n%s", st.File, err, out)
+				}
+			})
+			compiled++
+		}
+	}
+	if compiled != 16 {
+		t.Fatalf("compiled %d GLSL stages, want 16", compiled)
+	}
+
+	t.Run("rejects_invalid_glsl", func(t *testing.T) {
+		badPath := filepath.Join(tmpDir, "invalid.frag.glsl")
+		badSrc := "#version 300 es\nprecision highp float;\nout vec4 outColor;\nvoid main() { outColor = undefined_var; }\n"
+		if err := os.WriteFile(badPath, []byte(badSrc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(compiler, "-S", "frag", badPath)
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("expected glslangValidator to reject invalid GLSL ES 3.00, but it succeeded:\n%s", out)
+		}
+	})
 }

@@ -1,6 +1,9 @@
 package gpui
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"reflect"
 	"regexp"
@@ -160,7 +163,7 @@ func parseShaderStructs(t *testing.T, path string, field *regexp.Regexp, decode 
 	t.Helper()
 	src, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("reference shader not available: %v", err)
+		t.Fatalf("shader %s not available: %v", path, err)
 	}
 	structs := map[string][]shaderField{}
 	header := regexp.MustCompile(`^struct (\w+) \{`)
@@ -246,7 +249,7 @@ func checkShaderLayouts(t *testing.T, structs map[string][]shaderField, rules sh
 func TestSceneLayout_WGSL(t *testing.T) {
 	field := regexp.MustCompile(`^\s*(\w+)\s*:\s*([\w<>, ]+?)\s*,?\s*$`)
 	array := regexp.MustCompile(`^array<(\w+),\s*(\d+)>$`)
-	structs := parseShaderStructs(t, "_ref/gpui_wgpu/src/shaders.wgsl", field, func(m []string) shaderField {
+	structs := parseShaderStructs(t, "render/wgpu/shaders/shaders.wgsl", field, func(m []string) shaderField {
 		typ := m[2]
 		if a := array.FindStringSubmatch(typ); a != nil {
 			n, _ := strconv.Atoi(a[2])
@@ -272,7 +275,7 @@ func TestSceneLayout_WGSL(t *testing.T) {
 
 func TestSceneLayout_HLSL(t *testing.T) {
 	field := regexp.MustCompile(`^\s*(\w+)\s+(\w+)(?:\[(\d+)\])?\s*;\s*$`)
-	structs := parseShaderStructs(t, "_ref/gpui_windows/src/shaders.hlsl", field, func(m []string) shaderField {
+	structs := parseShaderStructs(t, "platform/windows/shaders.hlsl", field, func(m []string) shaderField {
 		n := 0
 		if m[3] != "" {
 			n, _ = strconv.Atoi(m[3])
@@ -295,16 +298,151 @@ func TestSceneLayout_HLSL(t *testing.T) {
 	checkShaderLayouts(t, structs, rules)
 }
 
-func TestSceneLayout_Metal(t *testing.T) {
-	src, err := os.ReadFile("_ref/gpui_apple/src/shaders.metal")
+func readMetalSceneHeader(t *testing.T, path string) string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
-		t.Skipf("reference shader not available: %v", err)
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "sceneHeader" {
+				continue
+			}
+			lit, ok := vs.Values[0].(*ast.BasicLit)
+			if !ok {
+				t.Fatalf("sceneHeader in %s is not a string literal", path)
+			}
+			header, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				t.Fatalf("unquoting sceneHeader in %s: %v", path, err)
+			}
+			return header
+		}
+	}
+	t.Fatalf("sceneHeader constant not found in %s", path)
+	return ""
+}
+
+func parseMetalHeaderStructs(t *testing.T, header string) (map[string][]shaderField, map[string]string, map[string]bool) {
+	t.Helper()
+	src := regexp.MustCompile(`(?s)/\*.*?\*/`).ReplaceAllString(header, "")
+	src = regexp.MustCompile(`(?m)^#.*$`).ReplaceAllString(src, "")
+
+	structs := map[string][]shaderField{}
+	scalars := map[string]string{}
+	enums := map[string]bool{}
+
+	declRe := regexp.MustCompile(`(?s)typedef\s+(enum|struct)\s+(\w+)\s*\{(.*?)\}\s*(\w+)\s*;|typedef\s+struct\s+(\w+)\s+(\w+)\s*;|typedef\s+(\w+)\s+(\w+)\s*;`)
+	fieldRe := regexp.MustCompile(`^(?:struct\s+|enum\s+)?(\w+)\s+(\w+)((?:\[\d+\])*)$`)
+	dimRe := regexp.MustCompile(`\d+`)
+
+	for _, g := range declRe.FindAllStringSubmatch(src, -1) {
+		switch {
+		case g[1] == "enum":
+			enums[g[2]] = true
+		case g[1] == "struct":
+			var fields []shaderField
+			for _, line := range strings.Split(g[3], ";") {
+				line = strings.TrimSpace(line)
+				if line == "" {
+					continue
+				}
+				f := fieldRe.FindStringSubmatch(line)
+				if f == nil {
+					t.Fatalf("Metal header struct %s: cannot parse field %q", g[2], line)
+				}
+				count := 0
+				if f[3] != "" {
+					count = 1
+					for _, d := range dimRe.FindAllString(f[3], -1) {
+						n, _ := strconv.Atoi(d)
+						count *= n
+					}
+				}
+				fields = append(fields, shaderField{name: f[2], typ: f[1], count: count})
+			}
+			structs[g[2]] = fields
+		case g[5] != "":
+		default:
+			scalars[g[8]] = g[7]
+		}
+	}
+	return structs, scalars, enums
+}
+
+func TestSceneLayout_Metal(t *testing.T) {
+	src, err := os.ReadFile("platform/apple/shaders.metal")
+	if err != nil {
+		t.Fatalf("shader platform/apple/shaders.metal not available: %v", err)
 	}
 	for _, name := range []string{"Quad", "Shadow", "Underline", "MonochromeSprite", "PolychromeSprite", "PathTile", "PathCurve", "PathPaint"} {
 		if !regexp.MustCompile(`constant ` + name + ` \*`).Match(src) {
 			t.Errorf("shaders.metal does not read a %s buffer", name)
 		}
 	}
+
+	header := readMetalSceneHeader(t, "platform/apple/shaders_scene_gen.go")
+	structs, scalars, enums := parseMetalHeaderStructs(t, header)
+	var resolveScalar func(typ string) (uintptr, uintptr, bool)
+	resolveScalar = func(typ string) (uintptr, uintptr, bool) {
+		switch typ {
+		case "float", "int32_t", "uint32_t":
+			return 4, 4, true
+		}
+		if base, ok := scalars[typ]; ok {
+			return resolveScalar(base)
+		}
+		if enums[typ] {
+			return 4, 4, true
+		}
+		return 0, 0, false
+	}
+	rules := shaderLayoutRules{scalar: resolveScalar}
+
+	metalStructNames := map[string]string{
+		"Bounds":  "Bounds_ScaledPixels",
+		"Corners": "Corners_ScaledPixels",
+		"Edges":   "Edges_ScaledPixels",
+	}
+	metalFieldAliases := map[string]string{
+		"MonochromeSprite.animation": "pad",
+	}
+
+	for _, layout := range gpuLayouts {
+		structName := layout.shader
+		if mapped, ok := metalStructNames[structName]; ok {
+			structName = mapped
+		}
+		fields, ok := structs[structName]
+		if !ok {
+			t.Errorf("Metal header struct %s not found in platform/apple/shaders_scene_gen.go", structName)
+			continue
+		}
+		size, _, offsets := shaderStructLayout(t, structs, rules, structName)
+		if size != layout.size {
+			t.Errorf("Metal header %s is %d bytes, Go %s is %d", structName, size, goTypeName(layout.goType), layout.size)
+		}
+		if len(fields) != len(layout.fields) {
+			t.Errorf("Metal header %s has %d fields, want %d", structName, len(fields), len(layout.fields))
+			continue
+		}
+		for i, want := range layout.fields {
+			fieldName := fields[i].name
+			if alias, ok := metalFieldAliases[structName+"."+fieldName]; ok {
+				fieldName = alias
+			}
+			if fieldName != want.name || offsets[i] != want.offset {
+				t.Errorf("Metal header %s field %d is %s at %d, want %s at %d", structName, i, fields[i].name, offsets[i], want.name, want.offset)
+			}
+		}
+	}
+
 	for _, layout := range gpuLayouts {
 		var offset uintptr
 		for i := 0; i < layout.goType.NumField(); i++ {
