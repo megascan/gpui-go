@@ -793,7 +793,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 - `maxJournalEntries` is 4 MiB / (sizeof slot + sizeof PresentedFrame): Go slots box entries behind an interface, so the bound approximates upstream's fixed 4 MiB ring rather than matching its slot count.
 - D-JOURNALTHREAD: one process-wide journal; `endTurn` on depth 0 returns without the debug assertion because tests share the journal earlier Apps installed. The dispatchers now journal only the thread from `NewMainThreadID` (M3-exit).
-- D-SUSPENDCLOCK: Linux reads CLOCK_BOOTTIME - CLOCK_MONOTONIC (profiler_journal_suspend_linux.go, M3-exit); Windows and macOS have no suspend clock yet (M4-ci-windows / M4-ci-macos).
+- D-SUSPENDCLOCK: Linux reads CLOCK_BOOTTIME - CLOCK_MONOTONIC (profiler_journal_suspend_linux.go), macOS and iOS read CLOCK_MONOTONIC_RAW - CLOCK_UPTIME_RAW (profiler_journal_suspend_darwin.go), and Windows reads QueryInterruptTime - QueryUnbiasedInterruptTime (profiler_journal_suspend_windows.go); unsupported targets fall back to no suspend clock.
 - `durationMulF64` rounds via math.Round on the fractional nanoseconds, close to but not bit-identical with Rust's `Duration::from_secs_f64`.
 
 ### M3-exit
