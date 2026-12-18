@@ -1987,23 +1987,47 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 		activationSender, activationReceiver := scheduler.Chan[struct{}](0)
 		deactivationSender, deactivationReceiver := scheduler.Chan[struct{}](0)
 		actionSender, actionReceiver := scheduler.Chan[a11y.ActionRequest](0)
+		var a11yMu sync.RWMutex
+		a11yClosed := false
 		closeA11yChannels = func() {
+			a11yMu.Lock()
+			if a11yClosed {
+				a11yMu.Unlock()
+				return
+			}
+			a11yClosed = true
 			activationSender.Close()
 			deactivationSender.Close()
 			actionSender.Close()
+			a11yMu.Unlock()
 		}
 
 		platformWindow.A11yInit(A11yCallbacks{
 			Activation: func() (a11y.TreeUpdate, bool) {
+				a11yMu.RLock()
+				defer a11yMu.RUnlock()
+				if a11yClosed {
+					return a11y.TreeUpdate{}, false
+				}
 				slog.Info("Accessibility activated")
 				a11yActiveFlag.Store(true)
 				logErrContext(activationSender.TrySend(struct{}{}), "queuing accessibility activation for window %#v", handle.WindowID())
 				return cloneTreeUpdate(initialTree), true
 			},
 			Action: func(request a11y.ActionRequest) {
+				a11yMu.RLock()
+				defer a11yMu.RUnlock()
+				if a11yClosed {
+					return
+				}
 				logErrContext(actionSender.TrySend(request), "queuing accessibility action for window %#v", handle.WindowID())
 			},
 			Deactivation: func() {
+				a11yMu.RLock()
+				defer a11yMu.RUnlock()
+				if a11yClosed {
+					return
+				}
 				slog.Info("Accessibility deactivated")
 				a11yActiveFlag.Store(false)
 				logErrContext(deactivationSender.TrySend(struct{}{}), "queuing accessibility deactivation for window %#v", handle.WindowID())
