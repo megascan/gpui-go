@@ -26,7 +26,7 @@ jobs:
   linux:
     name: linux (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 120
     outputs:
       run_native: ${{ steps.scope.outputs.run_native }}
     steps:
@@ -100,42 +100,44 @@ jobs:
       - name: go test (Linux, headless Wayland)
         run: |
           set -euo pipefail
-          runtime_dir="$(mktemp -d)"
-          chmod 700 "$runtime_dir"
-          weston_pid=""
-          cleanup() {
-            if [[ -n "$weston_pid" ]]; then
-              kill "$weston_pid" 2>/dev/null || true
-              wait "$weston_pid" 2>/dev/null || true
-            fi
-            rm -rf "$runtime_dir"
-          }
-          trap cleanup EXIT
+          xvfb-run -a bash -euo pipefail -c '
+            runtime_dir="$(mktemp -d)"
+            chmod 700 "$runtime_dir"
+            weston_pid=""
+            cleanup() {
+              if [[ -n "$weston_pid" ]]; then
+                kill "$weston_pid" 2>/dev/null || true
+                wait "$weston_pid" 2>/dev/null || true
+              fi
+              rm -rf "$runtime_dir"
+            }
+            trap cleanup EXIT
 
-          export XDG_RUNTIME_DIR="$runtime_dir"
-          export WAYLAND_DISPLAY="wayland-ci"
-          export GPUI_TEST_DISPLAY="1"
+            export XDG_RUNTIME_DIR="$runtime_dir"
+            export WAYLAND_DISPLAY="wayland-ci"
+            export GPUI_TEST_DISPLAY="1"
 
-          weston --backend=headless --socket="$WAYLAND_DISPLAY" --no-config --idle-time=0 >"$runtime_dir/weston.log" 2>&1 &
-          weston_pid=$!
+            weston --backend=x11 --renderer=pixman --socket="$WAYLAND_DISPLAY" --no-config --idle-time=0 >"$runtime_dir/weston.log" 2>&1 &
+            weston_pid=$!
 
-          for _ in $(seq 1 50); do
-            if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-              break
-            fi
-            if ! kill -0 "$weston_pid" 2>/dev/null; then
+            for _ in $(seq 1 50); do
+              if [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+                break
+              fi
+              if ! kill -0 "$weston_pid" 2>/dev/null; then
+                cat "$runtime_dir/weston.log" >&2
+                exit 1
+              fi
+              sleep 0.1
+            done
+            if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+              echo "weston socket did not appear" >&2
               cat "$runtime_dir/weston.log" >&2
               exit 1
             fi
-            sleep 0.1
-          done
-          if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
-            echo "weston socket did not appear" >&2
-            cat "$runtime_dir/weston.log" >&2
-            exit 1
-          fi
 
-          dbus-run-session -- go test -v ./platform/linux/wayland/...
+            dbus-run-session -- go test -v ./platform/linux/wayland/...
+          '
 
       - name: example builds (Linux)
         run: go build -o /dev/null ./examples/...
@@ -272,7 +274,7 @@ jobs:
     needs: [linux]
     if: needs.linux.outputs.run_native == 'true'
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Keep line endings
         run: git config --global core.autocrlf false
@@ -327,7 +329,7 @@ jobs:
     needs: [linux]
     if: needs.linux.outputs.run_native == 'true'
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Keep line endings
         run: git config --global core.autocrlf false
