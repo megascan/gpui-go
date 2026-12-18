@@ -262,6 +262,23 @@ func NewExample(window *gpui.Window, cx *gpui.Context[Example]) *Example {
 	}
 }
 
+// Drop cancels background updates and releases native and focus handles.
+func (e *Example) Drop(_ *gpui.App) {
+	if e.backgroundUpdates != nil {
+		e.backgroundUpdates.Cancel()
+	}
+	if previousFocus, ok := e.focusBeforePalette.Get(); ok {
+		previousFocus.Release()
+		e.focusBeforePalette = gpui.None[gpui.FocusHandle]()
+	}
+	e.paletteFocus.Release()
+	e.textBoxFocus.Release()
+	e.webView.Release()
+	if e.webViewObject != nil {
+		e.webViewObject.Release()
+	}
+}
+
 func (e *Example) togglePalette(_ *TogglePalette, window *gpui.Window, cx *gpui.Context[Example]) {
 	if e.focusBeforePalette.IsSome() {
 		e.dismissPalette(&DismissPalette{}, window, cx)
