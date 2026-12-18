@@ -2,7 +2,7 @@
 <html lang="en">
     <head>
         <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=0" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>GPUI Web Examples</title>
         <script src="wasm_exec.js"></script>
         <script type="module" src="gallery.js"></script>
@@ -38,7 +38,7 @@
             li a {
                 display: block;
                 padding: 1rem;
-                border: 1px solid #d0d0dc;
+                border: 1px solid #76768a;
                 border-radius: 0.5rem;
                 color: inherit;
                 background: white;
@@ -46,6 +46,10 @@
             }
             li a:hover, li a:focus-visible {
                 border-color: #5050a0;
+            }
+            li a:focus-visible, #back:focus-visible {
+                outline: 2px solid #5050a0;
+                outline-offset: 2px;
             }
             li span {
                 display: block;
@@ -77,9 +81,12 @@
                 width: 100%;
                 height: 100%;
                 touch-action: none;
-                outline: none;
                 -webkit-user-select: none;
                 user-select: none;
+            }
+            canvas:focus-visible {
+                outline: 2px solid #5050a0;
+                outline-offset: -2px;
             }
         </style>
     </head>

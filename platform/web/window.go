@@ -121,7 +121,6 @@ func prepareCanvas(browserWindow js.Value) (js.Value, error) {
 		{"width", "100%"},
 		{"height", "100%"},
 		{"display", "block"},
-		{"outline", "none"},
 		{"touch-action", "none"},
 		{"-webkit-touch-callout", "none"},
 		{"user-select", "none"},
