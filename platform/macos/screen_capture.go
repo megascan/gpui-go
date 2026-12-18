@@ -51,16 +51,16 @@ func loadScreenCapture() error {
 			screenCaptureErr = err
 			return
 		}
-		if _, err := purego.Dlopen(screenCaptureKitPath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		if _, err := purego.Dlopen(screenCaptureKitPath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 			screenCaptureErr = fmt.Errorf("macos: open %s: %w", screenCaptureKitPath, err)
 			return
 		}
-		cmLib, err := purego.Dlopen(coreMediaPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cmLib, err := purego.Dlopen(coreMediaPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			screenCaptureErr = fmt.Errorf("macos: open %s: %w", coreMediaPath, err)
 			return
 		}
-		cgLib, err := purego.Dlopen(cg.CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cgLib, err := purego.Dlopen(cg.CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			screenCaptureErr = fmt.Errorf("macos: open %s: %w", cg.CoreGraphicsPath, err)
 			return

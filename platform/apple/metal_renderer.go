@@ -1291,13 +1291,13 @@ func loadCoreVideo() error {
 			coreVideoErr = err
 			return
 		}
-		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideoErr = fmt.Errorf("open %s: %w", coreVideoPath, err)
 			return
 		}
 		coreVideoLib = lib
-		cg, err := purego.Dlopen(coreGraphicsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cg, err := purego.Dlopen(coreGraphicsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideoErr = fmt.Errorf("open %s: %w", coreGraphicsPath, err)
 			return

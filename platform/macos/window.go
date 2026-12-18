@@ -1940,7 +1940,7 @@ const uniformTypeIdentifiersPath = "/System/Library/Frameworks/UniformTypeIdenti
 
 func utTypeConstant(name string) objc.ID {
 	uniformTypeIdentifiersOnce.Do(func() {
-		uniformTypeIdentifiers, uniformTypeIdentifiersErr = purego.Dlopen(uniformTypeIdentifiersPath, purego.RTLD_LAZY|purego.RTLD_GLOBAL)
+		uniformTypeIdentifiers, uniformTypeIdentifiersErr = purego.Dlopen(uniformTypeIdentifiersPath, purego.RTLD_LAZY|purego.RTLD_LOCAL)
 	})
 	if uniformTypeIdentifiersErr != nil {
 		panic(fmt.Errorf("load UniformTypeIdentifiers: %w", uniformTypeIdentifiersErr))
