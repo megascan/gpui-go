@@ -9,7 +9,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
 | GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
-| CI-BILLING | .github | Actions jobs are not started (billing / spending limit, macos-14 runner config) |
+| CI-BILLING | .github | Hosted platform tests run and still report failures |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
@@ -88,7 +88,7 @@ github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line c
 
 ## CI-BILLING
 
-GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubuntu and windows report "recent account payments have failed or your spending limit needs to be increased", macos-14 reports "The configuration 'macos-14-arm64-us-xl' is not supported". Every run on feat/port is cancelled after a few seconds, so the macOS and Windows compile checks have never run. Owner action: fix billing / the spending limit, then re-run the workflow on the draft PR.
+Billing and runner configuration blocked the feat/port jobs in November 2026. The [December 11 CI run](https://github.com/megascan/gpui-go/actions/runs/48789043407) reached the Go test step on Ubuntu, macOS and Windows, with failures on all three.
 
 ## WIN-REAL
 
@@ -104,7 +104,7 @@ From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache
 
 ## WINE-TEST
 
-With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows once CI-BILLING is fixed, then drop this entry):
+The original local Windows checks ran under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows, then drop this entry):
 - `.` TestEntityMap_LeakBacktraceFormat: the binary is cross-built on Linux, so frame paths are `/home/...` while Wine's cwd is `Z:\...`; `filepath.Rel` fails and the path stays absolute. A native Windows build records `C:/...` paths and passes.
 - `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: Wine's `IDWriteFontSet::GetMatchingFonts` returns E_NOTIMPL and Consolas / Segoe UI are not installed, so font selection fails.
 - `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: Wine's uiautomationcore stubs `get_ControlViewWalker`, `get_CurrentHasKeyboardFocus` and `ElementFromPoint` (E_NOTIMPL).
@@ -875,7 +875,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 - `IDataObject` / `IDropTargetHelper` wrappers live in `window.go`; M4-ci-windows may move them to `internal/win`.
 
 ## PENDING-REAL-OS-TESTS
-M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
+M4-ci-macos, M4-ci-windows and M4-exit are still pending. Hosted macOS and Windows test suites have run and report failures (see [CI-BILLING](#ci-billing)). Interactive macOS checks and runs on an iOS simulator, device or web browser are still pending. Windows has been tested on Windows 11 x64 (see [WIN-REAL](#win-real)) and under Wine (see [WINE-TEST](#wine-test)).
 
 ## SEC-PLAUSIBLE (security sweep round 1, code fixes landed; needs real Windows/macOS host confirmation)
 SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windows UNC/device/URL blocks + macOS `OpenWithSystem` checks via `internal/urlcheck`), SEC-042 (`LOAD_LIBRARY_SEARCH_SYSTEM32`), SEC-043 (UIA COM `defer recover()`), and SEC-088 (Windows clipboard image decode budget) are implemented and unit/WASM/Wine-verified. Post-fix real-host verification (Procmon/Responder + live UIA client + macOS/iOS OpenURL) remains tracked in `docs/port/OWNER-CHECKS.md`.
