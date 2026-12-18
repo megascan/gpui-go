@@ -1,0 +1,79 @@
+name: vuln-audit
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vuln-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+jobs:
+  vuln-audit:
+    name: vuln-audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: Install govulncheck
+        run: |
+          (cd /tmp && go install golang.org/x/vuln/cmd/govulncheck@v1.11.0)
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: govulncheck (weekly audit)
+        run: |
+          status=0
+          {
+            echo "## Weekly Vulnerability Audit"
+            echo ""
+            echo "- Go: \`$(go version)\`"
+            echo "- Scanner: \`golang.org/x/vuln/cmd/govulncheck@v1.11.0\`"
+            echo ""
+            echo "| Target | Result |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "== linux/amd64"
+          if GOOS=linux GOARCH=amd64 govulncheck ./...; then
+            echo "| \`linux/amd64\` | PASS |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "| \`linux/amd64\` | FAIL |" >> "$GITHUB_STEP_SUMMARY"
+            status=1
+          fi
+
+          for t in darwin/arm64 windows/amd64 js/wasm; do
+            echo "== $t"
+            if GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 govulncheck ./...; then
+              echo "| \`$t\` | PASS |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "| \`$t\` | FAIL |" >> "$GITHUB_STEP_SUMMARY"
+              status=1
+            fi
+          done
+
+          exit "$status"
