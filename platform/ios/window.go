@@ -288,6 +288,7 @@ type IosWindowState struct {
 	modifiers                 gpui.Modifiers
 	rendererMu                sync.Mutex
 	renderer                  *apple.MetalRenderer
+	instanceBufferPool        *apple.InstanceBufferPool
 	dispatchDepth             int
 	dropped                   bool
 	nativeReleased            bool
@@ -328,7 +329,8 @@ func newIosWindow(handle gpui.AnyWindowHandle, options gpui.WindowParams, platfo
 		objc.Release(window)
 		return nil, errors.New("UIKit view must have a CAMetalLayer")
 	}
-	renderer, err := apple.MetalRendererFromLayer(apple.NewInstanceBufferPool(), mtl.MetalLayer(layer), false)
+	instanceBufferPool := apple.NewInstanceBufferPool()
+	renderer, err := apple.MetalRendererFromLayer(instanceBufferPool, mtl.MetalLayer(layer), false)
 	if err != nil {
 		objc.Release(view)
 		objc.Release(window)
@@ -385,17 +387,18 @@ func newIosWindow(handle gpui.AnyWindowHandle, options gpui.WindowParams, platfo
 	windowScreen.Release()
 
 	state := &IosWindowState{
-		platform:       weak.Make(platform),
-		displayID:      displayID,
-		window:         objc.Own(window),
-		viewController: objc.Own(viewController),
-		view:           objc.Own(view),
-		textInputView:  objc.Own(textInputView),
-		bounds:         screenBounds,
-		scaleFactor:    scaleFactor,
-		forceNextFrame: true,
-		visibility:     gpui.WindowVisibilityVisible,
-		renderer:       renderer,
+		platform:           weak.Make(platform),
+		displayID:          displayID,
+		window:             objc.Own(window),
+		viewController:     objc.Own(viewController),
+		view:               objc.Own(view),
+		textInputView:      objc.Own(textInputView),
+		bounds:             screenBounds,
+		scaleFactor:        scaleFactor,
+		forceNextFrame:     true,
+		visibility:         gpui.WindowVisibilityVisible,
+		renderer:           renderer,
+		instanceBufferPool: instanceBufferPool,
 	}
 	w := &IosWindow{state: state}
 	gpui.BindPlatformWindowDefaults(&w.PlatformWindowDefaults, w)
@@ -711,7 +714,10 @@ func (s *IosWindowState) releaseNativeIfDropped() {
 	}
 	s.nativeReleased = true
 	s.rendererMu.Lock()
-	s.renderer.Destroy()
+	if s.renderer != nil {
+		s.renderer.Destroy()
+	}
+	s.instanceBufferPool.Drain()
 	s.rendererMu.Unlock()
 	s.textInputView.Release()
 	s.view.Release()
