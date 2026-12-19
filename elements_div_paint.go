@@ -330,20 +330,23 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 					es.hoverState = &ElementHoverState{}
 				}
 			}
-			if es.activeTooltip != nil {
-				if i.tooltipBuilder != nil {
-					i.tooltipID = setTooltipOnWindow(es.activeTooltip, &i.tooltipOptions, bounds, window)
-				} else {
-					if es.longPressTooltipActive != nil {
-						*es.longPressTooltipActive = false
-					}
-					es.activeTooltip = nil
-				}
-			}
 		}
 
 		result := window.WithTextStyle(optionalTextStyle(style), func(window *Window) R {
 			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
+				if elementState.IsSome() {
+					es := elementState.AsMut()
+					if es.activeTooltip != nil {
+						if i.tooltipBuilder != nil {
+							i.tooltipID = setTooltipOnWindow(es.activeTooltip, &i.tooltipOptions, bounds, window)
+						} else {
+							if es.longPressTooltipActive != nil {
+								*es.longPressTooltipActive = false
+							}
+							es.activeTooltip = nil
+						}
+					}
+				}
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
 					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
@@ -1642,6 +1645,9 @@ func setTooltipOnWindow(activeTooltip *activeTooltipCell, options *TooltipOption
 	current, ok := activeTooltip.value.Get()
 	if !ok || current.kind == activeTooltipWaitingForShow {
 		return None[TooltipID]()
+	}
+	if t, ok := window.currentTransform(); ok {
+		bounds = affineBounds(t.affine, bounds)
 	}
 	tooltip := cloneAnyTooltip(current.tooltip)
 	tooltip.Anchor = options.anchorFor(bounds, current.byFocus)

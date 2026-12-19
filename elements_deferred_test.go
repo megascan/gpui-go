@@ -190,3 +190,105 @@ func TestDeferred_NestedDeferredDrawsWithReusedViews(t *testing.T) {
 		}))
 	})
 }
+
+type deferredTransformCachedPanel struct {
+	renders *int
+}
+
+func (p *deferredTransformCachedPanel) Render(_ *Window, _ *Context[deferredTransformCachedPanel]) IntoElement {
+	*p.renders++
+	return NewDiv().SizeFull().Child(
+		NewDeferred(
+			NewDiv().W(Px(100)).H(Px(40)).Bg(Red()).Child(
+				NewDeferred(
+					NewDiv().W(Px(40)).H(Px(20)).Bg(Blue()),
+				).WithPriority(2),
+			),
+		).WithPriority(1),
+	)
+}
+
+type deferredTransformCachedRoot struct {
+	panel Entity[deferredTransformCachedPanel]
+	scale float32
+	tx    Pixels
+}
+
+func (r *deferredTransformCachedRoot) Render(_ *Window, _ *Context[deferredTransformCachedRoot]) IntoElement {
+	var style StyleRefinement
+	divTestStyled(&style).SizeFull()
+	return NewDiv().SizeFull().Child(
+		NewDiv().
+			SizeFull().
+			TransformOrigin(0, 0).
+			Scale(r.scale).
+			Translate(r.tx, Px(0)).
+			Child(r.panel.Clone().Cached(style)),
+	)
+}
+
+func (r *deferredTransformCachedRoot) Drop(*App) {
+	r.panel.Release()
+}
+
+func TestDeferred_NestedDeferredAndCachedViewPreserveAndInvalidateTransform(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		renders := 0
+		window := cx.OpenWindow(NewSize(Px(800), Px(600)), func(_ *Window, cx *Context[deferredTransformCachedRoot]) *deferredTransformCachedRoot {
+			panel := AppContextNew(cx, func(*Context[deferredTransformCachedPanel]) *deferredTransformCachedPanel {
+				return &deferredTransformCachedPanel{renders: &renders}
+			})
+			return &deferredTransformCachedRoot{panel: panel, scale: 2, tx: Px(10)}
+		})
+		cx.RunUntilParked()
+
+		checkQuads := func(label string, wantRed, wantBlue Bounds[Pixels]) {
+			t.Helper()
+			var redQuad, blueQuad Quad
+			var hasRed, hasBlue bool
+			var scale float32
+			windowTestMust(window.Update(cx, func(_ *deferredTransformCachedRoot, window *Window, _ *Context[deferredTransformCachedRoot]) {
+				scale = window.ScaleFactor()
+				for _, q := range window.PaintedQuads() {
+					if q.Background.solid == Red() {
+						redQuad = q
+						hasRed = true
+					}
+					if q.Background.solid == Blue() {
+						blueQuad = q
+						hasBlue = true
+					}
+				}
+			}))
+			if !hasRed || !hasBlue {
+				t.Fatalf("%s: missing quads (red=%v, blue=%v)", label, hasRed, hasBlue)
+			}
+			expectBounds(t, label+" red", redQuad.Bounds, scale, wantRed)
+			expectBounds(t, label+" blue", blueQuad.Bounds, scale, wantBlue)
+		}
+
+		checkQuads("initial", NewBounds(NewPoint(Px(10), Px(0)), NewSize(Px(200), Px(80))), NewBounds(NewPoint(Px(10), Px(0)), NewSize(Px(80), Px(40))))
+		initialRenders := renders
+
+		windowTestMust(window.Update(cx, func(_ *deferredTransformCachedRoot, _ *Window, cx *Context[deferredTransformCachedRoot]) {
+			cx.Notify()
+		}))
+		cx.RunUntilParked()
+		if renders != initialRenders {
+			t.Fatalf("cached panel re-rendered without transform change: renders = %d, want %d", renders, initialRenders)
+		}
+		checkQuads("cached reuse", NewBounds(NewPoint(Px(10), Px(0)), NewSize(Px(200), Px(80))), NewBounds(NewPoint(Px(10), Px(0)), NewSize(Px(80), Px(40))))
+
+		windowTestMust(window.Update(cx, func(root *deferredTransformCachedRoot, _ *Window, cx *Context[deferredTransformCachedRoot]) {
+			root.scale = 0.5
+			root.tx = Px(40)
+			cx.Notify()
+		}))
+		cx.RunUntilParked()
+		if renders <= initialRenders {
+			t.Fatalf("cached panel did not invalidate when transform changed: renders = %d, initial = %d", renders, initialRenders)
+		}
+		checkQuads("after transform change", NewBounds(NewPoint(Px(40), Px(0)), NewSize(Px(50), Px(20))), NewBounds(NewPoint(Px(40), Px(0)), NewSize(Px(20), Px(10))))
+	})
+}
