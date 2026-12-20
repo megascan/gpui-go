@@ -263,14 +263,30 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 	return node
 }
 
+type a11yPendingRelations struct {
+	nodeID       a11y.NodeID
+	describedBy  []SharedString
+	labelledBy   []SharedString
+	controls     []SharedString
+	owns         []SharedString
+	errorMessage Option[SharedString]
+}
+
+type a11yTooltipLink struct {
+	triggerNodeID a11y.NodeID
+	tooltipNodeID a11y.NodeID
+}
+
 type a11yNodeBuilder struct {
-	idsStack         []a11y.NodeID
-	nodesStack       []a11y.Node
-	allNodes         []a11y.NodeEntry
-	seenIDs          map[a11y.NodeID]struct{}
-	focus            Option[a11y.NodeID]
-	activeDescendant Option[a11y.NodeID]
-	nodeInfo         map[a11y.NodeID]nodeDebugInfo
+	idsStack            []a11y.NodeID
+	nodesStack          []a11y.Node
+	allNodes            []a11y.NodeEntry
+	seenIDs             map[a11y.NodeID]struct{}
+	focus               Option[a11y.NodeID]
+	activeDescendant    Option[a11y.NodeID]
+	nodeInfo            map[a11y.NodeID]nodeDebugInfo
+	pendingRelations    []a11yPendingRelations
+	pendingTooltipLinks []a11yTooltipLink
 }
 
 func newA11yNodeBuilder() a11yNodeBuilder {
@@ -282,6 +298,17 @@ func newA11yNodeBuilder() a11yNodeBuilder {
 
 func (b *a11yNodeBuilder) recordNodeInfo(id a11y.NodeID, info nodeDebugInfo) {
 	b.nodeInfo[id] = info
+}
+
+func (b *a11yNodeBuilder) recordPendingRelations(rel a11yPendingRelations) {
+	b.pendingRelations = append(b.pendingRelations, rel)
+}
+
+func (b *a11yNodeBuilder) recordTooltipLink(triggerNodeID, tooltipNodeID a11y.NodeID) {
+	b.pendingTooltipLinks = append(b.pendingTooltipLinks, a11yTooltipLink{
+		triggerNodeID: triggerNodeID,
+		tooltipNodeID: tooltipNodeID,
+	})
 }
 
 func (b *a11yNodeBuilder) canPush(id a11y.NodeID) bool {
@@ -364,6 +391,9 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	b.allNodes = b.allNodes[:0]
 	b.idsStack = b.idsStack[:0]
 	b.nodesStack = b.nodesStack[:0]
+	clear(b.pendingRelations)
+	b.pendingRelations = b.pendingRelations[:0]
+	b.pendingTooltipLinks = b.pendingTooltipLinks[:0]
 	if b.seenIDs == nil {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
@@ -444,6 +474,8 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		b.popAny()
 	}
 
+	b.resolveRelations()
+
 	var focus a11y.NodeID
 	if id, ok := b.activeDescendant.Get(); ok {
 		if b.hasNode(id) {
@@ -467,6 +499,121 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		Focus:  focus,
 	}
 	return repairTreeUpdate(update)
+}
+
+func resolveAuthorIDs(ids []SharedString, authorMap map[string]a11y.NodeID) []a11y.NodeID {
+	if len(ids) == 0 {
+		return nil
+	}
+	resolved := make([]a11y.NodeID, 0, len(ids))
+	for _, authorID := range ids {
+		if authorID == "" {
+			continue
+		}
+		targetID, ok := authorMap[string(authorID)]
+		if !ok || slices.Contains(resolved, targetID) {
+			continue
+		}
+		resolved = append(resolved, targetID)
+	}
+	return resolved
+}
+
+func (b *a11yNodeBuilder) resolveRelations() {
+	if len(b.pendingRelations) == 0 && len(b.pendingTooltipLinks) == 0 {
+		return
+	}
+
+	nodeIndexByID := make(map[a11y.NodeID]int, len(b.allNodes))
+	for idx, entry := range b.allNodes {
+		nodeIndexByID[entry.ID] = idx
+	}
+
+	if len(b.pendingRelations) > 0 {
+		authorIDToNodeID := make(map[string]a11y.NodeID)
+		for _, entry := range b.allNodes {
+			authorID, ok := entry.Node.AuthorID()
+			if !ok || authorID == "" {
+				continue
+			}
+			if existing, dup := authorIDToNodeID[authorID]; dup {
+				if existing != entry.ID {
+					slog.Warn(fmt.Sprintf("a11y: duplicate AccessibilityID %q in frame; keeping %v and ignoring %v", authorID, existing, entry.ID))
+				}
+				continue
+			}
+			authorIDToNodeID[authorID] = entry.ID
+		}
+
+		for _, rel := range b.pendingRelations {
+			idx, ok := nodeIndexByID[rel.nodeID]
+			if !ok {
+				continue
+			}
+			node := &b.allNodes[idx].Node
+			if ids := resolveAuthorIDs(rel.describedBy, authorIDToNodeID); len(ids) > 0 {
+				node.SetDescribedBy(ids)
+			}
+			if ids := resolveAuthorIDs(rel.labelledBy, authorIDToNodeID); len(ids) > 0 {
+				node.SetLabelledBy(ids)
+			}
+			if ids := resolveAuthorIDs(rel.controls, authorIDToNodeID); len(ids) > 0 {
+				node.SetControls(ids)
+			}
+			if ids := resolveAuthorIDs(rel.owns, authorIDToNodeID); len(ids) > 0 {
+				node.SetOwns(ids)
+			}
+			if authorID, ok := rel.errorMessage.Get(); ok && authorID != "" {
+				if targetID, ok := authorIDToNodeID[string(authorID)]; ok {
+					node.SetErrorMessage(targetID)
+				}
+			}
+		}
+		clear(b.pendingRelations)
+		b.pendingRelations = b.pendingRelations[:0]
+	}
+
+	if len(b.pendingTooltipLinks) > 0 {
+		for _, link := range b.pendingTooltipLinks {
+			triggerIdx, ok := nodeIndexByID[link.triggerNodeID]
+			if !ok {
+				continue
+			}
+			if _, ok := nodeIndexByID[link.tooltipNodeID]; !ok {
+				continue
+			}
+			triggerNode := &b.allNodes[triggerIdx].Node
+			if !slices.Contains(triggerNode.DescribedBy(), link.tooltipNodeID) {
+				triggerNode.PushDescribedBy(link.tooltipNodeID)
+			}
+		}
+		b.pendingTooltipLinks = b.pendingTooltipLinks[:0]
+	}
+}
+
+func filterValidNodeIDs(ids []a11y.NodeID, contains func(a11y.NodeID) bool) ([]a11y.NodeID, bool) {
+	if len(ids) == 0 {
+		return nil, false
+	}
+	invalidCount := 0
+	for _, id := range ids {
+		if !contains(id) {
+			invalidCount++
+		}
+	}
+	if invalidCount == 0 {
+		return ids, false
+	}
+	if invalidCount == len(ids) {
+		return nil, true
+	}
+	valid := make([]a11y.NodeID, 0, len(ids)-invalidCount)
+	for _, id := range ids {
+		if contains(id) {
+			valid = append(valid, id)
+		}
+	}
+	return valid, true
 }
 
 func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
@@ -502,6 +649,37 @@ func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
 				}
 			}
 			node.SetChildren(valid)
+		}
+		if valid, changed := filterValidNodeIDs(node.DescribedBy(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearDescribedBy()
+			} else {
+				node.SetDescribedBy(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.LabelledBy(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearLabelledBy()
+			} else {
+				node.SetLabelledBy(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.Controls(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearControls()
+			} else {
+				node.SetControls(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.Owns(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearOwns()
+			} else {
+				node.SetOwns(valid)
+			}
+		}
+		if errID, ok := node.ErrorMessage(); ok && !contains(errID) {
+			node.ClearErrorMessage()
 		}
 	}
 	return update

@@ -314,6 +314,9 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
 		}
 	}
+	if window.a11y.isActive() && window.a11y.activeElement.hasNode && i.aria.hasRelations() {
+		window.a11y.nodes.recordPendingRelations(i.aria.pendingRelations(window.a11y.activeElement.nodeID))
+	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 		style := window.acquireStyleScratch()

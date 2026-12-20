@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/collections"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
@@ -1764,10 +1765,24 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			continue
 		}
 
+		startNodeCount := 0
+		if w.a11y.isActive() {
+			startNodeCount = len(w.a11y.nodes.allNodes)
+		}
 		w.WithAbsoluteElementOffset(bounds.Origin, func(window *Window) struct{} {
 			element.Prepaint(window, cx)
 			return struct{}{}
 		})
+		if w.a11y.isActive() {
+			if triggerNodeID, ok := tooltipRequest.triggerNodeID.Get(); ok {
+				for i := len(w.a11y.nodes.allNodes) - 1; i >= startNodeCount; i-- {
+					if w.a11y.nodes.allNodes[i].Node.Role() == a11y.RoleTooltip {
+						w.a11y.nodes.recordTooltipLink(triggerNodeID, w.a11y.nodes.allNodes[i].ID)
+						break
+					}
+				}
+			}
+		}
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
 		w.noteTooltipShown(cx)
@@ -2120,7 +2135,15 @@ func (w *Window) SetTooltip(tooltip AnyTooltip) TooltipID {
 	w.invalidator.debugAssertPrepaint()
 	id := w.nextTooltipID
 	w.nextTooltipID++
-	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{id: id, tooltip: tooltip})
+	var triggerNodeID Option[a11y.NodeID]
+	if w.a11y.isActive() && w.a11y.activeElement.hasNode {
+		triggerNodeID = Some(w.a11y.activeElement.nodeID)
+	}
+	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{
+		id:            id,
+		tooltip:       tooltip,
+		triggerNodeID: triggerNodeID,
+	})
 	return id
 }
 
