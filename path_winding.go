@@ -84,6 +84,45 @@ func (t *pathTiles) retainVisible(mask Bounds[ScaledPixels]) {
 	})
 }
 
+func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) pathTiles {
+	if len(t.tileList) == 0 {
+		return *t
+	}
+	maskLeft := float32(mask.Origin.X)
+	maskTop := float32(mask.Origin.Y)
+	maskRight := float32(mask.Right())
+	maskBottom := float32(mask.Bottom())
+
+	allVisible := true
+	for _, tile := range t.tileList {
+		if !(tile.TopLeft.X < maskRight &&
+			tile.TopLeft.Y < maskBottom &&
+			tile.BottomRight.X > maskLeft &&
+			tile.BottomRight.Y > maskTop) {
+			allVisible = false
+			break
+		}
+	}
+	if allVisible {
+		return *t
+	}
+
+	filtered := make([]PathTile, 0, len(t.tileList))
+	for _, tile := range t.tileList {
+		if tile.TopLeft.X < maskRight &&
+			tile.TopLeft.Y < maskBottom &&
+			tile.BottomRight.X > maskLeft &&
+			tile.BottomRight.Y > maskTop {
+			filtered = append(filtered, tile)
+		}
+	}
+	return pathTiles{
+		tileBounds: t.tileBounds,
+		tileList:   filtered,
+		curveList:  t.curveList,
+	}
+}
+
 var pathBinnerPool = sync.Pool{New: func() any { return &pathBinner{} }}
 
 func bin(curves []PathCurve, evenOdd bool, scale float32) pathTiles {
