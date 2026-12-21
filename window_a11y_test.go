@@ -236,3 +236,329 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 		t.Fatal("no debug tree captured")
 	}
 }
+
+func a11yTestFindNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if got, ok := entry.Node.Label(); ok && got == label {
+			return entry.ID, entry.Node, true
+		}
+	}
+	return 0, a11y.Node{}, false
+}
+
+func TestA11y_ImgAndSvgRoleAndInfo(t *testing.T) {
+	imgSource := ImageSourceRender{Image: imgTestImage(1)}
+
+	if role, ok := NewImg(imgSource).A11yRole(); ok || role != 0 {
+		t.Fatalf("decorative Img A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+	if role, ok := NewSvg().A11yRole(); ok || role != 0 {
+		t.Fatalf("decorative Svg A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+
+	if role, ok := NewImg(imgSource).AriaLabel("").A11yRole(); ok || role != 0 {
+		t.Fatalf("empty-label Img A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+	emptySvg := NewSvg()
+	emptySvg.ID("empty").AriaLabel("")
+	if role, ok := emptySvg.A11yRole(); ok || role != 0 {
+		t.Fatalf("empty-label Svg A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+
+	genericImg := NewImg(imgSource).AriaLabel("Ignored")
+	genericImg.interactivity.ensureExtra().overrideRole = Some(a11y.RoleGenericContainer)
+	if role, ok := genericImg.A11yRole(); ok || role != 0 {
+		t.Fatalf("generic-container Img A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+	genericSvg := NewSvg()
+	genericSvg.ID("generic").AriaLabel("Ignored")
+	genericSvg.interactivity.ensureExtra().overrideRole = Some(a11y.RoleGenericContainer)
+	if role, ok := genericSvg.A11yRole(); ok || role != 0 {
+		t.Fatalf("generic-container Svg A11yRole = (%v, %v), want (0, false)", role, ok)
+	}
+
+	if role, ok := NewImg(imgSource).AriaLabel("Status").A11yRole(); !ok || role != a11y.RoleImage {
+		t.Fatalf("labeled Img A11yRole = (%v, %v), want (RoleImage, true)", role, ok)
+	}
+	labeledSvg := NewSvg()
+	labeledSvg.ID("labeled").AriaLabel("Status")
+	if role, ok := labeledSvg.A11yRole(); !ok || role != a11y.RoleImage {
+		t.Fatalf("labeled Svg A11yRole = (%v, %v), want (RoleImage, true)", role, ok)
+	}
+
+	if role, ok := NewImg(imgSource).Role(a11y.RoleButton).AriaLabel("Close").A11yRole(); !ok || role != a11y.RoleButton {
+		t.Fatalf("button Img A11yRole = (%v, %v), want (RoleButton, true)", role, ok)
+	}
+	buttonSvg := NewSvg()
+	buttonSvg.ID("btn").Role(a11y.RoleButton).AriaLabel("Close")
+	if role, ok := buttonSvg.A11yRole(); !ok || role != a11y.RoleButton {
+		t.Fatalf("button Svg A11yRole = (%v, %v), want (RoleButton, true)", role, ok)
+	}
+	if role, ok := NewImg(imgSource).Role(a11y.RoleButton).A11yRole(); !ok || role != a11y.RoleButton {
+		t.Fatalf("unlabeled button Img A11yRole = (%v, %v), want (RoleButton, true)", role, ok)
+	}
+	unlabeledBtnSvg := NewSvg()
+	unlabeledBtnSvg.ID("unlabeled-btn").Role(a11y.RoleButton)
+	if role, ok := unlabeledBtnSvg.A11yRole(); !ok || role != a11y.RoleButton {
+		t.Fatalf("unlabeled button Svg A11yRole = (%v, %v), want (RoleButton, true)", role, ok)
+	}
+
+	img := NewImg(imgSource).AriaLabel("Photo").AriaDescription("Profile picture").AriaDisabled(true)
+	imgNode := a11y.NewNode(a11y.RoleImage)
+	img.WriteA11yInfo(&imgNode)
+	if label, ok := imgNode.Label(); !ok || label != "Photo" {
+		t.Fatalf("img label = %q (%v)", label, ok)
+	}
+	if desc, ok := imgNode.Description(); !ok || desc != "Profile picture" {
+		t.Fatalf("img description = %q (%v)", desc, ok)
+	}
+	if !imgNode.IsDisabled() {
+		t.Fatal("img disabled not written")
+	}
+
+	svg := NewSvg()
+	svg.ID("info").AriaLabel("Icon").AriaDescription("Warning icon").AriaDisabled(true)
+	svgNode := a11y.NewNode(a11y.RoleImage)
+	svg.WriteA11yInfo(&svgNode)
+	if label, ok := svgNode.Label(); !ok || label != "Icon" {
+		t.Fatalf("svg label = %q (%v)", label, ok)
+	}
+	if desc, ok := svgNode.Description(); !ok || desc != "Warning icon" {
+		t.Fatalf("svg description = %q (%v)", desc, ok)
+	}
+	if !svgNode.IsDisabled() {
+		t.Fatal("svg disabled not written")
+	}
+}
+
+type a11yGraphicsTestView struct {
+	img             *RenderImage
+	imgFocus        FocusHandle
+	svgFocus        FocusHandle
+	labeledSvgFocus FocusHandle
+	imgClicks       int
+	svgClicks       int
+}
+
+func (v *a11yGraphicsTestView) Drop(_ *App) {
+	v.imgFocus.Release()
+	v.svgFocus.Release()
+	v.labeledSvgFocus.Release()
+}
+
+func (v *a11yGraphicsTestView) Render(_ *Window, cx *Context[a11yGraphicsTestView]) IntoElement {
+	imgSrc := ImageSourceRender{Image: v.img}
+	return NewDiv().
+		Child(NewImg(imgSrc).ID("labeled-img").AriaLabel("Status")).
+		Child(NewSvg().Data(svgTestSquareSvg).Size(Px(16)).TextColor(Red()).ID("labeled-svg").AriaLabel("Status Icon").TrackFocus(v.labeledSvgFocus)).
+		Child(
+			NewImg(imgSrc).
+				ID("btn-img").
+				Role(a11y.RoleButton).
+				AriaLabel("Close Image").
+				TrackFocus(v.imgFocus).
+				OnClick(cx.Listener(func(this *a11yGraphicsTestView, _ *ClickEvent, _ *Window, _ *Context[a11yGraphicsTestView]) {
+					this.imgClicks++
+				})),
+		).
+		Child(
+			NewSvg().
+				Data(svgTestSquareSvg).
+				Size(Px(16)).
+				TextColor(Red()).
+				ID("btn-svg").
+				Role(a11y.RoleButton).
+				AriaLabel("Close SVG").
+				TrackFocus(v.svgFocus).
+				OnClick(cx.Listener(func(this *a11yGraphicsTestView, _ *ClickEvent, _ *Window, _ *Context[a11yGraphicsTestView]) {
+					this.svgClicks++
+				})),
+		).
+		Child(NewImg(imgSrc).ID("decorative-img")).
+		Child(NewImg(imgSrc).ID("empty-label-img").AriaLabel("")).
+		Child(NewSvg().Data(svgTestSquareSvg).Size(Px(16)).TextColor(Red()).ID("decorative-svg")).
+		Child(NewSvg().Data(svgTestSquareSvg).Size(Px(16)).TextColor(Red()).ID("empty-label-svg").AriaLabel("")).
+		Child(NewImg(imgSrc).AriaLabel("NoID Img"))
+}
+
+func TestA11y_ImgAndSvgTreeNodes(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, cx *Context[a11yGraphicsTestView]) *a11yGraphicsTestView {
+			return &a11yGraphicsTestView{
+				img:             imgTestImage(1),
+				imgFocus:        cx.FocusHandle(),
+				svgFocus:        cx.FocusHandle(),
+				labeledSvgFocus: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		if len(update.Nodes) != 5 {
+			t.Fatalf("node count = %d, want 5", len(update.Nodes))
+		}
+
+		for _, tc := range []struct {
+			label string
+			role  a11y.Role
+		}{
+			{"Status", a11y.RoleImage},
+			{"Status Icon", a11y.RoleImage},
+			{"Close Image", a11y.RoleButton},
+			{"Close SVG", a11y.RoleButton},
+		} {
+			_, node, found := a11yTestFindNodeByLabel(update, tc.label)
+			if !found {
+				t.Fatalf("missing node %q", tc.label)
+			}
+			if node.Role() != tc.role {
+				t.Fatalf("%q role = %v, want %v", tc.label, node.Role(), tc.role)
+			}
+		}
+
+		if _, _, found := a11yTestFindNodeByLabel(update, "NoID Img"); found {
+			t.Fatal("unexpected node NoID Img in a11y tree")
+		}
+
+		imgBtnID, imgBtn, _ := a11yTestFindNodeByLabel(update, "Close Image")
+		if !imgBtn.SupportsAction(a11y.ActionClick) || !imgBtn.SupportsAction(a11y.ActionFocus) {
+			t.Fatal("interactive Img missing ActionClick or ActionFocus")
+		}
+		svgBtnID, svgBtn, _ := a11yTestFindNodeByLabel(update, "Close SVG")
+		if !svgBtn.SupportsAction(a11y.ActionClick) || !svgBtn.SupportsAction(a11y.ActionFocus) {
+			t.Fatal("interactive Svg missing ActionClick or ActionFocus")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: imgBtnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: svgBtnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.RunUntilParked()
+
+		clicks := view.ReadWith(tcx, func(v *a11yGraphicsTestView, _ *App) [2]int {
+			return [2]int{v.imgClicks, v.svgClicks}
+		})
+		if clicks != [2]int{1, 1} {
+			t.Fatalf("clicks = %v, want [1 1]", clicks)
+		}
+	})
+}
+
+func TestA11y_FocusedImgAndSvg(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, cx *Context[a11yGraphicsTestView]) *a11yGraphicsTestView {
+			return &a11yGraphicsTestView{
+				img:             imgTestImage(1),
+				imgFocus:        cx.FocusHandle(),
+				svgFocus:        cx.FocusHandle(),
+				labeledSvgFocus: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+
+		cx.Update(func(window *Window, cx *App) {
+			window.ActivateWindow()
+			imgFocus := view.Read(cx).imgFocus
+			window.Focus(imgFocus, cx)
+		})
+		cx.ActivateA11y()
+
+		checkFocused := func(label string) {
+			t.Helper()
+			update, ok := cx.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatalf("missing a11y tree update for %q", label)
+			}
+			nodeID, _, found := a11yTestFindNodeByLabel(update, label)
+			if !found {
+				t.Fatalf("missing %q node", label)
+			}
+			if update.Focus != nodeID {
+				t.Fatalf("update.Focus for %q = %v, want %v", label, update.Focus, nodeID)
+			}
+			cx.Update(func(window *Window, _ *App) {
+				if window.a11y.lastFocusWithoutNode.IsSome() {
+					t.Fatalf("unexpected noteFocusWithoutNode for focused %q: %v", label, window.a11y.lastFocusWithoutNode)
+				}
+			})
+		}
+
+		checkFocused("Close Image")
+
+		cx.Update(func(window *Window, cx *App) {
+			svgFocus := view.Read(cx).svgFocus
+			window.Focus(svgFocus, cx)
+		})
+		cx.Refresh()
+		checkFocused("Close SVG")
+
+		cx.Update(func(window *Window, cx *App) {
+			labeledSvgFocus := view.Read(cx).labeledSvgFocus
+			window.Focus(labeledSvgFocus, cx)
+		})
+		cx.Refresh()
+		checkFocused("Status Icon")
+	})
+}
+
+type a11yImgFallbackView struct{}
+
+func (v *a11yImgFallbackView) Render(_ *Window, _ *Context[a11yImgFallbackView]) IntoElement {
+	failingSource := ImageSourceCustom{
+		Load: func(_ *Window, _ *App) (*RenderImage, bool, error) {
+			return nil, true, &ImageCacheError{Kind: ImageCacheErrorKindOther}
+		},
+	}
+	return NewDiv().Child(
+		NewImg(failingSource).
+			WithFallback(func() AnyElement {
+				return NewDiv().ID("fallback").Role(a11y.RoleLabel).AriaLabel("Fallback Text").IntoAnyElement()
+			}).
+			ID("failing-img").
+			AriaLabel("Avatar"),
+	)
+}
+
+func TestA11y_ImgReplacementNestsUnderImgNode(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, _ *Context[a11yImgFallbackView]) *a11yImgFallbackView {
+			return &a11yImgFallbackView{}
+		})
+		defer view.Release()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		_, imgNode, found := a11yTestFindNodeByLabel(update, "Avatar")
+		if !found {
+			t.Fatal("missing Avatar node")
+		}
+		if imgNode.Role() != a11y.RoleImage {
+			t.Fatalf("Avatar role = %v, want RoleImage", imgNode.Role())
+		}
+		fallbackID, _, found := a11yTestFindNodeByLabel(update, "Fallback Text")
+		if !found {
+			t.Fatal("missing Fallback Text node")
+		}
+		children := imgNode.Children()
+		if len(children) != 1 || children[0] != fallbackID {
+			t.Fatalf("Avatar children = %v, want [%v]", children, fallbackID)
+		}
+	})
+}

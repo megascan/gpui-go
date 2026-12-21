@@ -1536,6 +1536,9 @@ func (c *wgpuRendererCore) instanceBindingResource(allocation *instanceAllocatio
 }
 
 func (c *wgpuRendererCore) writeInstanceBinding(label string, instanceOffset *uint64, instances instanceSlice) (instanceBinding, error) {
+	if len(instances.data) == 0 {
+		return instanceBinding{}, nil
+	}
 	allocation, err := c.writeInstanceData(instanceOffset, instances)
 	if err != nil {
 		return instanceBinding{}, err
@@ -1549,6 +1552,12 @@ func (c *wgpuRendererCore) writeInstanceBinding(label string, instanceOffset *ui
 }
 
 func (c *wgpuRendererCore) writePathTiles(scene *gpui.Scene, instanceOffset *uint64) (pathTileBinding, error) {
+	if len(scene.Paths) == 0 {
+		c.pathPaintScratch = c.pathPaintScratch[:0]
+		c.pathCurveScratch = c.pathCurveScratch[:0]
+		c.pathTileScratch = c.pathTileScratch[:0]
+		return pathTileBinding{}, nil
+	}
 	paintData := c.pathPaintScratch[:0]
 	curveData := c.pathCurveScratch[:0]
 	tileData := c.pathTileScratch[:0]
@@ -1558,6 +1567,9 @@ func (c *wgpuRendererCore) writePathTiles(scene *gpui.Scene, instanceOffset *uin
 	c.pathPaintScratch = paintData
 	c.pathCurveScratch = curveData
 	c.pathTileScratch = tileData
+	if len(tileData) == 0 {
+		return pathTileBinding{}, nil
+	}
 	paintBytes, curveBytes, tileBytes := instanceBytes(paintData), instanceBytes(curveData), instanceBytes(tileData)
 
 	reserved := c.instanceAllocationBound(paintBytes) + c.instanceAllocationBound(curveBytes) + c.instanceAllocationBound(tileBytes)

@@ -59,10 +59,12 @@ func (d *Div) provideImageCache(window *Window, cx *App) Option[AnyImageCache] {
 // RequestLayout requests the div's layout and the layouts of its children.
 func (d *Div) RequestLayout(globalID *GlobalElementID, inspectorID *InspectorElementID, window *Window, cx *App) (LayoutID, DivFrameState) {
 	var childLayoutIDs []LayoutID
+	var resolvedStyle Style
 	imageCache := d.provideImageCache(window, cx)
 
 	layoutID := window.WithImageCache(imageCache, func(window *Window) LayoutID {
 		return d.interactivity.RequestLayout(globalID, inspectorID, window, cx, func(style Style, window *Window, cx *App) LayoutID {
+			resolvedStyle = style
 			return window.WithTextStyle(optionalTextStyle(&style), func(window *Window) LayoutID {
 				childLayoutIDs = make([]LayoutID, 0, len(d.children))
 				for i := range d.children {
@@ -73,7 +75,11 @@ func (d *Div) RequestLayout(globalID *GlobalElementID, inspectorID *InspectorEle
 		})
 	})
 
-	return layoutID, DivFrameState{childLayoutIDs: childLayoutIDs}
+	return layoutID, DivFrameState{
+		childLayoutIDs: childLayoutIDs,
+		style:          resolvedStyle,
+		hasStyle:       true,
+	}
 }
 
 // Prepaint commits the bounds of the div and prepaints its children.
@@ -125,7 +131,12 @@ func (d *Div) Prepaint(globalID *GlobalElementID, inspectorID *InspectorElementI
 		contentSize = childMax.Sub(childMin).ToSize()
 	}
 
-	return d.interactivity.Prepaint(globalID, inspectorID, bounds, contentSize, window, cx, func(style *Style, scrollOffset Point[Pixels], hitbox Option[Hitbox], window *Window, cx *App) Option[Hitbox] {
+	var cachedStyle *Style
+	if requestLayout != nil && requestLayout.hasStyle {
+		cachedStyle = &requestLayout.style
+	}
+
+	return d.interactivity.prepaintWithStyle(globalID, inspectorID, bounds, contentSize, cachedStyle, window, cx, func(style *Style, scrollOffset Point[Pixels], hitbox Option[Hitbox], window *Window, cx *App) Option[Hitbox] {
 		if style.Display == DisplayNone {
 			return hitbox
 		}
@@ -165,8 +176,12 @@ func (d *Div) Paint(globalID *GlobalElementID, inspectorID *InspectorElementID, 
 	if hitbox.IsSome() {
 		hitboxRef = hitbox.AsMut()
 	}
+	var cachedStyle *Style
+	if requestLayout != nil && requestLayout.hasStyle {
+		cachedStyle = &requestLayout.style
+	}
 	window.WithImageCache(imageCache, func(window *Window) struct{} {
-		d.interactivity.Paint(globalID, inspectorID, bounds, hitboxRef, window, cx, func(style *Style, window *Window, cx *App) {
+		d.interactivity.paintWithStyle(globalID, inspectorID, bounds, hitboxRef, cachedStyle, window, cx, func(style *Style, window *Window, cx *App) {
 			if style.Display == DisplayNone {
 				return
 			}
@@ -286,6 +301,10 @@ func (i *Interactivity) RequestLayout(globalID *GlobalElementID, inspectorID *In
 // Prepaint commits the bounds of this element according to this interactivity state's configured
 // styles.
 func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *InspectorElementID, bounds Bounds[Pixels], contentSize Size[Pixels], window *Window, cx *App, f func(style *Style, scrollOffset Point[Pixels], hitbox Option[Hitbox], window *Window, cx *App) R) R {
+	return i.prepaintWithStyle(globalID, inspectorID, bounds, contentSize, nil, window, cx, f)
+}
+
+func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, inspectorID *InspectorElementID, bounds Bounds[Pixels], contentSize Size[Pixels], cachedStyle *Style, window *Window, cx *App, f func(style *Style, scrollOffset Point[Pixels], hitbox Option[Hitbox], window *Window, cx *App) R) R {
 	i.contentSize = contentSize
 
 	if gpuiutil.DebugAssertions {
@@ -333,9 +352,13 @@ func (i *Interactivity) Prepaint[R any](globalID *GlobalElementID, inspectorID *
 	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
-		style := window.acquireStyleScratch()
-		defer window.releaseStyleScratch(style)
-		*style = i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+		style := cachedStyle
+		if style == nil {
+			scratch := window.acquireStyleScratch()
+			defer window.releaseStyleScratch(scratch)
+			*scratch = i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+			style = scratch
+		}
 
 		if elementState.IsSome() {
 			es := elementState.AsMut()
@@ -436,12 +459,24 @@ func (i *Interactivity) shouldInsertHitbox(style *Style, window *Window, cx *App
 		len(ex.auxClickListeners) != 0 ||
 		len(ex.scrollListeners) != 0 ||
 		len(ex.pinchListeners) != 0 ||
+		len(ex.rotateListeners) != 0 ||
 		len(ex.backGestureListeners) != 0 ||
 		ex.dragListener != nil ||
 		len(ex.dropListeners) != 0 ||
 		len(ex.dragOverStyles) != 0 ||
 		ex.tooltipBuilder != nil ||
 		window.IsInspectorPicking(cx)
+}
+
+func (i *Interactivity) needsPaintStyleRecompute(hitbox *Hitbox, cx *App) bool {
+	ex := i.extra
+	if ex != nil && ex.groupHoverStyle != nil {
+		return true
+	}
+	if hitbox != nil && ((ex != nil && ex.hoverStyle != nil) || cx.HasActiveDrag()) {
+		return true
+	}
+	return false
 }
 
 func roundToTwoDecimals(pixels Pixels) Pixels {
@@ -504,6 +539,10 @@ func (i *Interactivity) clampScrollPosition(bounds Bounds[Pixels], style *Style,
 // Paint paints this element according to this interactivity state's configured styles and binds
 // the element's mouse and keyboard events; f receives the final computed style.
 func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorElementID, bounds Bounds[Pixels], hitbox *Hitbox, window *Window, cx *App, f func(style *Style, window *Window, cx *App)) {
+	i.paintWithStyle(globalID, inspectorID, bounds, hitbox, nil, window, cx, f)
+}
+
+func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *InspectorElementID, bounds Bounds[Pixels], hitbox *Hitbox, cachedStyle *Style, window *Window, cx *App, f func(style *Style, window *Window, cx *App)) {
 	if hitbox != nil {
 		i.Hovered = Some(hitbox.IsHovered(window))
 	} else {
@@ -513,9 +552,13 @@ func (i *Interactivity) Paint(globalID *GlobalElementID, inspectorID *InspectorE
 	window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (struct{}, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 
-		style := window.acquireStyleScratch()
-		defer window.releaseStyleScratch(style)
-		*style = i.computeStyleInternal(hitbox, interactiveElementStateRef(&elementState), window, cx)
+		style := cachedStyle
+		if style == nil || i.needsPaintStyleRecompute(hitbox, cx) {
+			scratch := window.acquireStyleScratch()
+			defer window.releaseStyleScratch(scratch)
+			*scratch = i.computeStyleInternal(hitbox, interactiveElementStateRef(&elementState), window, cx)
+			style = scratch
+		}
 
 		if ex != nil {
 			if debugSelector, ok := ex.debugSelector.Get(); ok {
@@ -752,36 +795,6 @@ func (i *Interactivity) paintDebugInfo(globalID *GlobalElementID, hitbox *Hitbox
 func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *InteractiveElementState, window *Window, cx *App) {
 	ex := i.extra
 	if ex == nil {
-		if i.BaseStyle.MouseCursor.IsSome() {
-			hitbox := *hitbox
-			window.OnMouseEvent(func(_ *MouseMoveEvent, phase DispatchPhase, window *Window, _ *App) {
-				_ = hitbox.IsHovered(window)
-			})
-		}
-		if elementState == nil {
-			return
-		}
-		if elementState.clickedState == nil {
-			elementState.clickedState = &ElementClickedState{}
-		}
-		activeState := elementState.clickedState
-		window.OnMouseEvent(func(_ *MouseUpEvent, phase DispatchPhase, window *Window, _ *App) {
-			if phase == DispatchPhaseCapture && activeState.isClicked() {
-				*activeState = ElementClickedState{}
-				window.Refresh()
-			}
-		})
-		hitbox := *hitbox
-		window.OnMouseEvent(func(_ *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
-			if phase == DispatchPhaseBubble && !window.DefaultPrevented() {
-				if hitbox.IsHovered(window) {
-					*activeState = ElementClickedState{
-						Element: true,
-					}
-					window.Refresh()
-				}
-			}
-		})
 		return
 	}
 
@@ -847,7 +860,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 	for _, listener := range ex.fileDropExitListeners {
 		hitbox := *hitbox
 		window.invalidator.debugAssertPaint()
-		window.nextFrame.mouseListeners = append(window.nextFrame.mouseListeners, func(event any, phase DispatchPhase, window *Window, cx *App) {
+		window.nextFrame.mouseListeners[mouseListenerKindFileDrop] = append(window.nextFrame.mouseListeners[mouseListenerKindFileDrop], func(event any, phase DispatchPhase, window *Window, cx *App) {
 			if event, ok := event.(*FileDropEvent); ok {
 				listener(*event, phase, &hitbox, window, cx)
 			}
@@ -871,6 +884,14 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 	}
 	ex.pinchListeners = nil
 
+	for _, listener := range ex.rotateListeners {
+		hitbox := *hitbox
+		window.OnMouseEvent(func(event *RotateEvent, phase DispatchPhase, window *Window, cx *App) {
+			listener(event, phase, &hitbox, window, cx)
+		})
+	}
+	ex.rotateListeners = nil
+
 	for _, listener := range ex.backGestureListeners {
 		hitbox := *hitbox
 		window.OnMouseEvent(func(event *BackGestureEvent, phase DispatchPhase, window *Window, cx *App) {
@@ -879,42 +900,30 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 	}
 	ex.backGestureListeners = nil
 
-	if ex.hoverStyle != nil || i.BaseStyle.MouseCursor.IsSome() || cx.activeDrag.IsSome() && len(ex.dragOverStyles) != 0 {
+	if ex.hoverStyle != nil && elementState != nil && elementState.hoverState != nil {
 		hitbox := *hitbox
-		var hoverState *ElementHoverState
-		if ex.hoverStyle != nil && elementState != nil {
-			hoverState = elementState.hoverState
-		}
+		hoverState := elementState.hoverState
 		currentView := window.CurrentView()
 
 		window.OnMouseEvent(func(_ *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
 			hovered := hitbox.IsHovered(window)
-			wasHovered := hoverState != nil && hoverState.Element
-			if phase == DispatchPhaseCapture && hovered != wasHovered {
-				if hoverState != nil {
-					hoverState.Element = hovered
-					cx.Notify(currentView)
-				}
+			if phase == DispatchPhaseCapture && hovered != hoverState.Element {
+				hoverState.Element = hovered
+				cx.Notify(currentView)
 			}
 		})
 	}
 
-	if groupHover := ex.groupHoverStyle; groupHover != nil {
+	if groupHover := ex.groupHoverStyle; groupHover != nil && elementState != nil && elementState.hoverState != nil {
 		if groupHitboxID, ok := GroupHitboxesGet(groupHover.Group, cx); ok {
-			var hoverState *ElementHoverState
-			if elementState != nil {
-				hoverState = elementState.hoverState
-			}
+			hoverState := elementState.hoverState
 			currentView := window.CurrentView()
 
 			window.OnMouseEvent(func(_ *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
 				groupHovered := groupHitboxID.IsHovered(window)
-				wasGroupHovered := hoverState != nil && hoverState.Group
-				if phase == DispatchPhaseCapture && groupHovered != wasGroupHovered {
-					if hoverState != nil {
-						hoverState.Group = groupHovered
-						cx.Notify(currentView)
-					}
+				if phase == DispatchPhaseCapture && groupHovered != hoverState.Group {
+					hoverState.Group = groupHovered
+					cx.Notify(currentView)
 				}
 			})
 		}
@@ -994,7 +1003,7 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 			})
 		}
 
-		{
+		if dragListener != nil {
 			hitbox := *hitbox
 			window.OnMouseEvent(func(event *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
 				if phase == DispatchPhaseCapture {
@@ -1237,40 +1246,42 @@ func (i *Interactivity) paintMouseListeners(hitbox *Hitbox, elementState *Intera
 		registerTooltipMouseHandlers(activeTooltip, ex.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, longPressTooltipActive, behavior, window)
 	}
 
-	if elementState.clickedState == nil {
-		elementState.clickedState = &ElementClickedState{}
-	}
-	activeState := elementState.clickedState
-
-	window.OnMouseEvent(func(_ *MouseUpEvent, phase DispatchPhase, window *Window, _ *App) {
-		if phase == DispatchPhaseCapture && activeState.isClicked() {
-			*activeState = ElementClickedState{}
-			window.Refresh()
+	if ex.activeStyle != nil || ex.groupActiveStyle != nil {
+		if elementState.clickedState == nil {
+			elementState.clickedState = &ElementClickedState{}
 		}
-	})
+		activeState := elementState.clickedState
 
-	{
-		activeGroupHitbox := None[HitboxID]()
-		if groupActive := ex.groupActiveStyle; groupActive != nil {
-			if id, ok := GroupHitboxesGet(groupActive.Group, cx); ok {
-				activeGroupHitbox = Some(id)
-			}
-		}
-		hitbox := *hitbox
-		window.OnMouseEvent(func(_ *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
-			if phase == DispatchPhaseBubble && !window.DefaultPrevented() {
-				groupHitboxID, ok := activeGroupHitbox.Get()
-				groupHovered := ok && groupHitboxID.IsHovered(window)
-				elementHovered := hitbox.IsHovered(window)
-				if groupHovered || elementHovered {
-					*activeState = ElementClickedState{
-						Group:   groupHovered,
-						Element: elementHovered,
-					}
-					window.Refresh()
-				}
+		window.OnMouseEvent(func(_ *MouseUpEvent, phase DispatchPhase, window *Window, _ *App) {
+			if phase == DispatchPhaseCapture && activeState.isClicked() {
+				*activeState = ElementClickedState{}
+				window.Refresh()
 			}
 		})
+
+		{
+			activeGroupHitbox := None[HitboxID]()
+			if groupActive := ex.groupActiveStyle; groupActive != nil {
+				if id, ok := GroupHitboxesGet(groupActive.Group, cx); ok {
+					activeGroupHitbox = Some(id)
+				}
+			}
+			hitbox := *hitbox
+			window.OnMouseEvent(func(_ *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
+				if phase == DispatchPhaseBubble && !window.DefaultPrevented() {
+					groupHitboxID, ok := activeGroupHitbox.Get()
+					groupHovered := ok && groupHitboxID.IsHovered(window)
+					elementHovered := hitbox.IsHovered(window)
+					if groupHovered || elementHovered {
+						*activeState = ElementClickedState{
+							Group:   groupHovered,
+							Element: elementHovered,
+						}
+						window.Refresh()
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -1409,9 +1420,6 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 				style.MouseCursor = drag.CursorStyle
 			}
 		}
-		if elementState != nil && elementState.clickedState == nil {
-			elementState.clickedState = &ElementClickedState{}
-		}
 		return style
 	}
 
@@ -1484,10 +1492,7 @@ func (i *Interactivity) computeStyleInternal(hitbox *Hitbox, elementState *Inter
 		}
 	}
 
-	if elementState != nil {
-		if elementState.clickedState == nil {
-			elementState.clickedState = &ElementClickedState{}
-		}
+	if elementState != nil && (ex.activeStyle != nil || ex.groupActiveStyle != nil) && elementState.clickedState != nil {
 		clickedState := *elementState.clickedState
 		if clickedState.Group && ex.groupActiveStyle != nil {
 			style.Refine(ex.groupActiveStyle.Style)
