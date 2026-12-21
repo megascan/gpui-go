@@ -3,6 +3,7 @@ package gpui
 import (
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/megascan/gpui-go/internal/lyon"
 	"github.com/megascan/gpui-go/internal/lyon/geom"
@@ -572,16 +573,33 @@ func outlineFromSkia(path *skiapath.Path) ([]PathCurve, error) {
 	return output.intoCurves()
 }
 
+type pathTileCacheEntry struct {
+	scale float32
+	tiles *pathTiles
+}
+
+type pathTileCache struct {
+	fast    atomic.Pointer[pathTileCacheEntry]
+	mu      sync.Mutex
+	byScale map[float32]*pathTiles
+}
+
 // Path is a filled path, ready to paint; build one with PathBuilder.
 type Path struct {
 	curves      []PathCurve
 	evenOddFill bool
+	tileCache   *pathTileCache
 }
 
 func pathFromCurves(curves []PathCurve, fillRule FillRule) Path {
+	var cache *pathTileCache
+	if len(curves) != 0 {
+		cache = &pathTileCache{}
+	}
 	return Path{
 		curves:      curves,
 		evenOddFill: fillRule == FillRuleEvenOdd,
+		tileCache:   cache,
 	}
 }
 
@@ -590,7 +608,27 @@ func (p Path) evenOdd() bool {
 }
 
 func (p Path) bin(scale float32) *pathTiles {
-	return bin(p.curves, p.evenOddFill, scale)
+	cache := p.tileCache
+	if cache == nil {
+		return bin(p.curves, p.evenOddFill, scale)
+	}
+	if entry := cache.fast.Load(); entry != nil && entry.scale == scale {
+		return entry.tiles
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if tiles, ok := cache.byScale[scale]; ok {
+		return tiles
+	}
+	tiles := bin(p.curves, p.evenOddFill, scale)
+	if cache.byScale == nil {
+		cache.byScale = make(map[float32]*pathTiles, 1)
+	}
+	cache.byScale[scale] = tiles
+	if cache.fast.Load() == nil {
+		cache.fast.Store(&pathTileCacheEntry{scale: scale, tiles: tiles})
+	}
+	return tiles
 }
 
 type outline struct {
