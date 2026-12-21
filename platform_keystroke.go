@@ -364,7 +364,8 @@ func isPrintableKey(key string) bool {
 		"f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24",
 		"f25", "f26", "f27", "f28", "f29", "f30", "f31", "f32", "f33", "f34", "f35",
 		"backspace", "delete", "left", "right", "up", "down", "pageup", "pagedown",
-		"insert", "home", "end", "back", "forward", "escape":
+		"insert", "home", "end", "back", "forward", "escape",
+		"media_play", "media_pause", "media_play_pause", "media_stop", "media_next", "media_prev":
 		return false
 	}
 	return true

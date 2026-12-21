@@ -1884,6 +1884,9 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 }
 
 func (c *wgpuRendererCore) writeInstanceBinding(instanceOffset *uint64, instances instanceSlice) (instanceBinding, error) {
+	if len(instances.data) == 0 {
+		return instanceBinding{bindGroup: c.resources.instanceBindGroups.textureInstances, firstInstance: 0}, nil
+	}
 	allocation, err := c.writeInstanceData(instanceOffset, instances)
 	if err != nil {
 		return instanceBinding{}, err
@@ -1892,6 +1895,11 @@ func (c *wgpuRendererCore) writeInstanceBinding(instanceOffset *uint64, instance
 }
 
 func (c *wgpuRendererCore) writePathTiles(paintBytes, curveBytes, tileBytes instanceSlice, instanceOffset *uint64) (pathTileBinding, error) {
+	if len(tileBytes.data) == 0 {
+		return pathTileBinding{
+			tiles: instanceBinding{bindGroup: c.resources.instanceBindGroups.pathTiles, firstInstance: 0},
+		}, nil
+	}
 	paints, err := c.writeInstanceData(instanceOffset, paintBytes)
 	if err != nil {
 		return pathTileBinding{}, err
