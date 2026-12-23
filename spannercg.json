@@ -1,0 +1,6 @@
+{
+  "repoId": "megascan/gpui-go",
+  "exclude": [
+    "**/testData/"
+  ]
+}
