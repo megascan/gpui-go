@@ -881,6 +881,18 @@ func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
 }
 
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) SetWindowBounds(bounds Bounds[Pixels]) {
+	w.platformWindow.SetWindowBounds(bounds)
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) MoveWindow(origin Point[Pixels]) {
+	w.platformWindow.MoveWindow(origin)
+}
+
 type popupPlatformWindow interface {
 	RepositionPopup()
 	PopupPlacement() (Bounds[Pixels], bool)
@@ -1967,10 +1979,14 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 }
 
 func (w *Window) paintIndex() paintIndex {
+	var mouseListenersIndex [mouseListenerKindCount]int
+	for k := range mouseListenersIndex {
+		mouseListenersIndex[k] = len(w.nextFrame.mouseListeners[k])
+	}
 	return paintIndex{
 		sceneIndex:                 w.nextFrame.scene.Len(),
 		debugBoundsIndex:           len(w.nextFrame.debugBoundsRecords),
-		mouseListenersIndex:        len(w.nextFrame.mouseListeners),
+		mouseListenersIndex:        mouseListenersIndex,
 		inputHandlersIndex:         len(w.nextFrame.inputHandlers),
 		cursorStylesIndex:          len(w.nextFrame.cursorStyles),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
@@ -1990,9 +2006,11 @@ func (w *Window) reusePaint(start, end paintIndex) {
 		w.nextFrame.inputHandlers = append(w.nextFrame.inputHandlers, w.renderedFrame.inputHandlers[i])
 		w.renderedFrame.inputHandlers[i] = nil
 	}
-	for i := start.mouseListenersIndex; i < end.mouseListenersIndex; i++ {
-		w.nextFrame.mouseListeners = append(w.nextFrame.mouseListeners, w.renderedFrame.mouseListeners[i])
-		w.renderedFrame.mouseListeners[i] = nil
+	for k := range start.mouseListenersIndex {
+		for i := start.mouseListenersIndex[k]; i < end.mouseListenersIndex[k]; i++ {
+			w.nextFrame.mouseListeners[k] = append(w.nextFrame.mouseListeners[k], w.renderedFrame.mouseListeners[k][i])
+			w.renderedFrame.mouseListeners[k][i] = nil
+		}
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
