@@ -1032,6 +1032,7 @@ func (r *WgpuRenderer) Draw(scene *gpui.Scene) bool {
 	}
 
 	surface.Present()
+	_ = core.resources.device.Poll(false)
 	return true
 }
 
