@@ -21,7 +21,7 @@ import (
 const (
 	fontMatchesCacheSizeLimit = 256
 	maxFontCacheEntries       = 24
-	maxFontCacheBytes         = 24 << 20 // 24 MiB
+	maxFontCacheBytes         = 24 << 20
 )
 
 type fontFeature struct {
