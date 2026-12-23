@@ -59,3 +59,9 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Profiler journal: only the thread from `gpui.NewMainThreadID` feeds the foreground journal; dispatchers that own a main thread must allocate it with that. Linux suspend clock registered in profiler_journal_suspend_linux.go.
 - `App.Shutdown` closes the hang monitor. `Window.HandleInput` releases an unfocused handler; `dropElementState` releases element-state focus handles.
 - Profiler-only tests: run `go test -tags gpui_profiler .` in exits as well as the untagged suite.
+
+## Code Graph (SpannerCG)
+- Repo is indexed on SpannerCG (`spannercg.json`, `megascan/gpui-go`, local Spanner Omni on `localhost:15000`).
+- Use `spannercg_explore` (or CLI `spannercg explore "<query>"` / `callers` / `callees` / `impact` if MCP is unavailable) BEFORE grep, find, or reading files to answer "how does X work", locate symbols, trace call paths, or check blast radius. Output includes verbatim line-numbered source; do not re-read files already returned unless checking uncommitted local edits.
+- Cross-repo queries work via `repo` / `--repo` (`megascan/sonon`, `megascan/synthea`).
+- Refresh after large changes: generate SCIP with `scip-go --output ~/.cache/spannercg-tmp/gpui-go.scip`, then run `spannercg drop-repo megascan/gpui-go --yes` and `TMPDIR=~/.cache/spannercg-tmp SPANNERCG_REGISTRY_REPO_ID=megascan/gpui-go spannercg index --scip ~/.cache/spannercg-tmp/gpui-go.scip --store-source --no-local-state` (keep `TMPDIR` off `/tmp`, and check `spannercg status --repo megascan/gpui-go`).
