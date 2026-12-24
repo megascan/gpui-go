@@ -244,6 +244,7 @@ func (w *Window) ReplaceRoot[V any](cx *App, buildView func(window *Window, cx *
 		old.Release()
 	}
 	w.root = Some(AnyViewFromEntity(view.Clone()))
+	w.keyDispatchDirty = true
 	w.Refresh()
 	return view
 }
@@ -1472,6 +1473,9 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 			w.renderedFrame.inputHandlers = append(w.renderedFrame.inputHandlers, inputHandler)
 		}
 	}
+	focusGeneration := w.focusGeneration
+	hadPrompt := w.prompt.IsSome()
+	w.keyDispatchDirty = false
 	if !cx.mode.shouldSkipDrawing() {
 		w.layoutEngine.clearIfScaleFactorChanged(w.scaleFactor)
 		w.drawRoots(cx)
@@ -1517,6 +1521,8 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	previousFocusPath := w.renderedFrame.focusPath()
 	previousWindowActive := w.renderedFrame.windowActive
 	w.renderedFrame, w.nextFrame = w.nextFrame, w.renderedFrame
+	w.renderedFocusGeneration = focusGeneration
+	w.renderedHadPrompt = hadPrompt
 	*w.sceneAnimationInterval = OptionFrom(w.renderedFrame.scene.animationFrameInterval())
 	w.nextFrame.clear()
 	currentFocusPath := w.renderedFrame.focusPath()
