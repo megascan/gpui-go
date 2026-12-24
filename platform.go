@@ -1052,6 +1052,8 @@ type PlatformWindow interface {
 	OnVisualViewportChanged(callback func())
 	PrepareFrame() bool
 	Resize(size Size[Pixels])
+	SetWindowBounds(bounds Bounds[Pixels])
+	MoveWindow(origin Point[Pixels])
 	ScaleFactor() float32
 	Appearance() WindowAppearance
 	Display() PlatformDisplay
@@ -1185,6 +1187,14 @@ func (d *PlatformWindowDefaults) OnVisualViewportChanged(callback func()) {}
 func (d *PlatformWindowDefaults) PrepareFrame() bool {
 	return false
 }
+
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels; the default is a no-op
+// on platforms that forbid client-side window positioning (such as Wayland).
+func (d *PlatformWindowDefaults) SetWindowBounds(bounds Bounds[Pixels]) {}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size;
+// the default is a no-op on platforms that forbid client-side window positioning.
+func (d *PlatformWindowDefaults) MoveWindow(origin Point[Pixels]) {}
 
 // SetTextInputConfiguration applies the focused text region's configuration; the default ignores it.
 func (d *PlatformWindowDefaults) SetTextInputConfiguration(configuration TextInputConfiguration) {}

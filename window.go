@@ -1140,12 +1140,35 @@ type inspectorInstanceIDs struct {
 	next int
 }
 
+type focusTrapBinding struct {
+	nodeID dispatchNodeID
+	trapID int
+}
+
+type mouseListenerKind uint8
+
+const (
+	mouseListenerKindMouseMove mouseListenerKind = iota
+	mouseListenerKindMouseDown
+	mouseListenerKindMouseUp
+	mouseListenerKindMousePressure
+	mouseListenerKindMouseExit
+	mouseListenerKindScroll
+	mouseListenerKindPinch
+	mouseListenerKindRotate
+	mouseListenerKindLongPress
+	mouseListenerKindTouchDrag
+	mouseListenerKindBackGesture
+	mouseListenerKindFileDrop
+	mouseListenerKindCount
+)
+
 type frame struct {
 	focus                    Option[FocusID]
 	windowActive             bool
 	elementStates            elementStateMap
 	accessedElementStates    []elementStateKey
-	mouseListeners           []anyMouseListener
+	mouseListeners           [mouseListenerKindCount][]anyMouseListener
 	dispatchTree             *dispatchTree
 	scene                    Scene
 	hitboxes                 []Hitbox
@@ -1159,6 +1182,9 @@ type frame struct {
 	nextInspectorInstanceIDs map[uint64][]inspectorInstanceIDs
 	inspectorHitboxes        map[HitboxID]InspectorElementID
 	tabStops                 tabStopMap
+	focusTrapBindings        []focusTrapBinding
+	focusTrapsByNode         map[dispatchNodeID][]int
+	reusedDispatchSubtrees   []reusedSubtree
 	focusTargets             []focusTarget
 }
 
@@ -1175,12 +1201,57 @@ type prepaintStateIndex struct {
 type paintIndex struct {
 	sceneIndex                 int
 	debugBoundsIndex           int
-	mouseListenersIndex        int
+	mouseListenersIndex        [mouseListenerKindCount]int
 	inputHandlersIndex         int
 	cursorStylesIndex          int
 	accessedElementStatesIndex int
 	tabHandleIndex             int
+	focusTrapBindingsIndex     int
+	trapIndex                  int
 	lineLayoutIndex            LineLayoutIndex
+}
+
+func (f *frame) recordFocusTrap(nodeID dispatchNodeID, trapID int) {
+	f.focusTrapBindings = append(f.focusTrapBindings, focusTrapBinding{
+		nodeID: nodeID,
+		trapID: trapID,
+	})
+	if f.focusTrapsByNode == nil {
+		f.focusTrapsByNode = make(map[dispatchNodeID][]int)
+	}
+	f.focusTrapsByNode[nodeID] = append(f.focusTrapsByNode[nodeID], trapID)
+}
+
+func (f *frame) enclosingFocusTraps(nodeID dispatchNodeID) []int {
+	if len(f.focusTrapsByNode) == 0 {
+		return nil
+	}
+	var traps []int
+	curr := Some(nodeID)
+	for {
+		id, ok := curr.Get()
+		if !ok || int(id) < 0 || int(id) >= len(f.dispatchTree.nodes) {
+			break
+		}
+		if nodeTraps := f.focusTrapsByNode[id]; len(nodeTraps) != 0 {
+			for i := len(nodeTraps) - 1; i >= 0; i-- {
+				traps = append(traps, nodeTraps[i])
+			}
+		}
+		curr = f.dispatchTree.nodes[id].parent
+	}
+	slices.Reverse(traps)
+	return traps
+}
+
+func (f *frame) refreshReusedNodeID(nodeID dispatchNodeID) (dispatchNodeID, bool) {
+	for i := range f.reusedDispatchSubtrees {
+		sub := &f.reusedDispatchSubtrees[i]
+		if sub.oldRange.Start <= int(nodeID) && int(nodeID) < sub.oldRange.End {
+			return sub.refreshNodeID(nodeID), true
+		}
+	}
+	return 0, false
 }
 
 func (f *frame) recordDebugBounds(selector string, bounds Bounds[Pixels]) {
@@ -1199,8 +1270,10 @@ func (f *frame) clear() {
 	f.elementStates.clear()
 	clear(f.accessedElementStates)
 	f.accessedElementStates = f.accessedElementStates[:0]
-	clear(f.mouseListeners)
-	f.mouseListeners = f.mouseListeners[:0]
+	for k := range f.mouseListeners {
+		clear(f.mouseListeners[k])
+		f.mouseListeners[k] = f.mouseListeners[k][:0]
+	}
 	f.dispatchTree.clear()
 	f.scene.Clear()
 	for i, inputHandler := range f.inputHandlers {
@@ -1218,6 +1291,10 @@ func (f *frame) clear() {
 	clear(f.deferredDraws)
 	f.deferredDraws = f.deferredDraws[:0]
 	f.tabStops.clear()
+	clear(f.focusTrapBindings)
+	f.focusTrapBindings = f.focusTrapBindings[:0]
+	clear(f.focusTrapsByNode)
+	f.reusedDispatchSubtrees = f.reusedDispatchSubtrees[:0]
 	clear(f.focusTargets)
 	f.focusTargets = f.focusTargets[:0]
 	f.focus = None[FocusID]()
@@ -1340,6 +1417,7 @@ type Window struct {
 	tooltipBounds              Option[tooltipBounds]
 	lastTooltipShownAt         Option[scheduler.Instant]
 	dismissibleTooltips        []tooltipEscapeTarget
+	hasDismissedTooltip        bool
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
@@ -1379,6 +1457,9 @@ type Window struct {
 	focus                      Option[FocusID]
 	focusEnabled               bool
 	focusGeneration            uint64
+	renderedFocusGeneration    uint64
+	renderedHadPrompt          bool
+	keyDispatchDirty           bool
 	dropping                   bool
 	focusTrapSeq               uint64
 	pendingFocusRestore        []pendingFocusRestoreEntry
@@ -1400,8 +1481,7 @@ type pendingFocusRestoreEntry struct {
 }
 
 type pendingTrapAutoFocusEntry struct {
-	startOp      int
-	endOp        int
+	trapID       int
 	initialFocus Option[WeakFocusHandle]
 }
 

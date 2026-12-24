@@ -169,6 +169,7 @@ type X11ClientState struct {
 	lastLocation    gpui.Point[gpui.Pixels]
 	currentCount    int
 	pinchScale      float32
+	pinchRotated    bool
 
 	gpuContext    *wgpu.GPUContext
 	compositorGPU gpui.Option[wgpu.CompositorGPUHint]
@@ -738,7 +739,7 @@ func (c X11Client) processX11Events() error {
 					events = append(events, lastKeyRelease)
 					lastKeyRelease = nil
 				}
-				events = append(events, event)
+				events = appendCoalescedX11Event(events, event)
 			}
 		}
 
@@ -1085,6 +1086,7 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
@@ -1103,6 +1105,14 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		zoomDelta := newAbsoluteScale - previousScale
 		state.pinchScale = newAbsoluteScale
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: zoomDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		if ev.DeltaAngle != 0 {
+			angleDelta := float32(ev.DeltaAngle) / 65536.0
+			if !state.pinchRotated {
+				state.pinchRotated = true
+				window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseStarted})
+			}
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: angleDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		}
 	case xext.XinputGesturePinchEndEvent:
 		window, ok := c.getWindow(ev.Event)
 		if !ok {
@@ -1110,10 +1120,15 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		wasRotated := state.pinchRotated
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		if wasRotated {
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		}
 	}
 }
 
@@ -1441,12 +1456,18 @@ func (c X11Client) handleXinputMotion(ev xext.XinputMotionEvent) {
 		buttonMask = ev.ButtonMask[0]
 	}
 	pressedButton := pressedButtonFromMask(buttonMask)
+	pressedButtons := pressedButtonsFromMask(buttonMask)
 	position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 	modifiers := modifiersFromXinputInfo(ev.Mods)
 	state.Modifiers = modifiers
 
 	if len(ev.ValuatorMask) > 0 && ev.ValuatorMask[0]&3 != 0 {
-		window.HandleInput(gpui.MouseMoveEvent{Position: position, PressedButton: pressedButton, Modifiers: modifiers})
+		window.HandleInput(gpui.MouseMoveEvent{
+			Position:       position,
+			PressedButton:  pressedButton,
+			PressedButtons: pressedButtons,
+			Modifiers:      modifiers,
+		})
 	}
 
 	if pointer, ok := state.pointerDeviceStates[ev.Sourceid]; ok {
