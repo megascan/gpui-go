@@ -1146,12 +1146,30 @@ type focusTrapBinding struct {
 	trapID int
 }
 
+type mouseListenerKind uint8
+
+const (
+	mouseListenerKindMouseMove mouseListenerKind = iota
+	mouseListenerKindMouseDown
+	mouseListenerKindMouseUp
+	mouseListenerKindMousePressure
+	mouseListenerKindMouseExit
+	mouseListenerKindScroll
+	mouseListenerKindPinch
+	mouseListenerKindRotate
+	mouseListenerKindLongPress
+	mouseListenerKindTouchDrag
+	mouseListenerKindBackGesture
+	mouseListenerKindFileDrop
+	mouseListenerKindCount
+)
+
 type frame struct {
 	focus                    Option[FocusID]
 	windowActive             bool
 	elementStates            elementStateMap
 	accessedElementStates    []elementStateKey
-	mouseListeners           []anyMouseListener
+	mouseListeners           [mouseListenerKindCount][]anyMouseListener
 	dispatchTree             *dispatchTree
 	scene                    Scene
 	hitboxes                 []Hitbox
@@ -1184,7 +1202,7 @@ type prepaintStateIndex struct {
 type paintIndex struct {
 	sceneIndex                 int
 	debugBoundsIndex           int
-	mouseListenersIndex        int
+	mouseListenersIndex        [mouseListenerKindCount]int
 	inputHandlersIndex         int
 	cursorStylesIndex          int
 	accessedElementStatesIndex int
@@ -1253,8 +1271,10 @@ func (f *frame) clear() {
 	f.elementStates.clear()
 	clear(f.accessedElementStates)
 	f.accessedElementStates = f.accessedElementStates[:0]
-	clear(f.mouseListeners)
-	f.mouseListeners = f.mouseListeners[:0]
+	for k := range f.mouseListeners {
+		clear(f.mouseListeners[k])
+		f.mouseListeners[k] = f.mouseListeners[k][:0]
+	}
 	f.dispatchTree.clear()
 	f.scene.Clear()
 	for i, inputHandler := range f.inputHandlers {
@@ -1398,6 +1418,7 @@ type Window struct {
 	tooltipBounds              Option[tooltipBounds]
 	lastTooltipShownAt         Option[scheduler.Instant]
 	dismissibleTooltips        []tooltipEscapeTarget
+	hasDismissedTooltip        bool
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
@@ -1437,6 +1458,9 @@ type Window struct {
 	focus                      Option[FocusID]
 	focusEnabled               bool
 	focusGeneration            uint64
+	renderedFocusGeneration    uint64
+	renderedHadPrompt          bool
+	keyDispatchDirty           bool
 	dropping                   bool
 	focusTrapSeq               uint64
 	pendingFocusRestore        []pendingFocusRestoreEntry
