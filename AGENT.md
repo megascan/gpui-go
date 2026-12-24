@@ -29,7 +29,7 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Docs live in lowercase `docs/`; never create `DOCS/`.
 - Verify: `sh docs/port/verify.sh <stage>`; never edit verify.sh or STAGES.md (exit stages may, together). Slow commands in background, `nice`; build outputs to /dev/null.
 - Screenshots only via internal/cmd/shoot into docs/port/screenshots/<group>/<example>.png; open and check every image. Unverifiable-here items -> `docs/port/owner-checks/<stage>.md` as `YOU: ...`.
-- Git: branch feat/port (base dev); only exit/CI stages commit and push, only paths of stages with a `.done` file; never `git add -A`, force-push or Co-Authored-By. Apple/iOS paths first committed by M4-ci-macos, Windows by M4-ci-windows.
+- Git: pull requests target `main`; only exit/CI stages commit and push, only paths of stages with a `.done` file; never `git add -A`, force-push or Co-Authored-By. Apple/iOS paths first committed by M4-ci-macos, Windows by M4-ci-windows.
 - Known limits: L-GLYPH, L-JPEG, L-SVGTEXT, L-WGPUVER, L-WEBTHREADS (cite as `dev:L-x` / `n/a:L-x`).
 
 ## Anti-aliasing
@@ -51,7 +51,7 @@ Go port of Zed's GPUI at zed@6501df15765d66d6c2a2b66b1eb22434ccef3f86. Target: f
 - Window teardown: `Window.drop` (window_paint.go) releases root, prompt, both frames (element states via `dropElementState`, tooltip requests, input handlers, tab stops), the platform input handler and the a11y channels; app.go calls it on window removal and `Shutdown`, test teardown via `releaseAppWindows`. Tests need no manual root/drag release helpers.
 - `SetTooltip` takes ownership of the tooltip view (callers pass a clone). Element state types that own handles implement `dropElementState()`.
 - Test teardown order: release contexts, `DrainTasks`, then leak report (testing.go).
-- CI: draft PR feat/port -> dev; Actions blocked by account billing (TECH_DEBT CI-BILLING). Owner checks in docs/port/OWNER-CHECKS.md.
+- CI: pull requests target `main`; Actions blocked by account billing (TECH_DEBT CI-BILLING). Owner checks in docs/port/OWNER-CHECKS.md.
 
 ## State after M3-exit
 - Every Linux example runs and has a checked PNG under docs/port/screenshots (native_view*, ownership_post, web, iOS excepted: owner checks / no window).

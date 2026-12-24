@@ -8,7 +8,7 @@ Staleness warning: `docs/port/DESIGN.md` 6.x and `docs/api-contracts.md` signatu
 
 Toolchain and module
 - `go.mod` go line `1.27.3` (TECH_DEBT `GO-DIRECTIVE`); generic methods on concrete types need Go 1.27 (RESEARCH-deps.md "Go language").
-- No git tags exist (`git tag` empty) and the port lives on branch `feat/port` (draft PR to `dev`). There is no published version to `go get @vX`. Verified consumption path: a `replace` to a local checkout. Probe module (built OK on Linux):
+- No git tags exist (`git tag` empty) and active development lives on `main`. There is no published version to `go get @vX`. Verified consumption path: a `replace` to a local checkout. Probe module (built OK on Linux):
 ```
 module example.com/probe
 
