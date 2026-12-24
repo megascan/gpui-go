@@ -430,11 +430,11 @@ M4-macos-a11y)
   ( go run ./internal/cmd/paritycheck -area ext-a11y-macos -all-done ) || exit 1
   ;;
 M4-ios-app)
-  ( sh docs/port/ios-vet.sh ./internal/apple/... ./platform/ios/... ./platform && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o /dev/null ./platform/ios/... && test -z "$(gofmt -l platform/ios internal/apple/uikit)" ) || exit 1
+  ( sh docs/port/ios-vet.sh vet ./internal/apple/... ./platform/ios/... ./platform && sh docs/port/ios-vet.sh test ./platform/ios/... && test -z "$(gofmt -l platform/ios internal/apple/uikit)" ) || exit 1
   ( go run ./internal/cmd/paritycheck -area ios -done gpui_ios/src/ios/application.rs,gpui_ios/src/ios/events.rs,gpui_ios/src/ios/platform.rs ) || exit 1
   ;;
 M4-ios-window)
-  ( sh docs/port/ios-vet.sh ./internal/apple/... ./platform/ios/... ./platform && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go test -c -o /dev/null ./platform/ios/... && test -z "$(gofmt -l platform/ios examples/ios_ios)" ) || exit 1
+  ( sh docs/port/ios-vet.sh vet ./internal/apple/... ./platform/ios/... ./platform && sh docs/port/ios-vet.sh test ./platform/ios/... && test -z "$(gofmt -l platform/ios examples/ios_ios)" ) || exit 1
   ( go run ./internal/cmd/paritycheck -area ios -all-done -allow-blocked ) || exit 1
   ;;
 M4-windows-com)
@@ -523,7 +523,7 @@ final)
   ( go test -tags gpui_profiler . ) || exit 1
   ( s=$(find . -name '*_gen.go' | sort | xargs sha256sum) && go generate ./... && [ "$s" = "$(find . -name '*_gen.go' | sort | xargs sha256sum)" ] ) || exit 1
   ( for t in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 js/wasm; do GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./... && GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go test -c -o /dev/null ./... || exit 1; done ) || exit 1
-  ( GOOS=ios GOARCH=arm64 CGO_ENABLED=0 go vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ) || exit 1
+  ( sh docs/port/ios-vet.sh vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios && sh docs/port/ios-vet.sh test ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios ) || exit 1
   ( GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web && GOOS=js GOARCH=wasm go build ./render/... ./platform/web/... ) || exit 1
   ( env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" GOMODCACHE="$(go env GOMODCACHE)" GOFLAGS="$GOFLAGS" GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./platform/web/... ./render/wgpu/internal/gpu/webgl2/... ) || exit 1
   ( go build -o /dev/null ./examples/... ) || exit 1
