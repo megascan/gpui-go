@@ -2,7 +2,7 @@ package gpui
 
 import (
 	"fmt"
-	"reflect"
+	"slices"
 	"unsafe"
 
 	"github.com/megascan/gpui-go/gpuiutil"
@@ -213,7 +213,7 @@ func (e *TaffyLayoutEngine) acquireNode(scope pathHash, style *Style, remSize Pi
 			taffyStyle := node.style.toTaffy()
 			current, err := tree.Style(id)
 			expectTaffy(err)
-			if !reflect.DeepEqual(*current, taffyStyle) {
+			if !taffyStyleEqual(current, &taffyStyle) {
 				expectTaffy(tree.SetStyle(id, taffyStyle))
 			}
 		}
@@ -244,6 +244,104 @@ func (e *TaffyLayoutEngine) acquireNode(scope pathHash, style *Style, remSize Pi
 
 	cache.nodes[id].frame = frame
 	return id
+}
+
+func taffyStyleEqual(a, b *taffy.Style[string]) bool {
+	if a.Display != b.Display ||
+		a.ItemIsTable != b.ItemIsTable ||
+		a.ItemIsReplaced != b.ItemIsReplaced ||
+		a.ItemIsCompressibleReplaced != b.ItemIsCompressibleReplaced ||
+		a.BoxSizing != b.BoxSizing ||
+		a.Direction != b.Direction ||
+		a.Overflow != b.Overflow ||
+		a.ScrollbarWidth != b.ScrollbarWidth ||
+		a.Contain != b.Contain ||
+		a.Float != b.Float ||
+		a.Clear != b.Clear ||
+		a.Position != b.Position ||
+		a.Inset != b.Inset ||
+		a.Size != b.Size ||
+		a.MinSize != b.MinSize ||
+		a.MaxSize != b.MaxSize ||
+		a.AspectRatio != b.AspectRatio ||
+		a.Margin != b.Margin ||
+		a.Padding != b.Padding ||
+		a.Border != b.Border ||
+		a.AlignItems != b.AlignItems ||
+		a.AlignSelf != b.AlignSelf ||
+		a.JustifyItems != b.JustifyItems ||
+		a.JustifySelf != b.JustifySelf ||
+		a.AlignContent != b.AlignContent ||
+		a.JustifyContent != b.JustifyContent ||
+		a.Gap != b.Gap ||
+		a.TextAlign != b.TextAlign ||
+		a.FlexDirection != b.FlexDirection ||
+		a.FlexWrap != b.FlexWrap ||
+		a.FlexBasis != b.FlexBasis ||
+		a.FlexGrow != b.FlexGrow ||
+		a.FlexShrink != b.FlexShrink ||
+		a.GridAutoFlow != b.GridAutoFlow ||
+		a.GridRow != b.GridRow ||
+		a.GridColumn != b.GridColumn {
+		return false
+	}
+	if !gridTemplateComponentsEqual(a.GridTemplateRows, b.GridTemplateRows) ||
+		!gridTemplateComponentsEqual(a.GridTemplateColumns, b.GridTemplateColumns) ||
+		!slices.Equal(a.GridAutoRows, b.GridAutoRows) ||
+		!slices.Equal(a.GridAutoColumns, b.GridAutoColumns) ||
+		!gridTemplateAreasEqual(a.GridTemplateAreas, b.GridTemplateAreas) ||
+		!stringSlices2DEqual(a.GridTemplateColumnNames, b.GridTemplateColumnNames) ||
+		!stringSlices2DEqual(a.GridTemplateRowNames, b.GridTemplateRowNames) {
+		return false
+	}
+	return true
+}
+
+func gridTemplateComponentsEqual(a, b []taffy.GridTemplateComponent[string]) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Kind() != b[i].Kind() {
+			return false
+		}
+		switch a[i].Kind() {
+		case taffy.GridTemplateComponentKindSingle:
+			if a[i].Single() != b[i].Single() {
+				return false
+			}
+		case taffy.GridTemplateComponentKindRepeat:
+			ra, rb := a[i].Repeat(), b[i].Repeat()
+			if ra.Count != rb.Count || !slices.Equal(ra.Tracks, rb.Tracks) || !stringSlices2DEqual(ra.LineNames, rb.LineNames) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func gridTemplateAreasEqual(a, b Option[taffy.GridTemplateAreas[string]]) bool {
+	av, aok := a.Get()
+	bv, bok := b.Get()
+	if aok != bok {
+		return false
+	}
+	if !aok {
+		return true
+	}
+	return av.RowCount == bv.RowCount && av.ColumnCount == bv.ColumnCount && slices.Equal(av.Areas, bv.Areas)
+}
+
+func stringSlices2DEqual(a, b [][]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !slices.Equal(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func childIDsEqual(tree *taffy.TaffyTree[struct{}], id taffy.NodeID, children []taffy.NodeID) bool {

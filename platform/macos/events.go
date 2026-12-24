@@ -167,6 +167,26 @@ func mouseButtonFromNumber(n int) (gpui.MouseButton, bool) {
 	}
 }
 
+func pressedButtonsFromMask(mask uint) gpui.MouseButtons {
+	var buttons gpui.MouseButtons
+	if mask&(1<<0) != 0 {
+		buttons |= gpui.MouseButtonsLeft
+	}
+	if mask&(1<<1) != 0 {
+		buttons |= gpui.MouseButtonsRight
+	}
+	if mask&(1<<2) != 0 {
+		buttons |= gpui.MouseButtonsMiddle
+	}
+	if mask&(1<<3) != 0 {
+		buttons |= gpui.MouseButtonsNavigateBack
+	}
+	if mask&(1<<4) != 0 {
+		buttons |= gpui.MouseButtonsNavigateForward
+	}
+	return buttons
+}
+
 func eventPosition(nativeEvent appkit.NSEvent, windowHeight gpui.Pixels) gpui.Point[gpui.Pixels] {
 	location := nativeEvent.LocationInWindow()
 	return gpui.NewPoint(
@@ -201,6 +221,38 @@ func platformInputFromNative(event objc.ID, windowHeight gpui.Option[gpui.Pixels
 	height, hasHeight := windowHeight.Get()
 
 	switch eventType {
+	case appkit.NSEventTypeSystemDefined:
+		if nativeEvent.Subtype() != nxSubtypeAuxControlButtons {
+			return nil
+		}
+		data1 := nativeEvent.Data1()
+		keyCode := (data1 & 0xFFFF0000) >> 16
+		keyFlags := data1 & 0x0000FFFF
+		keyState := (keyFlags & 0xFF00) >> 8
+		isRepeat := (keyFlags & 0x0001) != 0
+		key, ok := mediaKeyFromSystemDefined(keyCode)
+		if !ok {
+			return nil
+		}
+		keystroke := gpui.Keystroke{
+			Modifiers: readModifiers(nativeEvent),
+			Key:       key,
+			KeyChar:   gpui.None[string](),
+		}
+		switch keyState {
+		case nxKeyStateDown:
+			return gpui.KeyDownEvent{
+				Keystroke:            keystroke,
+				IsHeld:               isRepeat,
+				PreferCharacterInput: false,
+			}
+		case nxKeyStateUp:
+			return gpui.KeyUpEvent{
+				Keystroke: keystroke,
+			}
+		default:
+			return nil
+		}
 	case appkit.NSEventTypeFlagsChanged:
 		return gpui.ModifiersChangedEvent{
 			Modifiers: readModifiers(nativeEvent),
@@ -297,6 +349,17 @@ func platformInputFromNative(event objc.ID, windowHeight gpui.Option[gpui.Pixels
 			Modifiers: readModifiers(nativeEvent),
 			Phase:     phase,
 		}
+	case appkit.NSEventTypeRotate:
+		if !hasHeight {
+			return nil
+		}
+		phase := touchPhaseFromNative(nativeEvent.Phase())
+		return gpui.RotateEvent{
+			Position:  eventPosition(nativeEvent, height),
+			Delta:     -nativeEvent.Rotation(),
+			Modifiers: readModifiers(nativeEvent),
+			Phase:     phase,
+		}
 	case appkit.NSEventTypeScrollWheel:
 		if !hasHeight {
 			return nil
@@ -324,19 +387,23 @@ func platformInputFromNative(event objc.ID, windowHeight gpui.Option[gpui.Pixels
 		if !ok || !hasHeight {
 			return nil
 		}
+		pressedButtons := pressedButtonsFromMask(appkit.NSEventPressedMouseButtons()).With(pressedButton)
 		return gpui.MouseMoveEvent{
-			PressedButton: gpui.Some(pressedButton),
-			Position:      eventPosition(nativeEvent, height),
-			Modifiers:     readModifiers(nativeEvent),
+			PressedButton:  gpui.Some(pressedButton),
+			PressedButtons: pressedButtons,
+			Position:       eventPosition(nativeEvent, height),
+			Modifiers:      readModifiers(nativeEvent),
 		}
 	case appkit.NSEventTypeMouseMoved:
 		if !hasHeight {
 			return nil
 		}
+		pressedButtons := pressedButtonsFromMask(appkit.NSEventPressedMouseButtons())
 		return gpui.MouseMoveEvent{
-			Position:      eventPosition(nativeEvent, height),
-			PressedButton: gpui.None[gpui.MouseButton](),
-			Modifiers:     readModifiers(nativeEvent),
+			Position:       eventPosition(nativeEvent, height),
+			PressedButton:  gpui.None[gpui.MouseButton](),
+			PressedButtons: pressedButtons,
+			Modifiers:      readModifiers(nativeEvent),
 		}
 	case appkit.NSEventTypeMouseExited:
 		if !hasHeight {
