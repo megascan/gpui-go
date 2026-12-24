@@ -1417,6 +1417,7 @@ type Window struct {
 	tooltipBounds              Option[tooltipBounds]
 	lastTooltipShownAt         Option[scheduler.Instant]
 	dismissibleTooltips        []tooltipEscapeTarget
+	hasDismissedTooltip        bool
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
@@ -1456,6 +1457,9 @@ type Window struct {
 	focus                      Option[FocusID]
 	focusEnabled               bool
 	focusGeneration            uint64
+	renderedFocusGeneration    uint64
+	renderedHadPrompt          bool
+	keyDispatchDirty           bool
 	dropping                   bool
 	focusTrapSeq               uint64
 	pendingFocusRestore        []pendingFocusRestoreEntry
