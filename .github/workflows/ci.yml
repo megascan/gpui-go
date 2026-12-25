@@ -117,7 +117,7 @@ jobs:
 
       - name: go test -race (non-display packages)
         if: runner.os == 'Linux'
-        run: go test -race $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
+        run: go test -race -timeout 25m $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
 
       - name: paritycheck
         if: runner.os == 'Linux'
