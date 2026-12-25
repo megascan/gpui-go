@@ -328,6 +328,18 @@ func withElementArena[R any](callback func(arena *elementArena) R) R {
 	return callback(fallbackElementArena)
 }
 
+func deferCurrentArenaDrop(f func()) bool {
+	if f == nil || !drawInProgress() {
+		return false
+	}
+	arena := currentElementArena.Load()
+	if arena == nil {
+		return false
+	}
+	arena.drops = append(arena.drops, f)
+	return true
+}
+
 type elementArenaScope struct {
 	entered  *elementArena
 	previous *elementArena
@@ -935,8 +947,9 @@ type tooltipBounds struct {
 }
 
 type tooltipRequest struct {
-	id      TooltipID
-	tooltip AnyTooltip
+	id            TooltipID
+	tooltip       AnyTooltip
+	triggerNodeID Option[a11y.NodeID]
 }
 
 func releaseTooltipRequests(requests []*tooltipRequest) {
@@ -949,45 +962,70 @@ func releaseTooltipRequests(requests []*tooltipRequest) {
 }
 
 type elementIDStack struct {
-	ids    []ElementID
-	hashes []pathHash
+	top *globalElementIDNode
 }
 
 func (s *elementIDStack) push(id ElementID) {
-	s.hashes = append(s.hashes, s.hash().extend(id))
-	s.ids = append(s.ids, id)
+	var depth uint32
+	parentHash := emptyPathHash
+	if s.top != nil {
+		depth = s.top.depth
+		parentHash = s.top.hash
+	}
+	s.top = &globalElementIDNode{
+		parent: s.top,
+		id:     id,
+		hash:   parentHash.extend(id),
+		depth:  depth + 1,
+	}
+}
+
+func (s *elementIDStack) pushNode(node *globalElementIDNode) {
+	if gpuiutil.DebugAssertions {
+		expectedParent := GlobalElementID{}
+		if node.parent != nil {
+			expectedParent = GlobalElementID{tail: node.parent, hash: node.parent.hash}
+		}
+		if !s.globalID().Equal(expectedParent) {
+			panic(fmt.Sprintf("assertion `left == right` failed\n  left: %#v\n right: %#v", expectedParent.IDs(), s.globalID().IDs()))
+		}
+	}
+	s.top = node
 }
 
 func (s *elementIDStack) pop() (ElementID, bool) {
-	if len(s.hashes) > 0 {
-		s.hashes = s.hashes[:len(s.hashes)-1]
-	}
-	if len(s.ids) == 0 {
+	if s.top == nil {
 		return ElementID{}, false
 	}
-	id := s.ids[len(s.ids)-1]
-	s.ids = s.ids[:len(s.ids)-1]
+	id := s.top.id
+	s.top = s.top.parent
 	return id, true
 }
 
 func (s *elementIDStack) clear() {
-	s.ids = s.ids[:0]
-	s.hashes = s.hashes[:0]
+	s.top = nil
+}
+
+func (s *elementIDStack) len() int {
+	if s.top == nil {
+		return 0
+	}
+	return int(s.top.depth)
 }
 
 func (s *elementIDStack) hash() pathHash {
-	if len(s.hashes) == 0 {
+	if s.top == nil {
 		return emptyPathHash
 	}
-	return s.hashes[len(s.hashes)-1]
+	return s.top.hash
 }
 
 func (s *elementIDStack) globalID() GlobalElementID {
-	return globalElementIDWithHash(s.ids, s.hash())
+	return GlobalElementID{tail: s.top, hash: s.hash()}
 }
 
 func (s elementIDStack) clone() elementIDStack {
-	return elementIDStack{ids: slices.Clone(s.ids), hashes: slices.Clone(s.hashes)}
+	return elementIDStack{top: s.top}
 }
 
 type deferredDraw struct {
@@ -1005,6 +1043,7 @@ type deferredDraw struct {
 	paintRange       paintRange
 	accessedEntities collections.HashSet[EntityID]
 	inert            bool
+	presentationOnly bool
 }
 
 type elementStateKey struct {
@@ -1409,6 +1448,7 @@ type Window struct {
 	contentMaskStack           []ContentMask[Pixels]
 	transformStack             []windowTransform
 	inertDepth                 int
+	presentationOnlyDepth      int
 	requestedAutoscroll        Option[Bounds[Pixels]]
 	lastTextInputConfiguration Option[TextInputConfiguration]
 	focusedTextInput           Option[FocusID]

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/collections"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
@@ -1823,10 +1824,24 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			continue
 		}
 
+		startNodeCount := 0
+		if w.a11y.isActive() {
+			startNodeCount = len(w.a11y.nodes.allNodes)
+		}
 		w.WithAbsoluteElementOffset(bounds.Origin, func(window *Window) struct{} {
 			element.Prepaint(window, cx)
 			return struct{}{}
 		})
+		if w.a11y.isActive() {
+			if triggerNodeID, ok := tooltipRequest.triggerNodeID.Get(); ok {
+				for i := len(w.a11y.nodes.allNodes) - 1; i >= startNodeCount; i-- {
+					if w.a11y.nodes.allNodes[i].Node.Role() == a11y.RoleTooltip {
+						w.a11y.nodes.recordTooltipLink(triggerNodeID, w.a11y.nodes.allNodes[i].ID)
+						break
+					}
+				}
+			}
+		}
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
 		w.noteTooltipShown(cx)
@@ -1836,7 +1851,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 }
 
 func assertElementIDStackEmpty(stack *elementIDStack) {
-	if n := len(stack.ids); n != 0 {
+	if n := stack.len(); n != 0 {
 		panic(fmt.Sprintf("assertion `left == right` failed\n  left: %d\n right: 0", n))
 	}
 }
@@ -1881,6 +1896,7 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 			absoluteOffset := deferredDraw.absoluteOffset
 			prepaintRange := deferredDraw.prepaintRange
 			inert := deferredDraw.inert
+			presentationOnly := deferredDraw.presentationOnly
 			w.nextFrame.dispatchTree.setActiveNode(parentNode)
 
 			prepaintStart := w.prepaintIndex()
@@ -1892,8 +1908,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 								return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 									return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
 										return window.withInert(inert, func(window *Window) struct{} {
-											element.Prepaint(window, cx)
-											return struct{}{}
+											return window.withPresentationOnly(presentationOnly, func(window *Window) struct{} {
+												element.Prepaint(window, cx)
+												return struct{}{}
+											})
 										})
 									})
 								})
@@ -1941,7 +1959,7 @@ func (w *Window) paintDeferredDraws(cx *App) {
 
 		paintStart := w.paintIndex()
 		var resumedTraps []int
-		if !deferredDraw.inert {
+		if !deferredDraw.inert && !deferredDraw.presentationOnly {
 			resumedTraps = w.nextFrame.enclosingFocusTraps(deferredDraw.parentNode)
 			for _, trapID := range resumedTraps {
 				w.nextFrame.tabStops.resumeTrap(trapID)
@@ -1956,8 +1974,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 						return window.withCapturedTransform(transform, func(window *Window) struct{} {
 							return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
 								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-									element.Paint(window, cx)
-									return struct{}{}
+									return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+										element.Paint(window, cx)
+										return struct{}{}
+									})
 								})
 							})
 						})
@@ -2046,6 +2066,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			paintRange:       draw.paintRange,
 			accessedEntities: maps.Clone(draw.accessedEntities),
 			inert:            draw.inert,
+			presentationOnly: draw.presentationOnly,
 		})
 	}
 }
@@ -2227,7 +2248,15 @@ func (w *Window) SetTooltip(tooltip AnyTooltip) TooltipID {
 	w.invalidator.debugAssertPrepaint()
 	id := w.nextTooltipID
 	w.nextTooltipID++
-	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{id: id, tooltip: tooltip})
+	var triggerNodeID Option[a11y.NodeID]
+	if w.a11y.isActive() && w.a11y.activeElement.hasNode {
+		triggerNodeID = Some(w.a11y.activeElement.nodeID)
+	}
+	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{
+		id:            id,
+		tooltip:       tooltip,
+		triggerNodeID: triggerNodeID,
+	})
 	return id
 }
 
@@ -2365,7 +2394,7 @@ func (w *Window) elementAliased() PaddedBool32 {
 	return PaddedBool32FromBool(w.currentElementAliased)
 }
 
-func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
+func (w *Window) reachesBorder(from sceneMark, subtreeBounds Bounds[ScaledPixels], bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
 	probe := Quad{
 		Bounds:       w.snapBounds(bounds),
 		CornerRadii:  cornerRadii.Scale(w.ScaleFactor()),
@@ -2387,16 +2416,23 @@ func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadi
 		BottomRight: radius(probe.CornerRadii.BottomRight, widths.Bottom, widths.Right),
 		BottomLeft:  radius(probe.CornerRadii.BottomLeft, widths.Bottom, widths.Left),
 	}
+	if !boundsReachesBorder(subtreeBounds, probe.Bounds, inner, innerRadii) {
+		return false
+	}
 	return w.nextFrame.scene.anyPrimitiveSince(from, func(primitive Bounds[ScaledPixels]) bool {
-		touched := primitive.Intersect(probe.Bounds)
-		if touched.IsEmpty() {
-			return false
-		}
-		return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
-			!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
+		return boundsReachesBorder(primitive, probe.Bounds, inner, innerRadii)
 	})
+}
+
+func boundsReachesBorder(rect, probeBounds, inner Bounds[ScaledPixels], innerRadii Corners[ScaledPixels]) bool {
+	touched := rect.Intersect(probeBounds)
+	if touched.IsEmpty() {
+		return false
+	}
+	return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
+		!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
 }
 
 func insideRoundedRect(p Point[ScaledPixels], rect Bounds[ScaledPixels], radii Corners[ScaledPixels]) bool {
@@ -2520,7 +2556,7 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 
 // WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
 func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
-	if active && !w.IsInert() {
+	if active && !w.IsInert() && !w.IsPresentationOnly() {
 		trapID := w.nextFrame.tabStops.beginTrap()
 		if nodeID, ok := w.nextFrame.dispatchTree.activeNodeID(); ok {
 			w.nextFrame.recordFocusTrap(nodeID, trapID)
@@ -2529,6 +2565,26 @@ func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
 		w.nextFrame.tabStops.endTrap()
 		return result
 	}
+	return f(w)
+}
+
+// IsPresentationOnly reports whether the element being drawn is inside a presentation-only scope.
+func (w *Window) IsPresentationOnly() bool {
+	return w.presentationOnlyDepth > 0
+}
+
+// WithPresentationOnly calls f in a presentation-only scope that keeps pointer interactions active
+// while skipping accessibility nodes, focus tracking, tab stops, keyboard listeners, and a11y actions.
+func (w *Window) WithPresentationOnly[R any](f func(window *Window) R) R {
+	return w.withPresentationOnly(true, f)
+}
+
+func (w *Window) withPresentationOnly[R any](presentationOnly bool, f func(window *Window) R) R {
+	if !presentationOnly {
+		return f(w)
+	}
+	w.presentationOnlyDepth++
+	defer func() { w.presentationOnlyDepth-- }()
 	return f(w)
 }
 
@@ -2559,6 +2615,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
 		inert:            w.IsInert(),
+		presentationOnly: w.IsPresentationOnly(),
 	})
 }
 
