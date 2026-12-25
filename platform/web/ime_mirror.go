@@ -97,6 +97,8 @@ func newImeMirror(document js.Value, canvas js.Value, body js.Value, touchInput 
 	if !jsInstanceOf(element, "HTMLTextAreaElement") {
 		return nil, fmt.Errorf("Created element is not a textarea: %s", jsDebug(element))
 	}
+	element.Set("tabIndex", -1)
+	_, _ = jsCall(element, "setAttribute", "aria-hidden", "true")
 	style := jsGet(element, "style")
 	for _, pv := range [...][2]string{
 		{"position", "fixed"},
@@ -213,6 +215,22 @@ func (m *imeMirror) virtualKeyboardEnabled() bool {
 
 func (m *imeMirror) setReadOnly(readOnly bool) {
 	_ = jsTry(func() { m.element.Set("readOnly", readOnly) })
+}
+
+func (m *imeMirror) setAriaHidden(hidden bool) {
+	if hidden {
+		_, _ = jsCall(m.element, "setAttribute", "aria-hidden", "true")
+	} else {
+		_, _ = jsCall(m.element, "removeAttribute", "aria-hidden")
+	}
+}
+
+func (m *imeMirror) setAriaLabel(label string) {
+	if label == "" {
+		_, _ = jsCall(m.element, "removeAttribute", "aria-label")
+	} else {
+		_, _ = jsCall(m.element, "setAttribute", "aria-label", label)
+	}
 }
 
 func (m *imeMirror) setVirtualKeyboardEnabled(enabled bool) {
