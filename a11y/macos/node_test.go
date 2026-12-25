@@ -57,7 +57,7 @@ func TestNode_WrapperValueAndTitle(t *testing.T) {
 	if title, ok := (nodeWrapper{&button}).title(); !ok || title != "OK" {
 		t.Fatalf("title = %q, %v", title, ok)
 	}
-	if v := (nodeWrapper{&button}).value(); v.kind != valueBool || !v.bool {
+	if v := (nodeWrapper{&button}).value(); v.kind != valueInteger || v.integer != 1 {
 		t.Fatalf("value = %+v", v)
 	}
 }
