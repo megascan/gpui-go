@@ -5,6 +5,7 @@ package windows
 import (
 	"math"
 	"sync"
+	"unsafe"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -377,10 +378,14 @@ func (p *platformRange) compare(otherParam *com.IUnknown) (bool, error) {
 	if other == p {
 		return true, nil
 	}
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	other.mu.RLock()
-	defer other.mu.RUnlock()
+	first, second := p, other
+	if uintptr(unsafe.Pointer(other)) < uintptr(unsafe.Pointer(p)) {
+		first, second = other, p
+	}
+	first.mu.RLock()
+	defer first.mu.RUnlock()
+	second.mu.RLock()
+	defer second.mu.RUnlock()
 	return p.state.Equal(other.state), nil
 }
 
