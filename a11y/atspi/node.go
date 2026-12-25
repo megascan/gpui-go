@@ -2,6 +2,7 @@ package atspi
 
 import (
 	"math"
+	"slices"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -1847,7 +1848,7 @@ func (r PlatformRoot) State() StateSet {
 	return StateSetEmpty()
 }
 
-func (r PlatformRoot) adapterAt(index int) (adapterEntry, bool, error) {
+func (r PlatformRoot) snapshotAdapterAt(index int) (adapterEntry, bool, error) {
 	type result struct {
 		entry adapterEntry
 		ok    bool
@@ -1863,14 +1864,14 @@ func (r PlatformRoot) adapterAt(index int) (adapterEntry, bool, error) {
 
 func (r PlatformRoot) snapshotAdapters() ([]adapterEntry, error) {
 	return resolveAppContext(r, func(c *AppContext) ([]adapterEntry, error) {
-		return append([]adapterEntry(nil), c.adapters...), nil
+		return slices.Clone(c.adapters), nil
 	})
 }
 
 // ChildAtIndex returns the root node of the adapter at index.
 func (r PlatformRoot) ChildAtIndex(index int) (PlatformNode, bool, error) {
-	entry, ok, err := r.adapterAt(index)
-	if err != nil || !ok {
+	entry, ok, err := r.snapshotAdapterAt(index)
+	if err != nil || !ok || entry.context.released.Load() {
 		return PlatformNode{}, false, err
 	}
 	return platformNodeFromAdapterRoot(entry), true, nil
@@ -1890,8 +1891,8 @@ type AdapterRoot struct {
 
 // ChildIDAtIndex returns the adapter ID and root node ID at index.
 func (r PlatformRoot) ChildIDAtIndex(index int) (AdapterRoot, bool, error) {
-	entry, ok, err := r.adapterAt(index)
-	if err != nil || !ok {
+	entry, ok, err := r.snapshotAdapterAt(index)
+	if err != nil || !ok || entry.context.released.Load() {
 		return AdapterRoot{}, false, err
 	}
 	return AdapterRoot{entry.id, adapterRootID(entry)}, true, nil
@@ -1899,12 +1900,15 @@ func (r PlatformRoot) ChildIDAtIndex(index int) (AdapterRoot, bool, error) {
 
 // MapChildren maps f over each adapter's root node.
 func (r PlatformRoot) MapChildren[I any](f func(PlatformNode) I) ([]I, error) {
-	entries, err := r.snapshotAdapters()
+	adapters, err := r.snapshotAdapters()
 	if err != nil {
 		return nil, err
 	}
-	children := make([]I, 0, len(entries))
-	for _, entry := range entries {
+	children := make([]I, 0, len(adapters))
+	for _, entry := range adapters {
+		if entry.context.released.Load() {
+			continue
+		}
 		children = append(children, f(platformNodeFromAdapterRoot(entry)))
 	}
 	return children, nil
@@ -1912,12 +1916,15 @@ func (r PlatformRoot) MapChildren[I any](f func(PlatformNode) I) ([]I, error) {
 
 // MapChildIDs maps f over each adapter's ID and root node ID.
 func (r PlatformRoot) MapChildIDs[I any](f func(AdapterRoot) I) ([]I, error) {
-	entries, err := r.snapshotAdapters()
+	adapters, err := r.snapshotAdapters()
 	if err != nil {
 		return nil, err
 	}
-	children := make([]I, 0, len(entries))
-	for _, entry := range entries {
+	children := make([]I, 0, len(adapters))
+	for _, entry := range adapters {
+		if entry.context.released.Load() {
+			continue
+		}
 		children = append(children, f(AdapterRoot{entry.id, adapterRootID(entry)}))
 	}
 	return children, nil
@@ -1956,34 +1963,53 @@ func (r *PlatformRoot) SetID(id int32) error {
 	return nil
 }
 
-func collectDescendants[I any](node consumer.Node, indexInParent, adapterID int, context *Context, f func(PlatformNode, int, int) I, results *[]I) {
+type descendantSnapshot struct {
+	node          PlatformNode
+	indexInParent int
+	childCount    int
+}
+
+func collectDescendants(node consumer.Node, indexInParent, adapterID int, context *Context, out *[]descendantSnapshot) {
 	var children []consumer.Node
 	for child := range node.FilteredChildren(filter).All() {
 		children = append(children, child)
 	}
 	platformNode := newPlatformNode(context, adapterID, node.ID())
-	*results = append(*results, f(platformNode, indexInParent, len(children)))
+	*out = append(*out, descendantSnapshot{
+		node:          platformNode,
+		indexInParent: indexInParent,
+		childCount:    len(children),
+	})
 	for childIndex, child := range children {
-		collectDescendants(child, childIndex, adapterID, context, f, results)
+		collectDescendants(child, childIndex, adapterID, context, out)
 	}
 }
 
 // MapDescendants maps f over every filtered node of every adapter, depth first, with its index in parent and child count.
 func (r PlatformRoot) MapDescendants[I any](f func(PlatformNode, int, int) I) ([]I, error) {
-	entries, err := r.snapshotAdapters()
+	adapters, err := r.snapshotAdapters()
 	if err != nil {
 		return nil, err
 	}
 	var results []I
-	for adapterSlot, entry := range entries {
+	adapterSlot := 0
+	for _, entry := range adapters {
+		if entry.context.released.Load() {
+			continue
+		}
+		var snapshot []descendantSnapshot
 		tree, done := entry.context.readTree()
-		collectDescendants(tree.State().Root(), adapterSlot, entry.id, entry.context, f, &results)
+		collectDescendants(tree.State().Root(), adapterSlot, entry.id, entry.context, &snapshot)
 		done()
+		adapterSlot++
+		for _, item := range snapshot {
+			results = append(results, f(item.node, item.indexInParent, item.childCount))
+		}
 	}
 	return results, nil
 }
 
-func collectDescendantCacheNodes[I any](node consumer.Node, indexInParent int32, adapterID int, windowFocused bool, f func(CacheNode) I, results *[]I) error {
+func collectDescendantCacheNodes(node consumer.Node, indexInParent int32, adapterID int, windowFocused bool, out *[]CacheNode) error {
 	var children []consumer.Node
 	for child := range node.FilteredChildren(filter).All() {
 		children = append(children, child)
@@ -1992,13 +2018,13 @@ func collectDescendantCacheNodes[I any](node consumer.Node, indexInParent int32,
 	if err != nil {
 		return err
 	}
-	*results = append(*results, f(nodeWrapper{&node}.cacheNode(adapterID, indexInParent, childCount, windowFocused)))
+	*out = append(*out, nodeWrapper{&node}.cacheNode(adapterID, indexInParent, childCount, windowFocused))
 	for childIndex, child := range children {
 		index, err := toI32(childIndex, ErrorIndexOutOfRange)
 		if err != nil {
 			return err
 		}
-		if err := collectDescendantCacheNodes(child, index, adapterID, windowFocused, f, results); err != nil {
+		if err := collectDescendantCacheNodes(child, index, adapterID, windowFocused, out); err != nil {
 			return err
 		}
 	}
@@ -2007,23 +2033,32 @@ func collectDescendantCacheNodes[I any](node consumer.Node, indexInParent int32,
 
 // MapDescendantCacheNodes maps f over the cache entry of every filtered node of every adapter, depth first.
 func (r PlatformRoot) MapDescendantCacheNodes[I any](f func(CacheNode) I) ([]I, error) {
-	entries, err := r.snapshotAdapters()
+	adapters, err := r.snapshotAdapters()
 	if err != nil {
 		return nil, err
 	}
 	var results []I
-	for adapterSlot, entry := range entries {
+	adapterSlot := 0
+	for _, entry := range adapters {
+		if entry.context.released.Load() {
+			continue
+		}
 		indexInParent, err := toI32(adapterSlot, ErrorIndexOutOfRange)
 		if err != nil {
 			return nil, err
 		}
+		var snapshot []CacheNode
 		tree, done := entry.context.readTree()
 		state := tree.State()
 		_, windowFocused := state.FocusID()
-		err = collectDescendantCacheNodes(state.Root(), indexInParent, entry.id, windowFocused, f, &results)
+		err = collectDescendantCacheNodes(state.Root(), indexInParent, entry.id, windowFocused, &snapshot)
 		done()
 		if err != nil {
 			return nil, err
+		}
+		adapterSlot++
+		for _, item := range snapshot {
+			results = append(results, f(item))
 		}
 	}
 	return results, nil
