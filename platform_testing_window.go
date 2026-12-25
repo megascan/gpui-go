@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"runtime"
+	"slices"
 	"sync"
 	"weak"
 
@@ -903,7 +904,12 @@ func (w *TestWindow) A11yInit(callbacks A11yCallbacks) {
 
 // A11yTreeUpdate records the latest accessibility tree update pushed by the window.
 func (w *TestWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
-	w.lock().a11yTreeUpdate = Some(cloneTreeUpdate(treeUpdate))
+	w.lock().a11yTreeUpdate = Some(a11y.TreeUpdate{
+		Nodes:  slices.Clone(treeUpdate.Nodes),
+		Tree:   treeUpdate.Tree,
+		TreeID: treeUpdate.TreeID,
+		Focus:  treeUpdate.Focus,
+	})
 	w.unlock()
 }
 

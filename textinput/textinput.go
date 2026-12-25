@@ -124,6 +124,8 @@ type TextInput struct {
 	wrappedLines  []gpui.WrappedLine
 	visLines      []visualLine
 	dmap          displayMap
+	displayText   string
+	displayMask   rune
 	lineText      string
 	hasLayout     bool
 	textBounds    gpui.Bounds[gpui.Pixels]
@@ -432,7 +434,7 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	}
 	ariaVal := t.model.Text()
 	if t.IsMasked() {
-		ariaVal, _ = buildDisplay(ariaVal, t.mask)
+		ariaVal, _ = t.cachedDisplay(ariaVal)
 	}
 	el := gpui.NewDiv().
 		ID(t.id).
