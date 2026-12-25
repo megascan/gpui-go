@@ -58,9 +58,25 @@ func (i *Interactivity) SourceLocation() *SourceLocation {
 	return i.sourceLocation
 }
 
+func (i *Interactivity) ensureExtra() *interactivityExtra {
+	if i.extra == nil {
+		i.extra = &interactivityExtra{}
+	}
+	return i.extra
+}
+
+func (i *Interactivity) ensureAria() *ariaProperties {
+	ex := i.ensureExtra()
+	if ex.aria == nil {
+		ex.aria = &ariaProperties{}
+	}
+	return ex.aria
+}
+
 // OnMouseDown binds listener to the mouse down event for button, during the bubble phase.
 func (i *Interactivity) OnMouseDown(button MouseButton, listener func(event *MouseDownEvent, window *Window, cx *App)) {
-	i.mouseDownListeners = append(i.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseDownListeners = append(ex.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && event.Button == button && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -69,7 +85,8 @@ func (i *Interactivity) OnMouseDown(button MouseButton, listener func(event *Mou
 
 // CaptureAnyMouseDown binds listener to the mouse down event for any button, during the capture phase.
 func (i *Interactivity) CaptureAnyMouseDown(listener func(event *MouseDownEvent, window *Window, cx *App)) {
-	i.mouseDownListeners = append(i.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseDownListeners = append(ex.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -78,7 +95,8 @@ func (i *Interactivity) CaptureAnyMouseDown(listener func(event *MouseDownEvent,
 
 // OnAnyMouseDown binds listener to the mouse down event for any button, during the bubble phase.
 func (i *Interactivity) OnAnyMouseDown(listener func(event *MouseDownEvent, window *Window, cx *App)) {
-	i.mouseDownListeners = append(i.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseDownListeners = append(ex.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -87,7 +105,8 @@ func (i *Interactivity) OnAnyMouseDown(listener func(event *MouseDownEvent, wind
 
 // OnMousePressure binds listener to the mouse pressure event, during the bubble phase.
 func (i *Interactivity) OnMousePressure(listener func(event *MousePressureEvent, window *Window, cx *App)) {
-	i.mousePressureListeners = append(i.mousePressureListeners, func(event *MousePressureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mousePressureListeners = append(ex.mousePressureListeners, func(event *MousePressureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -96,7 +115,8 @@ func (i *Interactivity) OnMousePressure(listener func(event *MousePressureEvent,
 
 // CaptureMousePressure binds listener to the mouse pressure event, during the capture phase.
 func (i *Interactivity) CaptureMousePressure(listener func(event *MousePressureEvent, window *Window, cx *App)) {
-	i.mousePressureListeners = append(i.mousePressureListeners, func(event *MousePressureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mousePressureListeners = append(ex.mousePressureListeners, func(event *MousePressureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -105,7 +125,8 @@ func (i *Interactivity) CaptureMousePressure(listener func(event *MousePressureE
 
 // OnMouseUp binds listener to the mouse up event for button, during the bubble phase.
 func (i *Interactivity) OnMouseUp(button MouseButton, listener func(event *MouseUpEvent, window *Window, cx *App)) {
-	i.mouseUpListeners = append(i.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseUpListeners = append(ex.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && event.Button == button && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -114,7 +135,8 @@ func (i *Interactivity) OnMouseUp(button MouseButton, listener func(event *Mouse
 
 // CaptureAnyMouseUp binds listener to the mouse up event for any button, during the capture phase.
 func (i *Interactivity) CaptureAnyMouseUp(listener func(event *MouseUpEvent, window *Window, cx *App)) {
-	i.mouseUpListeners = append(i.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseUpListeners = append(ex.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -123,7 +145,8 @@ func (i *Interactivity) CaptureAnyMouseUp(listener func(event *MouseUpEvent, win
 
 // OnAnyMouseUp binds listener to the mouse up event for any button, during the bubble phase.
 func (i *Interactivity) OnAnyMouseUp(listener func(event *MouseUpEvent, window *Window, cx *App)) {
-	i.mouseUpListeners = append(i.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseUpListeners = append(ex.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -133,7 +156,8 @@ func (i *Interactivity) OnAnyMouseUp(listener func(event *MouseUpEvent, window *
 // OnMouseDownOut binds listener to the mouse down event for any button, during the capture phase,
 // when the mouse is outside the bounds of this element.
 func (i *Interactivity) OnMouseDownOut(listener func(event *MouseDownEvent, window *Window, cx *App)) {
-	i.mouseDownListeners = append(i.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseDownListeners = append(ex.mouseDownListeners, func(event *MouseDownEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture && !window.HasActivePrompt() && !hitbox.Contains(window.MousePosition()) {
 			listener(event, window, cx)
 		}
@@ -143,7 +167,8 @@ func (i *Interactivity) OnMouseDownOut(listener func(event *MouseDownEvent, wind
 // OnMouseUpOut binds listener to the mouse up event for button, during the capture phase, when
 // the mouse is outside the bounds of this element.
 func (i *Interactivity) OnMouseUpOut(button MouseButton, listener func(event *MouseUpEvent, window *Window, cx *App)) {
-	i.mouseUpListeners = append(i.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseUpListeners = append(ex.mouseUpListeners, func(event *MouseUpEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture && event.Button == button && !hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -152,7 +177,8 @@ func (i *Interactivity) OnMouseUpOut(button MouseButton, listener func(event *Mo
 
 // OnMouseMove binds listener to the mouse move event, during the bubble phase.
 func (i *Interactivity) OnMouseMove(listener func(event *MouseMoveEvent, window *Window, cx *App)) {
-	i.mouseMoveListeners = append(i.mouseMoveListeners, func(event *MouseMoveEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseMoveListeners = append(ex.mouseMoveListeners, func(event *MouseMoveEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -161,7 +187,8 @@ func (i *Interactivity) OnMouseMove(listener func(event *MouseMoveEvent, window 
 
 // OnMouseExit binds listener to the mouse exit event, during the bubble phase.
 func (i *Interactivity) OnMouseExit(listener func(event *MouseExitEvent, window *Window, cx *App)) {
-	i.mouseExitListeners = append(i.mouseExitListeners, func(event *MouseExitEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseExitListeners = append(ex.mouseExitListeners, func(event *MouseExitEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -171,7 +198,8 @@ func (i *Interactivity) OnMouseExit(listener func(event *MouseExitEvent, window 
 // OnFileDropExit binds listener to FileDropEventExited when a platform file drag leaves this
 // element's window while the element is hovered.
 func (i *Interactivity) OnFileDropExit(listener func(event FileDropEvent, window *Window, cx *App)) {
-	i.fileDropExitListeners = append(i.fileDropExitListeners, func(event FileDropEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.fileDropExitListeners = append(ex.fileDropExitListeners, func(event FileDropEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if _, exited := event.(FileDropEventExited); phase == DispatchPhaseBubble && exited && hitbox.ID.isHoveredIgnoringLastInput(window) {
 			listener(event, window, cx)
 		}
@@ -181,7 +209,8 @@ func (i *Interactivity) OnFileDropExit(listener func(event FileDropEvent, window
 // OnDragMove binds listener to mouse moves while a drag of type T that started over this element
 // is active, inside or outside the element.
 func (i *Interactivity) OnDragMove[T any](listener func(event *DragMoveEvent[T], window *Window, cx *App)) {
-	i.mouseMoveListeners = append(i.mouseMoveListeners, func(event *MouseMoveEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.mouseMoveListeners = append(ex.mouseMoveListeners, func(event *MouseMoveEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase != DispatchPhaseCapture {
 			return
 		}
@@ -199,7 +228,8 @@ func (i *Interactivity) OnDragMove[T any](listener func(event *DragMoveEvent[T],
 
 // OnScroll binds listener to scroll events during the bubble phase.
 func (i *Interactivity) OnScroll(listener func(event *ScrollEvent, window *Window, cx *App)) {
-	i.scrollListeners = append(i.scrollListeners, func(event *ScrollEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.scrollListeners = append(ex.scrollListeners, func(event *ScrollEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.ShouldHandleScroll(window) {
 			listener(event, window, cx)
 		}
@@ -215,7 +245,8 @@ func (i *Interactivity) OnScrollWheel(listener func(event *ScrollEvent, window *
 
 // OnPinch binds listener to pinch gesture events during the bubble phase.
 func (i *Interactivity) OnPinch(listener func(event *PinchEvent, window *Window, cx *App)) {
-	i.pinchListeners = append(i.pinchListeners, func(event *PinchEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.pinchListeners = append(ex.pinchListeners, func(event *PinchEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -224,7 +255,8 @@ func (i *Interactivity) OnPinch(listener func(event *PinchEvent, window *Window,
 
 // OnBackGesture binds listener to back-navigation gestures that start over this element.
 func (i *Interactivity) OnBackGesture(listener func(event *BackGestureEvent, window *Window, cx *App)) {
-	i.backGestureListeners = append(i.backGestureListeners, func(event *BackGestureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.backGestureListeners = append(ex.backGestureListeners, func(event *BackGestureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 			window.PreventDefault()
@@ -235,7 +267,8 @@ func (i *Interactivity) OnBackGesture(listener func(event *BackGestureEvent, win
 
 // CapturePinch binds listener to pinch gesture events during the capture phase.
 func (i *Interactivity) CapturePinch(listener func(event *PinchEvent, window *Window, cx *App)) {
-	i.pinchListeners = append(i.pinchListeners, func(event *PinchEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.pinchListeners = append(ex.pinchListeners, func(event *PinchEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture {
 			listener(event, window, cx)
 		} else {
@@ -246,7 +279,8 @@ func (i *Interactivity) CapturePinch(listener func(event *PinchEvent, window *Wi
 
 // OnRotate binds listener to rotation gesture events during the bubble phase.
 func (i *Interactivity) OnRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
-	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.rotateListeners = append(ex.rotateListeners, func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
 			listener(event, window, cx)
 		}
@@ -255,7 +289,8 @@ func (i *Interactivity) OnRotate(listener func(event *RotateEvent, window *Windo
 
 // CaptureRotate binds listener to rotation gesture events during the capture phase.
 func (i *Interactivity) CaptureRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
-	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.rotateListeners = append(ex.rotateListeners, func(event *RotateEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture {
 			listener(event, window, cx)
 		} else {
@@ -266,7 +301,8 @@ func (i *Interactivity) CaptureRotate(listener func(event *RotateEvent, window *
 
 // CaptureAction binds listener to dispatches of action type A during the capture phase.
 func (i *Interactivity) CaptureAction[A Action](listener func(action A, window *Window, cx *App)) {
-	i.actionListeners = append(i.actionListeners, actionListenerEntry{
+	ex := i.ensureExtra()
+	ex.actionListeners = append(ex.actionListeners, actionListenerEntry{
 		actionType: reflect.TypeFor[A](),
 		listener: func(action any, phase DispatchPhase, window *Window, cx *App) {
 			a := action.(A)
@@ -281,7 +317,8 @@ func (i *Interactivity) CaptureAction[A Action](listener func(action A, window *
 
 // OnAction binds listener to dispatches of action type A during the bubble phase.
 func (i *Interactivity) OnAction[A Action](listener func(action A, window *Window, cx *App)) {
-	i.actionListeners = append(i.actionListeners, actionListenerEntry{
+	ex := i.ensureExtra()
+	ex.actionListeners = append(ex.actionListeners, actionListenerEntry{
 		actionType: reflect.TypeFor[A](),
 		listener: func(action any, phase DispatchPhase, window *Window, cx *App) {
 			a := action.(A)
@@ -296,7 +333,8 @@ func (i *Interactivity) OnAction[A Action](listener func(action A, window *Windo
 // listener receives a clone of action.
 func (i *Interactivity) OnBoxedAction(action Action, listener func(action Action, window *Window, cx *App)) {
 	action = action.BoxedClone()
-	i.actionListeners = append(i.actionListeners, actionListenerEntry{
+	ex := i.ensureExtra()
+	ex.actionListeners = append(ex.actionListeners, actionListenerEntry{
 		actionType: reflect.TypeOf(action),
 		listener: func(_ any, phase DispatchPhase, window *Window, cx *App) {
 			if phase == DispatchPhaseBubble {
@@ -308,7 +346,8 @@ func (i *Interactivity) OnBoxedAction(action Action, listener func(action Action
 
 // OnKeyDown binds listener to the key down event during the bubble phase.
 func (i *Interactivity) OnKeyDown(listener func(event *KeyDownEvent, window *Window, cx *App)) {
-	i.keyDownListeners = append(i.keyDownListeners, func(event *KeyDownEvent, phase DispatchPhase, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.keyDownListeners = append(ex.keyDownListeners, func(event *KeyDownEvent, phase DispatchPhase, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble {
 			listener(event, window, cx)
 		}
@@ -317,7 +356,8 @@ func (i *Interactivity) OnKeyDown(listener func(event *KeyDownEvent, window *Win
 
 // CaptureKeyDown binds listener to the key down event during the capture phase.
 func (i *Interactivity) CaptureKeyDown(listener func(event *KeyDownEvent, window *Window, cx *App)) {
-	i.keyDownListeners = append(i.keyDownListeners, func(event *KeyDownEvent, phase DispatchPhase, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.keyDownListeners = append(ex.keyDownListeners, func(event *KeyDownEvent, phase DispatchPhase, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture {
 			listener(event, window, cx)
 		}
@@ -326,7 +366,8 @@ func (i *Interactivity) CaptureKeyDown(listener func(event *KeyDownEvent, window
 
 // OnKeyUp binds listener to the key up event during the bubble phase.
 func (i *Interactivity) OnKeyUp(listener func(event *KeyUpEvent, window *Window, cx *App)) {
-	i.keyUpListeners = append(i.keyUpListeners, func(event *KeyUpEvent, phase DispatchPhase, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.keyUpListeners = append(ex.keyUpListeners, func(event *KeyUpEvent, phase DispatchPhase, window *Window, cx *App) {
 		if phase == DispatchPhaseBubble {
 			listener(event, window, cx)
 		}
@@ -335,7 +376,8 @@ func (i *Interactivity) OnKeyUp(listener func(event *KeyUpEvent, window *Window,
 
 // CaptureKeyUp binds listener to the key up event during the capture phase.
 func (i *Interactivity) CaptureKeyUp(listener func(event *KeyUpEvent, window *Window, cx *App)) {
-	i.keyUpListeners = append(i.keyUpListeners, func(event *KeyUpEvent, phase DispatchPhase, window *Window, cx *App) {
+	ex := i.ensureExtra()
+	ex.keyUpListeners = append(ex.keyUpListeners, func(event *KeyUpEvent, phase DispatchPhase, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture {
 			listener(event, window, cx)
 		}
@@ -344,12 +386,14 @@ func (i *Interactivity) CaptureKeyUp(listener func(event *KeyUpEvent, window *Wi
 
 // OnModifiersChanged binds listener to modifier changes.
 func (i *Interactivity) OnModifiersChanged(listener func(event *ModifiersChangedEvent, window *Window, cx *App)) {
-	i.modifiersChangedListeners = append(i.modifiersChangedListeners, listener)
+	ex := i.ensureExtra()
+	ex.modifiersChangedListeners = append(ex.modifiersChangedListeners, listener)
 }
 
 // OnDrop binds listener to drops of a dragged value of type T on this element.
 func (i *Interactivity) OnDrop[T any](listener func(value T, window *Window, cx *App)) {
-	i.dropListeners = append(i.dropListeners, dropListenerEntry{
+	ex := i.ensureExtra()
+	ex.dropListeners = append(ex.dropListeners, dropListenerEntry{
 		valueType: reflect.TypeFor[T](),
 		listener: func(draggedValue any, window *Window, cx *App) {
 			listener(draggedValue.(T), window, cx)
@@ -359,25 +403,28 @@ func (i *Interactivity) OnDrop[T any](listener func(value T, window *Window, cx 
 
 // CanDrop sets a predicate deciding whether a dragged value can be dropped on this element.
 func (i *Interactivity) CanDrop(predicate func(value any, window *Window, cx *App) bool) {
-	i.canDropPredicate = predicate
+	i.ensureExtra().canDropPredicate = predicate
 }
 
 // OnClick binds listener to the click event.
 func (i *Interactivity) OnClick(listener func(event *ClickEvent, window *Window, cx *App)) {
-	i.clickListeners = append(i.clickListeners, listener)
+	ex := i.ensureExtra()
+	ex.clickListeners = append(ex.clickListeners, listener)
 }
 
 // OnAuxClick binds listener to the auxiliary (middle) click event.
 func (i *Interactivity) OnAuxClick(listener func(event *ClickEvent, window *Window, cx *App)) {
-	i.auxClickListeners = append(i.auxClickListeners, listener)
+	ex := i.ensureExtra()
+	ex.auxClickListeners = append(ex.auxClickListeners, listener)
 }
 
 // OnDrag starts a drag of value when this element is dragged, rendering the view constructor builds.
 func (i *Interactivity) OnDrag[T, W any](value T, constructor func(value T, offset Point[Pixels], window *Window, cx *App) Entity[W]) {
-	if gpuiutil.DebugAssertions && i.dragListener != nil {
+	ex := i.ensureExtra()
+	if gpuiutil.DebugAssertions && ex.dragListener != nil {
 		panic("calling on_drag more than once on the same element is not supported")
 	}
-	i.dragListener = &dragListener{
+	ex.dragListener = &dragListener{
 		value: value,
 		render: func(value any, offset Point[Pixels], window *Window, cx *App) AnyView {
 			return AnyViewFromEntity(constructor(value.(T), offset, window, cx))
@@ -388,13 +435,19 @@ func (i *Interactivity) OnDrag[T, W any](value T, constructor func(value T, offs
 // DragThreshold sets how far the pointer must move from the press before OnDrag starts a
 // drag; zero or less keeps the default of 2 px. A press released within it still clicks.
 func (i *Interactivity) DragThreshold(threshold Pixels) {
-	i.dragThreshold = threshold
+	if threshold == 0 && i.extra == nil {
+		return
+	}
+	i.ensureExtra().dragThreshold = threshold
 }
 
 // ExternalDragPayload sets how the drag started by OnDrag resolves the payload handed to the
 // platform when it leaves the window; T must be OnDrag's value type.
 func (i *Interactivity) ExternalDragPayload[T any](resolver func(value T, window *Window, cx *App) (ExternalDragPayload, bool)) {
-	listener := i.dragListener
+	var listener *dragListener
+	if i.extra != nil {
+		listener = i.extra.dragListener
+	}
 	if listener == nil {
 		if gpuiutil.DebugAssertions {
 			panic("external_drag_payload must be called after on_drag")
@@ -418,48 +471,54 @@ func (i *Interactivity) ExternalDragPayload[T any](resolver func(value T, window
 
 // OnHover binds listener to hover changes of this element.
 func (i *Interactivity) OnHover(listener func(hovered bool, window *Window, cx *App)) {
-	if gpuiutil.DebugAssertions && i.hoverListener != nil {
+	ex := i.ensureExtra()
+	if gpuiutil.DebugAssertions && ex.hoverListener != nil {
 		panic("calling on_hover more than once on the same element is not supported")
 	}
-	i.hoverListener = listener
+	ex.hoverListener = listener
 }
 
 // OnBoundsChanged registers a listener invoked during prepaint on first layout and whenever the
 // element's bounds change.
 func (i *Interactivity) OnBoundsChanged(f func(bounds Bounds[Pixels], window *Window, cx *App)) {
-	i.boundsChangedListener = f
+	i.ensureExtra().boundsChangedListener = f
 }
 
 // OnSizeChanged registers a listener invoked during prepaint on first layout and whenever the
 // element's size changes, ignoring origin shifts.
 func (i *Interactivity) OnSizeChanged(f func(size Size[Pixels], window *Window, cx *App)) {
-	i.sizeChangedListener = f
+	i.ensureExtra().sizeChangedListener = f
 }
 
 // HoverListenerMode sets how the hover listener decides whether the element is hovered.
 func (i *Interactivity) HoverListenerMode(mode HoverListenerMode) {
-	i.hoverListenerMode = mode
+	if mode == HoverListenerModeInputModalityAware && i.extra == nil {
+		return
+	}
+	i.ensureExtra().hoverListenerMode = mode
 }
 
 // Tooltip sets the tooltip shown while this element is hovered.
 func (i *Interactivity) Tooltip(buildTooltip func(window *Window, cx *App) AnyView) {
-	if gpuiutil.DebugAssertions && i.tooltipBuilder != nil {
+	ex := i.ensureExtra()
+	if gpuiutil.DebugAssertions && ex.tooltipBuilder != nil {
 		panic("calling tooltip more than once on the same element is not supported")
 	}
-	i.tooltipBuilder = &tooltipBuilder{build: buildTooltip, hoverable: false}
+	ex.tooltipBuilder = &tooltipBuilder{build: buildTooltip, hoverable: false}
 }
 
 // HoverableTooltip sets a tooltip that stays visible while the mouse is over it.
 func (i *Interactivity) HoverableTooltip(buildTooltip func(window *Window, cx *App) AnyView) {
-	if gpuiutil.DebugAssertions && i.tooltipBuilder != nil {
+	ex := i.ensureExtra()
+	if gpuiutil.DebugAssertions && ex.tooltipBuilder != nil {
 		panic("calling tooltip more than once on the same element is not supported")
 	}
-	i.tooltipBuilder = &tooltipBuilder{build: buildTooltip, hoverable: true}
+	ex.tooltipBuilder = &tooltipBuilder{build: buildTooltip, hoverable: true}
 }
 
 // TooltipShowDelay sets the delay before the tooltip is shown.
 func (i *Interactivity) TooltipShowDelay(delay time.Duration) {
-	i.tooltipShowDelay = Some(delay)
+	i.ensureExtra().tooltipShowDelay = Some(delay)
 }
 
 // FocusTrapOptions configures a stateful focus trap's activation, initial focus and restoration.
@@ -483,22 +542,26 @@ type focusTrapConfig struct {
 
 // FocusTrap restricts Tab and Shift-Tab traversal to this element's subtree while painted.
 func (i *Interactivity) FocusTrap() {
-	i.focusTrap = true
+	i.ensureExtra().focusTrap = true
 }
 
 // FocusTrapWhen conditionally restricts Tab and Shift-Tab traversal to this element's subtree.
 func (i *Interactivity) FocusTrapWhen(active bool) {
-	i.focusTrap = active
+	if !active && i.extra == nil {
+		return
+	}
+	i.ensureExtra().focusTrap = active
 }
 
 // FocusTrapOptions configures focus trapping, automatic focus entry, and focus restoration.
 func (i *Interactivity) FocusTrapOptions(options FocusTrapOptions) {
-	i.focusTrap = options.Active
+	ex := i.ensureExtra()
+	ex.focusTrap = options.Active
 	initial := None[WeakFocusHandle]()
 	if handle, ok := options.InitialFocus.Get(); ok {
 		initial = Some(handle.Downgrade())
 	}
-	i.focusTrapOptions = Some(focusTrapConfig{
+	ex.focusTrapOptions = Some(focusTrapConfig{
 		active:       options.Active,
 		autoFocus:    options.AutoFocus,
 		restoreFocus: options.RestoreFocus,
@@ -508,70 +571,70 @@ func (i *Interactivity) FocusTrapOptions(options FocusTrapOptions) {
 
 // AriaModal sets whether the element is a modal container.
 func (i *Interactivity) AriaModal(modal bool) {
-	i.aria.modal = Some(modal)
+	i.ensureAria().modal = Some(modal)
 }
 
 // OccludeMouse blocks mouse interactions with elements behind this one.
 func (i *Interactivity) OccludeMouse() {
-	i.hitboxBehavior = HitboxBehaviorBlockMouse
+	i.ensureExtra().hitboxBehavior = HitboxBehaviorBlockMouse
 }
 
 // WindowControlArea marks this element as a platform window control area.
 func (i *Interactivity) WindowControlArea(area WindowControlArea) {
-	i.windowControl = Some(area)
+	i.ensureExtra().windowControl = Some(area)
 }
 
 // BlockMouseExceptScroll blocks mouse interactions except scrolling with elements behind this one.
 func (i *Interactivity) BlockMouseExceptScroll() {
-	i.hitboxBehavior = HitboxBehaviorBlockMouseExceptScroll
+	i.ensureExtra().hitboxBehavior = HitboxBehaviorBlockMouseExceptScroll
 }
 
 // AriaReadOnly sets the accessible read-only state.
 func (i *Interactivity) AriaReadOnly(readOnly bool) {
-	i.aria.readOnly = Some(readOnly)
+	i.ensureAria().readOnly = Some(readOnly)
 }
 
 // AriaDescribedBy sets the author accessibility ids of elements that describe this element.
 func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
-	i.aria.describedBy = slices.Clone(ids)
+	i.ensureAria().describedBy = slices.Clone(ids)
 }
 
 // AriaLabelledBy sets the author accessibility ids of elements that label this element.
 func (i *Interactivity) AriaLabelledBy(ids ...SharedString) {
-	i.aria.labelledBy = slices.Clone(ids)
+	i.ensureAria().labelledBy = slices.Clone(ids)
 }
 
 // AriaControls sets the author accessibility ids of elements controlled by this element.
 func (i *Interactivity) AriaControls(ids ...SharedString) {
-	i.aria.controls = slices.Clone(ids)
+	i.ensureAria().controls = slices.Clone(ids)
 }
 
 // AriaOwns sets the author accessibility ids of elements owned by this element.
 func (i *Interactivity) AriaOwns(ids ...SharedString) {
-	i.aria.owns = slices.Clone(ids)
+	i.ensureAria().owns = slices.Clone(ids)
 }
 
 // AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
 func (i *Interactivity) AriaErrorMessage(id SharedString) {
-	i.aria.errorMessage = Some(id)
+	i.ensureAria().errorMessage = Some(id)
 }
 
 // HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
 func (i *Interactivity) HasAriaKeyshortcuts() bool {
-	return i.aria.keyshortcuts.IsSome()
+	return i.extra != nil && i.extra.aria != nil && i.extra.aria.keyshortcuts.IsSome()
 }
 
 func (i *Interactivity) hasPinchListeners() bool {
-	return len(i.pinchListeners) != 0
+	return i.extra != nil && len(i.extra.pinchListeners) != 0
 }
 
 func (i *Interactivity) hasRotateListeners() bool {
-	return len(i.rotateListeners) != 0
+	return i.extra != nil && len(i.extra.rotateListeners) != 0
 }
 
 // Group sets the group name other elements' group styles refer to.
 func (m *Interactive[S]) Group(group SharedString) S {
-	m.self.Interactivity().group = Some(group)
+	m.self.Interactivity().ensureExtra().group = Some(group)
 	return m.self
 }
 
@@ -593,29 +656,33 @@ func newStateful[E any](element E) *Stateful[E] {
 
 // TrackFocus tracks handle's focus state for the element and makes it focusable.
 func (m *Interactive[S]) TrackFocus(handle FocusHandle) S {
-	i := m.self.Interactivity()
-	if prev, ok := i.trackedFocusHandle.Get(); ok {
+	ex := m.self.Interactivity().ensureExtra()
+	if prev, ok := ex.trackedFocusHandle.Get(); ok {
 		prev.Release()
 	}
 	cloned := handle.Clone()
-	i.focusable = true
-	i.trackedFocusHandle = Some(cloned)
-	i.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
+	ex.focusable = true
+	ex.trackedFocusHandle = Some(cloned)
+	ex.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
 	return m.self
 }
 
 // TabStop sets whether the element is a tab stop.
 func (m *Interactive[S]) TabStop(tabStop bool) S {
-	m.self.Interactivity().tabStop = tabStop
+	i := m.self.Interactivity()
+	if !tabStop && i.extra == nil {
+		return m.self
+	}
+	i.ensureExtra().tabStop = tabStop
 	return m.self
 }
 
 // TabIndex sets the element's tab index, making it focusable and a tab stop.
 func (m *Interactive[S]) TabIndex(index int) S {
-	i := m.self.Interactivity()
-	i.focusable = true
-	i.tabIndex = Some(index)
-	i.tabStop = true
+	ex := m.self.Interactivity().ensureExtra()
+	ex.focusable = true
+	ex.tabIndex = Some(index)
+	ex.tabStop = true
 	return m.self
 }
 
@@ -624,16 +691,16 @@ func (m *Interactive[S]) TabIndex(index int) S {
 // descendant clears these edges (for example a fade over the bottom edge). It has no effect on
 // an element that does not scroll (D-FOCUSREVEAL).
 func (m *Interactive[S]) ScrollPadding(padding Edges[Pixels]) S {
-	m.self.Interactivity().scrollPadding = padding
+	m.self.Interactivity().ensureExtra().scrollPadding = padding
 	return m.self
 }
 
 // TabGroup makes the element a tab group, with tab index 0 unless one is set.
 func (m *Interactive[S]) TabGroup() S {
-	i := m.self.Interactivity()
-	i.tabGroup = true
-	if i.tabIndex.IsNone() {
-		i.tabIndex = Some(0)
+	ex := m.self.Interactivity().ensureExtra()
+	ex.tabGroup = true
+	if ex.tabIndex.IsNone() {
+		ex.tabIndex = Some(0)
 	}
 	return m.self
 }
@@ -654,13 +721,13 @@ func (m *Interactive[S]) FocusTrapWhen(active bool) S {
 func (m *Interactive[S]) KeyContext[C ~string | KeyContext](keyContext C) S {
 	switch v := any(keyContext).(type) {
 	case KeyContext:
-		m.self.Interactivity().keyContext = Some(v)
+		m.self.Interactivity().ensureExtra().keyContext = Some(v)
 	default:
 		parsed, err := KeyContextParse(reflect.ValueOf(keyContext).String())
 		if err != nil {
 			gpuiutil.LogErr(err)
 		} else {
-			m.self.Interactivity().keyContext = Some(parsed)
+			m.self.Interactivity().ensureExtra().keyContext = Some(parsed)
 		}
 	}
 	return m.self
@@ -668,17 +735,17 @@ func (m *Interactive[S]) KeyContext[C ~string | KeyContext](keyContext C) S {
 
 // Hover sets the style applied while the element is hovered.
 func (m *Interactive[S]) Hover(f func(style *StyleRefinement) *StyleRefinement) S {
-	i := m.self.Interactivity()
-	if gpuiutil.DebugAssertions && i.hoverStyle != nil {
+	ex := m.self.Interactivity().ensureExtra()
+	if gpuiutil.DebugAssertions && ex.hoverStyle != nil {
 		panic("hover style already set")
 	}
-	i.hoverStyle = f(&StyleRefinement{})
+	ex.hoverStyle = f(&StyleRefinement{})
 	return m.self
 }
 
 // GroupHover sets the style applied while the named group is hovered.
 func (m *Interactive[S]) GroupHover(groupName SharedString, f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().groupHoverStyle = &GroupStyle{Group: groupName, Style: f(&StyleRefinement{})}
+	m.self.Interactivity().ensureExtra().groupHoverStyle = &GroupStyle{Group: groupName, Style: f(&StyleRefinement{})}
 	return m.self
 }
 
@@ -691,7 +758,7 @@ func (m *Interactive[S]) OnMouseDown(button MouseButton, listener func(event *Mo
 // DebugSelector sets a selector tests use to find the element; it is ignored without debug assertions.
 func (m *Interactive[S]) DebugSelector(f func() string) S {
 	if gpuiutil.DebugAssertions {
-		m.self.Interactivity().debugSelector = Some(f())
+		m.self.Interactivity().ensureExtra().debugSelector = Some(f())
 	}
 	return m.self
 }
@@ -861,8 +928,8 @@ func (m *Interactive[S]) OnModifiersChanged(listener func(event *ModifiersChange
 
 // DragOver sets the style applied while a value of type T is dragged over the element.
 func (m *Interactive[S]) DragOver[T any](f func(style *StyleRefinement, value T, window *Window, cx *App) *StyleRefinement) S {
-	i := m.self.Interactivity()
-	i.dragOverStyles = append(i.dragOverStyles, dragOverStyle{
+	ex := m.self.Interactivity().ensureExtra()
+	ex.dragOverStyles = append(ex.dragOverStyles, dragOverStyle{
 		valueType: reflect.TypeFor[T](),
 		style: func(currentlyDragged any, window *Window, cx *App) *StyleRefinement {
 			return f(&StyleRefinement{}, currentlyDragged.(T), window, cx)
@@ -873,8 +940,8 @@ func (m *Interactive[S]) DragOver[T any](f func(style *StyleRefinement, value T,
 
 // GroupDragOver sets the style applied while a value of type T is dragged over the named group.
 func (m *Interactive[S]) GroupDragOver[T any](groupName SharedString, f func(style *StyleRefinement) *StyleRefinement) S {
-	i := m.self.Interactivity()
-	i.groupDragOverStyles = append(i.groupDragOverStyles, groupDragOverStyle{
+	ex := m.self.Interactivity().ensureExtra()
+	ex.groupDragOverStyles = append(ex.groupDragOverStyles, groupDragOverStyle{
 		valueType: reflect.TypeFor[T](),
 		style:     GroupStyle{Group: groupName, Style: f(&StyleRefinement{})},
 	})
@@ -913,19 +980,19 @@ func (m *Interactive[S]) BlockMouseExceptScroll() S {
 
 // Focus sets the style applied while the element is focused.
 func (m *Interactive[S]) Focus(f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().focusStyle = f(&StyleRefinement{})
+	m.self.Interactivity().ensureExtra().focusStyle = f(&StyleRefinement{})
 	return m.self
 }
 
 // InFocus sets the style applied while the element or a descendant is focused.
 func (m *Interactive[S]) InFocus(f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().inFocusStyle = f(&StyleRefinement{})
+	m.self.Interactivity().ensureExtra().inFocusStyle = f(&StyleRefinement{})
 	return m.self
 }
 
 // FocusVisible sets the style applied while the element is focused by keyboard.
 func (m *Interactive[S]) FocusVisible(f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().focusVisibleStyle = f(&StyleRefinement{})
+	m.self.Interactivity().ensureExtra().focusVisibleStyle = f(&StyleRefinement{})
 	return m.self
 }
 
@@ -934,61 +1001,61 @@ func (m *StatefulInteractive[S]) Role(role a11y.Role) S {
 	if gpuiutil.DebugAssertions && role == a11y.RoleGenericContainer {
 		panic("GenericContainer is filtered out of the a11y tree and has no effect")
 	}
-	m.self.Interactivity().overrideRole = Some(role)
+	m.self.Interactivity().ensureExtra().overrideRole = Some(role)
 	return m.self
 }
 
 // AccessibilityID sets the author-supplied accessibility id.
 func (m *StatefulInteractive[S]) AccessibilityID(id SharedString) S {
-	m.self.Interactivity().aria.authorID = Some(id)
+	m.self.Interactivity().ensureAria().authorID = Some(id)
 	return m.self
 }
 
 // AriaLabel sets the accessible label.
 func (m *StatefulInteractive[S]) AriaLabel(label SharedString) S {
-	m.self.Interactivity().aria.label = Some(label)
+	m.self.Interactivity().ensureAria().label = Some(label)
 	return m.self
 }
 
 // AriaDescription sets the accessible description.
 func (m *StatefulInteractive[S]) AriaDescription(description SharedString) S {
-	m.self.Interactivity().aria.description = Some(description)
+	m.self.Interactivity().ensureAria().description = Some(description)
 	return m.self
 }
 
 // AriaKeyshortcuts sets the accessible keyboard shortcuts.
 func (m *StatefulInteractive[S]) AriaKeyshortcuts(keyshortcuts SharedString) S {
-	m.self.Interactivity().aria.keyshortcuts = Some(keyshortcuts)
+	m.self.Interactivity().ensureAria().keyshortcuts = Some(keyshortcuts)
 	return m.self
 }
 
 // AriaActiveDescendant reports focus of this element as the active descendant.
 func (m *StatefulInteractive[S]) AriaActiveDescendant() S {
-	m.self.Interactivity().reportActiveDescendantFocus = true
+	m.self.Interactivity().ensureExtra().reportActiveDescendantFocus = true
 	return m.self
 }
 
 // A11ySyntheticChildren adds synthetic accessibility nodes below the element.
 func (m *StatefulInteractive[S]) A11ySyntheticChildren(f func(builder *A11ySubtreeBuilder)) S {
-	m.self.Interactivity().a11ySyntheticChildren = f
+	m.self.Interactivity().ensureExtra().a11ySyntheticChildren = f
 	return m.self
 }
 
 // AriaSelected sets the accessible selected state.
 func (m *StatefulInteractive[S]) AriaSelected(selected bool) S {
-	m.self.Interactivity().aria.selected = Some(selected)
+	m.self.Interactivity().ensureAria().selected = Some(selected)
 	return m.self
 }
 
 // AriaExpanded sets the accessible expanded state.
 func (m *StatefulInteractive[S]) AriaExpanded(expanded bool) S {
-	m.self.Interactivity().aria.expanded = Some(expanded)
+	m.self.Interactivity().ensureAria().expanded = Some(expanded)
 	return m.self
 }
 
 // AriaDisabled sets the accessible disabled state.
 func (m *StatefulInteractive[S]) AriaDisabled(disabled bool) S {
-	m.self.Interactivity().aria.disabled = Some(disabled)
+	m.self.Interactivity().ensureAria().disabled = Some(disabled)
 	return m.self
 }
 
@@ -1012,103 +1079,103 @@ func (m *StatefulInteractive[S]) FocusTrapOptions(options FocusTrapOptions) S {
 
 // AriaLive sets the live-region politeness announced when the element's content changes.
 func (m *StatefulInteractive[S]) AriaLive(live a11y.Live) S {
-	m.self.Interactivity().aria.live = Some(live)
+	m.self.Interactivity().ensureAria().live = Some(live)
 	return m.self
 }
 
 // AriaHasPopup sets the kind of popup the element opens.
 func (m *StatefulInteractive[S]) AriaHasPopup(popup a11y.HasPopup) S {
-	m.self.Interactivity().aria.hasPopup = Some(popup)
+	m.self.Interactivity().ensureAria().hasPopup = Some(popup)
 	return m.self
 }
 
 // AriaToggled sets the accessible toggled state.
 func (m *StatefulInteractive[S]) AriaToggled(toggled a11y.Toggled) S {
-	m.self.Interactivity().aria.toggled = Some(toggled)
+	m.self.Interactivity().ensureAria().toggled = Some(toggled)
 	return m.self
 }
 
 // AriaNumericValue sets the accessible numeric value.
 func (m *StatefulInteractive[S]) AriaNumericValue(value float64) S {
-	m.self.Interactivity().aria.numericValue = Some(value)
+	m.self.Interactivity().ensureAria().numericValue = Some(value)
 	return m.self
 }
 
 // AriaNumericValueStep sets the accessible numeric value step.
 func (m *StatefulInteractive[S]) AriaNumericValueStep(step float64) S {
-	m.self.Interactivity().aria.numericValueStep = Some(step)
+	m.self.Interactivity().ensureAria().numericValueStep = Some(step)
 	return m.self
 }
 
 // AriaValue sets the accessible value.
 func (m *StatefulInteractive[S]) AriaValue(value SharedString) S {
-	m.self.Interactivity().aria.value = Some(value)
+	m.self.Interactivity().ensureAria().value = Some(value)
 	return m.self
 }
 
 // AriaPlaceholder sets the accessible placeholder.
 func (m *StatefulInteractive[S]) AriaPlaceholder(placeholder SharedString) S {
-	m.self.Interactivity().aria.placeholder = Some(placeholder)
+	m.self.Interactivity().ensureAria().placeholder = Some(placeholder)
 	return m.self
 }
 
 // AriaMinNumericValue sets the accessible minimum numeric value.
 func (m *StatefulInteractive[S]) AriaMinNumericValue(value float64) S {
-	m.self.Interactivity().aria.minNumericValue = Some(value)
+	m.self.Interactivity().ensureAria().minNumericValue = Some(value)
 	return m.self
 }
 
 // AriaMaxNumericValue sets the accessible maximum numeric value.
 func (m *StatefulInteractive[S]) AriaMaxNumericValue(value float64) S {
-	m.self.Interactivity().aria.maxNumericValue = Some(value)
+	m.self.Interactivity().ensureAria().maxNumericValue = Some(value)
 	return m.self
 }
 
 // AriaOrientation sets the accessible orientation.
 func (m *StatefulInteractive[S]) AriaOrientation(orientation a11y.Orientation) S {
-	m.self.Interactivity().aria.orientation = Some(orientation)
+	m.self.Interactivity().ensureAria().orientation = Some(orientation)
 	return m.self
 }
 
 // AriaLevel sets the accessible hierarchical level.
 func (m *StatefulInteractive[S]) AriaLevel(level int) S {
-	m.self.Interactivity().aria.level = Some(level)
+	m.self.Interactivity().ensureAria().level = Some(level)
 	return m.self
 }
 
 // AriaPositionInSet sets the accessible position in set.
 func (m *StatefulInteractive[S]) AriaPositionInSet(position int) S {
-	m.self.Interactivity().aria.positionInSet = Some(position)
+	m.self.Interactivity().ensureAria().positionInSet = Some(position)
 	return m.self
 }
 
 // AriaSizeOfSet sets the accessible size of set.
 func (m *StatefulInteractive[S]) AriaSizeOfSet(size int) S {
-	m.self.Interactivity().aria.sizeOfSet = Some(size)
+	m.self.Interactivity().ensureAria().sizeOfSet = Some(size)
 	return m.self
 }
 
 // AriaRowIndex sets the accessible row index.
 func (m *StatefulInteractive[S]) AriaRowIndex(index int) S {
-	m.self.Interactivity().aria.rowIndex = Some(index)
+	m.self.Interactivity().ensureAria().rowIndex = Some(index)
 	return m.self
 }
 
 // AriaColumnIndex sets the accessible column index.
 func (m *StatefulInteractive[S]) AriaColumnIndex(index int) S {
-	m.self.Interactivity().aria.columnIndex = Some(index)
+	m.self.Interactivity().ensureAria().columnIndex = Some(index)
 	return m.self
 }
 
 // AriaRowCount sets the accessible row count.
 func (m *StatefulInteractive[S]) AriaRowCount(count int) S {
-	m.self.Interactivity().aria.rowCount = Some(count)
+	m.self.Interactivity().ensureAria().rowCount = Some(count)
 	return m.self
 }
 
 // AriaColumnCount sets the accessible column count.
 func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
-	m.self.Interactivity().aria.columnCount = Some(count)
+	m.self.Interactivity().ensureAria().columnCount = Some(count)
 	return m.self
 }
 
@@ -1145,14 +1212,14 @@ func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
-	i := m.self.Interactivity()
-	i.a11yActionListeners = append(i.a11yActionListeners, a11yActionEntry{action: action, listener: listener})
+	ex := m.self.Interactivity().ensureExtra()
+	ex.a11yActionListeners = append(ex.a11yActionListeners, a11yActionEntry{action: action, listener: listener})
 	return m.self
 }
 
 // Focusable makes the element focusable.
 func (m *StatefulInteractive[S]) Focusable() S {
-	m.self.Interactivity().focusable = true
+	m.self.Interactivity().ensureExtra().focusable = true
 	return m.self
 }
 
@@ -1184,25 +1251,29 @@ func (m *StatefulInteractive[S]) RestrictScrollToAxis() S {
 
 // TrackScroll tracks the element's scroll state with scrollHandle.
 func (m *StatefulInteractive[S]) TrackScroll(scrollHandle ScrollHandle) S {
-	m.self.Interactivity().trackedScrollHandle = Some(scrollHandle)
+	m.self.Interactivity().ensureExtra().trackedScrollHandle = Some(scrollHandle)
 	return m.self
 }
 
 // AnchorScroll sets the scroll anchor the element scrolls to.
 func (m *StatefulInteractive[S]) AnchorScroll(scrollAnchor Option[ScrollAnchor]) S {
-	m.self.Interactivity().scrollAnchor = scrollAnchor
+	i := m.self.Interactivity()
+	if scrollAnchor.IsNone() && i.extra == nil {
+		return m.self
+	}
+	i.ensureExtra().scrollAnchor = scrollAnchor
 	return m.self
 }
 
 // Active sets the style applied while the element is pressed.
 func (m *StatefulInteractive[S]) Active(f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().activeStyle = f(&StyleRefinement{})
+	m.self.Interactivity().ensureExtra().activeStyle = f(&StyleRefinement{})
 	return m.self
 }
 
 // GroupActive sets the style applied while the named group is pressed.
 func (m *StatefulInteractive[S]) GroupActive(groupName SharedString, f func(style *StyleRefinement) *StyleRefinement) S {
-	m.self.Interactivity().groupActiveStyle = &GroupStyle{Group: groupName, Style: f(&StyleRefinement{})}
+	m.self.Interactivity().ensureExtra().groupActiveStyle = &GroupStyle{Group: groupName, Style: f(&StyleRefinement{})}
 	return m.self
 }
 
@@ -1502,27 +1573,17 @@ func (a *ariaProperties) pendingRelations(nodeID a11y.NodeID) a11yPendingRelatio
 	}
 }
 
-// Interactivity powers the general-purpose interactivity of the Div element.
-type Interactivity struct {
-	// ElementID is the element's id, required for the stateful subset of the interactivity.
-	ElementID Option[ElementID]
-	// Active is whether the element was clicked; present only after layout.
-	Active Option[bool]
-	// Hovered is whether the element was hovered; present only after paint if a hitbox was created.
-	Hovered                    Option[bool]
-	tooltipID                  Option[TooltipID]
-	contentSize                Size[Pixels]
-	keyContext                 Option[KeyContext]
-	focusable                  bool
-	trackedFocusHandle         Option[FocusHandle]
-	trackedFocusDropRegistered bool
-	trackedScrollHandle        Option[ScrollHandle]
-	scrollAnchor               Option[ScrollAnchor]
-	scrollOffset               *Point[Pixels]
-	ongoingScroll              *OngoingScroll
-	group                      Option[SharedString]
-	// BaseStyle is the element's style before focus, active and other modifications.
-	BaseStyle                   StyleRefinement
+type interactivityExtra struct {
+	tooltipID                   Option[TooltipID]
+	keyContext                  Option[KeyContext]
+	focusable                   bool
+	trackedFocusHandle          Option[FocusHandle]
+	trackedFocusDropRegistered  bool
+	trackedScrollHandle         Option[ScrollHandle]
+	scrollAnchor                Option[ScrollAnchor]
+	scrollOffset                *Point[Pixels]
+	ongoingScroll               *OngoingScroll
+	group                       Option[SharedString]
 	focusStyle                  *StyleRefinement
 	inFocusStyle                *StyleRefinement
 	focusVisibleStyle           *StyleRefinement
@@ -1571,9 +1632,23 @@ type Interactivity struct {
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)
 	reportActiveDescendantFocus bool
 	overrideRole                Option[a11y.Role]
-	aria                        ariaProperties
-	sourceLocation              *SourceLocation
+	aria                        *ariaProperties
 	debugSelector               Option[string]
+}
+
+// Interactivity powers the general-purpose interactivity of the Div element.
+type Interactivity struct {
+	// ElementID is the element's id, required for the stateful subset of the interactivity.
+	ElementID Option[ElementID]
+	// Active is whether the element was clicked; present only after layout.
+	Active Option[bool]
+	// Hovered is whether the element was hovered; present only after paint if a hitbox was created.
+	Hovered     Option[bool]
+	contentSize Size[Pixels]
+	// BaseStyle is the element's style before focus, active and other modifications.
+	BaseStyle      StyleRefinement
+	sourceLocation *SourceLocation
+	extra          *interactivityExtra
 }
 
 // InteractiveElement is implemented by elements that embed the Interactive mixin.

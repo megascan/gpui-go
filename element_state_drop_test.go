@@ -757,8 +757,10 @@ func TestTrackFocus_OverwriteReleasesPreviousHandle(t *testing.T) {
 				fh.Release()
 				t.Fatal("pre-draw TrackFocus overwrite did not release previous handle")
 			}
-			if fh, ok := div.Interactivity().trackedFocusHandle.Take().Get(); ok {
-				fh.Release()
+			if ex := div.Interactivity().extra; ex != nil {
+				if fh, ok := ex.trackedFocusHandle.Take().Get(); ok {
+					fh.Release()
+				}
 			}
 		})
 	})

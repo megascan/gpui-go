@@ -202,22 +202,22 @@ func TestInteractivity_AriaRelationSettersAndHasKeyshortcuts(t *testing.T) {
 	inter.AriaControls("c1")
 	inter.AriaOwns("o1")
 	inter.AriaErrorMessage("e1")
-	if !inter.aria.hasRelations() {
+	if inter.extra == nil || inter.extra.aria == nil || !inter.extra.aria.hasRelations() {
 		t.Fatal("expected hasRelations to be true")
 	}
-	if !slices.Equal(inter.aria.describedBy, []SharedString{"d1", "d2"}) {
-		t.Fatalf("describedBy = %v", inter.aria.describedBy)
+	if !slices.Equal(inter.extra.aria.describedBy, []SharedString{"d1", "d2"}) {
+		t.Fatalf("describedBy = %v", inter.extra.aria.describedBy)
 	}
-	if !slices.Equal(inter.aria.labelledBy, []SharedString{"l1"}) {
-		t.Fatalf("labelledBy = %v", inter.aria.labelledBy)
+	if !slices.Equal(inter.extra.aria.labelledBy, []SharedString{"l1"}) {
+		t.Fatalf("labelledBy = %v", inter.extra.aria.labelledBy)
 	}
-	if !slices.Equal(inter.aria.controls, []SharedString{"c1"}) {
-		t.Fatalf("controls = %v", inter.aria.controls)
+	if !slices.Equal(inter.extra.aria.controls, []SharedString{"c1"}) {
+		t.Fatalf("controls = %v", inter.extra.aria.controls)
 	}
-	if !slices.Equal(inter.aria.owns, []SharedString{"o1"}) {
-		t.Fatalf("owns = %v", inter.aria.owns)
+	if !slices.Equal(inter.extra.aria.owns, []SharedString{"o1"}) {
+		t.Fatalf("owns = %v", inter.extra.aria.owns)
 	}
-	if errID, ok := inter.aria.errorMessage.Get(); !ok || errID != "e1" {
+	if errID, ok := inter.extra.aria.errorMessage.Get(); !ok || errID != "e1" {
 		t.Fatalf("errorMessage = (%q, %v)", errID, ok)
 	}
 

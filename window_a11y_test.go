@@ -668,13 +668,13 @@ func TestA11y_ImgAndSvgRoleAndInfo(t *testing.T) {
 	}
 
 	genericImg := NewImg(imgSource).AriaLabel("Ignored")
-	genericImg.interactivity.overrideRole = Some(a11y.RoleGenericContainer)
+	genericImg.interactivity.ensureExtra().overrideRole = Some(a11y.RoleGenericContainer)
 	if role, ok := genericImg.A11yRole(); ok || role != 0 {
 		t.Fatalf("generic-container Img A11yRole = (%v, %v), want (0, false)", role, ok)
 	}
 	genericSvg := NewSvg()
 	genericSvg.ID("generic").AriaLabel("Ignored")
-	genericSvg.interactivity.overrideRole = Some(a11y.RoleGenericContainer)
+	genericSvg.interactivity.ensureExtra().overrideRole = Some(a11y.RoleGenericContainer)
 	if role, ok := genericSvg.A11yRole(); ok || role != 0 {
 		t.Fatalf("generic-container Svg A11yRole = (%v, %v), want (0, false)", role, ok)
 	}
