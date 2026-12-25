@@ -233,13 +233,19 @@ func TestPlatform_Clipboard(t *testing.T) {
 	check(gpui.NewClipboardItemStringWithJSONMetadata("a\nb\nc\rd", []int{6}))
 }
 
-type testScapBackend struct {
+type stubScapBackend struct {
 	mu      sync.Mutex
 	targets []gpui.ScapTarget
 	err     error
 }
 
-func (b *testScapBackend) GetAllTargets() ([]gpui.ScapTarget, error) {
+var (
+	registerTestScapBackendOnce sync.Once
+	testScapBackendRegistered   bool
+	testScapBackend             = &stubScapBackend{}
+)
+
+func (b *stubScapBackend) GetAllTargets() ([]gpui.ScapTarget, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.err != nil {
@@ -248,17 +254,37 @@ func (b *testScapBackend) GetAllTargets() ([]gpui.ScapTarget, error) {
 	return append([]gpui.ScapTarget(nil), b.targets...), nil
 }
 
-func (b *testScapBackend) BuildCapturer(_ gpui.ScapCapturerOptions) (gpui.ScapCapturer, error) {
-	return nil, errors.New("not implemented in test")
+func (b *stubScapBackend) BuildCapturer(gpui.ScapCapturerOptions) (gpui.ScapCapturer, error) {
+	return nil, errors.New("not implemented")
 }
 
-var (
-	testScapBackendOnce       sync.Once
-	testScapBackendRegistered bool
-	sharedTestScapBackend     = &testScapBackend{}
-)
+func setTestScapBackend(t *testing.T, targets []gpui.ScapTarget, err error) {
+	t.Helper()
+	registerTestScapBackendOnce.Do(func() {
+		gpui.RegisterScapBackend(testScapBackend)
+		testScapBackendRegistered = true
+	})
+	testScapBackend.mu.Lock()
+	testScapBackend.targets = targets
+	testScapBackend.err = err
+	testScapBackend.mu.Unlock()
+	t.Cleanup(func() {
+		testScapBackend.mu.Lock()
+		testScapBackend.targets = nil
+		testScapBackend.err = nil
+		testScapBackend.mu.Unlock()
+	})
+}
 
-func blockOnScreenCaptureSources(executor gpui.ForegroundExecutor, rx *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]]) ([]gpui.ScreenCaptureSource, error) {
+func newTestScapPlatform() *WindowsPlatform {
+	dispatcher := gpui.NewTestDispatcher(0)
+	dispatcher.AllowParking()
+	return &WindowsPlatform{
+		foregroundExecutor: gpui.NewForegroundExecutor(dispatcher),
+	}
+}
+
+func recvScapSources(executor gpui.ForegroundExecutor, rx *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]]) ([]gpui.ScreenCaptureSource, error) {
 	result := executor.BlockTest(scheduler.Future[scheduler.Result[scheduler.Result[[]gpui.ScreenCaptureSource]]](rx))
 	if result.Err != nil {
 		return nil, result.Err
@@ -267,48 +293,50 @@ func blockOnScreenCaptureSources(executor gpui.ForegroundExecutor, rx *scheduler
 }
 
 func TestPlatform_ScreenCaptureSources(t *testing.T) {
-	dispatcher := gpui.NewTestDispatcher(0)
-	dispatcher.AllowParking()
-	executor := gpui.NewForegroundExecutor(dispatcher)
-	p := &WindowsPlatform{foregroundExecutor: executor}
-
+	p := newTestScapPlatform()
 	if !p.IsScreenCaptureSupported() {
 		t.Fatal("IsScreenCaptureSupported() = false, want true")
 	}
 
 	if !testScapBackendRegistered {
-		_, err := blockOnScreenCaptureSources(executor, p.ScreenCaptureSources())
+		_, err := recvScapSources(p.foregroundExecutor, p.ScreenCaptureSources())
 		if err == nil || err.Error() != "Screen capturing is not supported" {
-			t.Fatalf("unregistered ScreenCaptureSources error = %v, want %q", err, "Screen capturing is not supported")
+			t.Fatalf("unregistered ScreenCaptureSources() error = %v, want %q", err, "Screen capturing is not supported")
 		}
-		testScapBackendOnce.Do(func() {
-			gpui.RegisterScapBackend(sharedTestScapBackend)
-			testScapBackendRegistered = true
-		})
 	}
 
-	sharedTestScapBackend.mu.Lock()
-	sharedTestScapBackend.err = nil
-	sharedTestScapBackend.targets = []gpui.ScapTarget{
-		&gpui.ScapWindow{ID: 3, Title: "ignored-window"},
-		&gpui.ScapDisplay{ID: 7, Title: "Main Monitor", Width: 1920, Height: 1080},
-	}
-	sharedTestScapBackend.mu.Unlock()
+	display := &gpui.ScapDisplay{ID: 7, Title: "Main", Width: 1920, Height: 1080}
+	window := &gpui.ScapWindow{ID: 3, Title: "Window"}
+	setTestScapBackend(t, []gpui.ScapTarget{window, display}, nil)
 
-	sources, err := blockOnScreenCaptureSources(executor, p.ScreenCaptureSources())
+	sources, err := recvScapSources(p.foregroundExecutor, p.ScreenCaptureSources())
 	if err != nil {
-		t.Fatalf("ScreenCaptureSources error = %v", err)
+		t.Fatalf("ScreenCaptureSources() error = %v", err)
 	}
 	if len(sources) != 1 {
 		t.Fatalf("got %d sources, want 1", len(sources))
 	}
+
 	metadata, err := sources[0].Metadata()
 	if err != nil {
-		t.Fatalf("Metadata error = %v", err)
+		t.Fatalf("Metadata() error = %v", err)
 	}
-	label, _ := metadata.Label.Get()
-	wantSize := gpui.NewSize(gpui.DevicePixels(1920), gpui.DevicePixels(1080))
-	if metadata.ID != 7 || label.String() != "Main Monitor" || metadata.IsMain.IsSome() || metadata.Resolution != wantSize {
+	label, ok := metadata.Label.Get()
+	if !ok || label.String() != "Main" || metadata.ID != 7 || metadata.IsMain.IsSome() || metadata.Resolution != gpui.NewSize(gpui.DevicePixels(1920), gpui.DevicePixels(1080)) {
 		t.Fatalf("metadata = %+v", metadata)
+	}
+}
+
+func TestPlatform_ScreenCaptureSourcesError(t *testing.T) {
+	wantErr := errors.New("enumeration failed")
+	setTestScapBackend(t, nil, wantErr)
+
+	p := newTestScapPlatform()
+	sources, err := recvScapSources(p.foregroundExecutor, p.ScreenCaptureSources())
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ScreenCaptureSources() error = %v, want %v", err, wantErr)
+	}
+	if len(sources) != 0 {
+		t.Fatalf("got %d sources, want 0", len(sources))
 	}
 }

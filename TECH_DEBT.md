@@ -22,7 +22,6 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 | ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
 | PERF-REVIEW | root, render/wgpu, platform | rejected or deferred parts of the 2026-12-01 perf/optimizations review |
-| WL-DEBUG | internal/linux/wl | `WAYLAND_DEBUG=client` crashes at registry Bind |
 | FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
 
 ## PERF-REVIEW
@@ -36,10 +35,6 @@ Review of `origin/perf/optimizations` (3 commits, based on old main), ported ont
 Known limits of what was kept:
 - Asset-cache trim now drops evicted `RenderImage` atlas tiles (deferred to the next effect flush, because the drawing window is leased during trim). A cached view that replays an old paint without calling `UseAsset` can then reference a freed tile; the same holds for upstream `drop_image` and `ImageCache` eviction.
 - `debugCallerSourceLocation` only saves the stack walk with `-tags gpui_release`; Elf builds without it.
-
-## WL-DEBUG
-
-- Running a gpui-go app with `WAYLAND_DEBUG=client` (libwayland's protocol log) crashes inside the purego call to `wl_proxy_marshal_array_flags` at the first registry Bind (internal/linux/wl/proxy.go, `marshal`). Likely the debug logger walks the `wl_argument` array against the interface signature and reads the new_id/interface args differently than the purego layout supplies them. Seen 2026-12-01 from Elf while debugging popup input regions on Hyprland 0.56. Workaround: debug with `WAYLAND_DEBUG=server` on a nested compositor, or without the env var.
 
 ## FRAME-PACING
 
@@ -882,7 +877,6 @@ SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windo
 
 ## SEC-FOLLOWUP (security sweep round 1 and 2 fixes)
 - **Text layout perf:** harness TestS03_07 went from 3.95 s to 7.9 s after the gotext panic-recovery changes (shape.go/font.go defers). The integration rerun measured 3.82 s (machine under gate load earlier). Re-measure on a quiet machine; if the regression is real, move the recover out of the per-glyph `charmap` path.
-- **NOTICE gaps (SEC-041 partial):** licence texts for taffy, lyon and accesskit are still missing. scap's licence has a non-standard clause and the xkbcommon-rs attribution is unclear: owner decision needed.
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
 - **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.
