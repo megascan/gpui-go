@@ -15,6 +15,7 @@ import (
 	"github.com/go-text/typesetting/harfbuzz"
 	"github.com/go-text/typesetting/language"
 	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 const (
@@ -197,7 +198,6 @@ type fontSystem struct {
 	punctLigatureCache map[punctLigKey]bool
 	buffer             *harfbuzz.Buffer
 	lineSeg            segmenter.Segmenter
-	graphemeSeg        segmenter.Segmenter
 	runesScratch       []rune
 	offsetsScratch     []int
 	featuresScratch    []harfbuzz.Feature
@@ -761,21 +761,16 @@ func isASCII(s string) bool {
 	return true
 }
 
-func graphemeOffsetsInto(seg *segmenter.Segmenter, s string, dst []int) []int {
-	if err := seg.InitWithString(s); err != nil {
-		return dst[:0]
-	}
+func graphemeOffsetsInto(s string, dst []int) []int {
 	dst = dst[:0]
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		dst = append(dst, it.Grapheme().OffsetInBytes)
+	for span := range grapheme.All(s) {
+		dst = append(dst, span.Start)
 	}
 	return dst
 }
 
 func graphemeOffsets(s string) []int {
-	var seg segmenter.Segmenter
-	return graphemeOffsetsInto(&seg, s, nil)
+	return grapheme.Indices(s)
 }
 
 func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordEnd int, level bidi.Level, blank bool) shapeWord {
@@ -799,7 +794,7 @@ func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordE
 	} else {
 		startRun := wordStart
 		current := &list.defaults
-		fs.graphemeScratch = graphemeOffsetsInto(&fs.graphemeSeg, word, fs.graphemeScratch)
+		fs.graphemeScratch = graphemeOffsetsInto(word, fs.graphemeScratch)
 		for _, egc := range fs.graphemeScratch {
 			startEgc := wordStart + egc
 			attrsEgc := list.getSpan(startEgc)

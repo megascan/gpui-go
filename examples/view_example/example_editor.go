@@ -7,9 +7,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/go-text/typesetting/segmenter"
-
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/grapheme"
 	"github.com/megascan/gpui-go/scheduler"
 )
 
@@ -202,16 +201,7 @@ func (e *Editor) insertNewline(cx *gpui.Context[Editor]) {
 }
 
 func graphemeIndices(text string) []int {
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(text); err != nil {
-		return nil
-	}
-	it := seg.GraphemeIterator()
-	var out []int
-	for it.Next() {
-		out = append(out, it.Grapheme().OffsetInBytes)
-	}
-	return out
+	return grapheme.Indices(text)
 }
 
 func previousBoundary(content string, offset int) int {

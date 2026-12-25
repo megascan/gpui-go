@@ -274,6 +274,7 @@ func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	})
 	if runtime.GOOS == "js" {
 		retainedApplications = append(retainedApplications, a)
+		select {}
 	}
 	runtime.KeepAlive(a)
 }

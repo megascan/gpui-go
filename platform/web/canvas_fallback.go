@@ -8,7 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 // CanvasFontFallback controls browser-font fallback when loaded fonts lack a glyph or its emoji
@@ -81,10 +81,7 @@ func isASCII(s string) bool {
 }
 
 func firstGrapheme(s string) (int, bool) {
-	for _, g := range graphemeIndices(s) {
-		return len(g.text), true
-	}
-	return 0, false
+	return grapheme.FirstLen(s)
 }
 
 type graphemeSpan struct {
@@ -96,15 +93,9 @@ func graphemeIndices(s string) []graphemeSpan {
 	if s == "" {
 		return nil
 	}
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(s); err != nil {
-		return nil
-	}
 	var spans []graphemeSpan
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		g := it.Grapheme()
-		spans = append(spans, graphemeSpan{start: g.OffsetInBytes, text: s[g.OffsetInBytes : g.OffsetInBytes+g.LengthInBytes]})
+	for g := range grapheme.All(s) {
+		spans = append(spans, graphemeSpan{start: g.Start, text: g.Text})
 	}
 	return spans
 }
