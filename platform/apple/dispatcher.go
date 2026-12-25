@@ -48,7 +48,6 @@ type AppleDispatcher struct {
 // NewAppleDispatcher returns a dispatcher with a worker pool and GCD's main queue.
 func NewAppleDispatcher() *AppleDispatcher {
 	backgroundSender, backgroundReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
-	mainSender, mainReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
 	for range max(runtime.NumCPU(), minWorkerThreads) {
 		receiver := backgroundReceiver.Clone()
 		go func() {
@@ -59,6 +58,7 @@ func NewAppleDispatcher() *AppleDispatcher {
 	}
 	backgroundReceiver.Close()
 
+	mainSender, mainReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
 	d := &AppleDispatcher{
 		backgroundSender: backgroundSender,
 		mainSender:       mainSender,
@@ -123,31 +123,6 @@ func (d *AppleDispatcher) Dispatch(runnable gpui.RunnableVariant, priority gpui.
 	}
 }
 
-// PumpMainThread runs one ready main-thread runnable when called on the main thread while no App
-// is borrowed, deferring coroutines when nested inside a modal loop.
-func (d *AppleDispatcher) PumpMainThread() bool {
-	if d.closed.Load() || !d.IsMainThread() || gpui.AppBorrowed() {
-		return false
-	}
-	allowCoroutines := callbackDepth() == foregroundCallbackDepth
-	if runnable, ok := d.popDeferredMain(allowCoroutines); ok {
-		executeRunnable(runnable)
-		return true
-	}
-	for {
-		runnable, ok, err := d.mainReceiver.TryPop()
-		if err != nil || !ok {
-			return false
-		}
-		if !allowCoroutines && runnable.UsesCoroutine() {
-			d.deferMainRunnable(runnable)
-			continue
-		}
-		executeRunnable(runnable)
-		return true
-	}
-}
-
 // DispatchOnMainThread queues runnable in priority order and coalesces main-queue wake-ups.
 func (d *AppleDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
 	if d.closed.Load() {
@@ -157,7 +132,6 @@ func (d *AppleDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, pr
 	if err := d.mainSender.Send(priority, runnable); err != nil {
 		return
 	}
-	d.NotifyMainThreadWakers()
 	d.postMainWake()
 }
 
