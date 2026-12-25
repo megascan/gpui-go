@@ -1082,50 +1082,9 @@ func (r StyleRefinement) IsEmpty() bool {
 		r.DebugBelow.IsNone()
 }
 
-// StyleFromRefinement converts a refinement into Style, using zero values for unset fields.
+// StyleFromRefinement converts a refinement into Style, using DefaultStyle() for unset fields.
 func StyleFromRefinement(value StyleRefinement) Style {
-	return Style{
-		Display:               value.Display.UnwrapOrDefault(),
-		Visibility:            value.Visibility.UnwrapOrDefault(),
-		Overflow:              PointOfFromRefinement(value.Overflow),
-		ScrollbarWidth:        value.ScrollbarWidth.UnwrapOrDefault(),
-		AllowConcurrentScroll: value.AllowConcurrentScroll.UnwrapOrDefault(),
-		RestrictScrollToAxis:  value.RestrictScrollToAxis.UnwrapOrDefault(),
-		Position:              value.Position.UnwrapOrDefault(),
-		Inset:                 EdgesOfFromRefinement(value.Inset),
-		Size:                  SizeOfFromRefinement(value.Size),
-		MinSize:               SizeOfFromRefinement(value.MinSize),
-		MaxSize:               SizeOfFromRefinement(value.MaxSize),
-		AspectRatio:           value.AspectRatio,
-		Margin:                EdgesOfFromRefinement(value.Margin),
-		Padding:               EdgesOfFromRefinement(value.Padding),
-		BorderWidths:          EdgesOfFromRefinement(value.BorderWidths),
-		AlignItems:            value.AlignItems,
-		AlignSelf:             value.AlignSelf,
-		AlignContent:          value.AlignContent,
-		JustifyContent:        value.JustifyContent,
-		Gap:                   SizeOfFromRefinement(value.Gap),
-		FlexDirection:         value.FlexDirection.UnwrapOrDefault(),
-		FlexWrap:              value.FlexWrap.UnwrapOrDefault(),
-		FlexBasis:             value.FlexBasis.UnwrapOrDefault(),
-		FlexGrow:              value.FlexGrow.UnwrapOrDefault(),
-		FlexShrink:            value.FlexShrink.UnwrapOrDefault(),
-		Background:            value.Background,
-		BorderColor:           value.BorderColor,
-		BorderStyle:           value.BorderStyle.UnwrapOrDefault(),
-		CornerRadii:           CornersOfFromRefinement(value.CornerRadii),
-		BoxShadow:             value.BoxShadow.UnwrapOrDefault(),
-		Text:                  value.Text,
-		MouseCursor:           value.MouseCursor,
-		Opacity:               value.Opacity,
-		Transform:             value.Transform,
-		Antialias:             value.Antialias,
-		GridCols:              value.GridCols,
-		GridRows:              value.GridRows,
-		GridLocation:          value.GridLocation,
-		Debug:                 value.Debug.UnwrapOrDefault(),
-		DebugBelow:            value.DebugBelow.UnwrapOrDefault(),
-	}
+	return DefaultStyle().Refined(value)
 }
 
 // IsSome reports whether any field of r is set.
@@ -2031,25 +1990,9 @@ func (r TextStyleRefinement) IsEmpty() bool {
 		r.LineClamp.IsNone()
 }
 
-// TextStyleFromRefinement converts a refinement into TextStyle, using zero values for unset fields.
+// TextStyleFromRefinement converts a refinement into TextStyle, using DefaultTextStyle() for unset fields.
 func TextStyleFromRefinement(value TextStyleRefinement) TextStyle {
-	return TextStyle{
-		Color:           value.Color.UnwrapOrDefault(),
-		FontFamily:      value.FontFamily.UnwrapOrDefault(),
-		FontFeatures:    value.FontFeatures.UnwrapOrDefault(),
-		FontFallbacks:   value.FontFallbacks,
-		FontSize:        value.FontSize.UnwrapOrDefault(),
-		LineHeight:      value.LineHeight.UnwrapOrDefault(),
-		FontWeight:      value.FontWeight.UnwrapOrDefault(),
-		FontStyle:       value.FontStyle.UnwrapOrDefault(),
-		BackgroundColor: value.BackgroundColor,
-		Underline:       value.Underline,
-		Strikethrough:   value.Strikethrough,
-		WhiteSpace:      value.WhiteSpace.UnwrapOrDefault(),
-		TextOverflow:    value.TextOverflow,
-		TextAlign:       value.TextAlign.UnwrapOrDefault(),
-		LineClamp:       value.LineClamp,
-	}
+	return DefaultTextStyle().Refined(value)
 }
 
 // IsSome reports whether any field of r is set.
