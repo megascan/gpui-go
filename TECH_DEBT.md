@@ -9,7 +9,7 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
 | GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
-| CI-BILLING | .github | Actions jobs are not started (billing / spending limit, macos-14 runner config) |
+| CI-BILLING | .github | Hosted platform tests run and still report failures |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
@@ -22,7 +22,6 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 | FOCUS-LAYOUT | root | open edges of D-TABNAV, D-FOCUSREVEAL, D-RESIZEDONE, D-ANCHOREDPARENT (feat/focus-layout) |
 | ANTIALIAS | root, shaders | limits of D-BORDERAA (halo-free background + border) and D-DEFAULTAA (Antialias opt-out) |
 | PERF-REVIEW | root, render/wgpu, platform | rejected or deferred parts of the 2026-12-01 perf/optimizations review |
-| WL-DEBUG | internal/linux/wl | `WAYLAND_DEBUG=client` crashes at registry Bind |
 | FRAME-PACING | platform/linux, platform/windows | idle wake-ups and per-monitor pacing gaps kept for upstream parity (D-FRAMEPACING, D-WLFRAMERETRY, D-X11REFRESH) |
 
 ## PERF-REVIEW
@@ -36,10 +35,6 @@ Review of `origin/perf/optimizations` (3 commits, based on old main), ported ont
 Known limits of what was kept:
 - Asset-cache trim now drops evicted `RenderImage` atlas tiles (deferred to the next effect flush, because the drawing window is leased during trim). A cached view that replays an old paint without calling `UseAsset` can then reference a freed tile; the same holds for upstream `drop_image` and `ImageCache` eviction.
 - `debugCallerSourceLocation` only saves the stack walk with `-tags gpui_release`; Elf builds without it.
-
-## WL-DEBUG
-
-- Running a gpui-go app with `WAYLAND_DEBUG=client` (libwayland's protocol log) crashes inside the purego call to `wl_proxy_marshal_array_flags` at the first registry Bind (internal/linux/wl/proxy.go, `marshal`). Likely the debug logger walks the `wl_argument` array against the interface signature and reads the new_id/interface args differently than the purego layout supplies them. Seen 2026-12-01 from Elf while debugging popup input regions on Hyprland 0.56. Workaround: debug with `WAYLAND_DEBUG=server` on a nested compositor, or without the env var.
 
 ## FRAME-PACING
 
@@ -89,7 +84,7 @@ github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line c
 
 ## CI-BILLING
 
-GitHub Actions refuses to start the ci workflow's jobs on megascan/gpui-go: ubuntu and windows report "recent account payments have failed or your spending limit needs to be increased", macos-14 reports "The configuration 'macos-14-arm64-us-xl' is not supported". Every run on feat/port is cancelled after a few seconds, so the macOS and Windows compile checks have never run. Owner action: fix billing / the spending limit, then re-run the workflow on the draft PR.
+Billing and runner configuration blocked the feat/port jobs in November 2026. The [December 11 CI run](https://github.com/megascan/gpui-go/actions/runs/48789043407) reached the Go test step on Ubuntu, macOS and Windows, with failures on all three.
 
 ## WIN-REAL
 
@@ -105,7 +100,7 @@ From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache
 
 ## WINE-TEST
 
-With CI down, Windows tests run locally under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows once CI-BILLING is fixed, then drop this entry):
+The original local Windows checks ran under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows, then drop this entry):
 - `.` TestEntityMap_LeakBacktraceFormat: the binary is cross-built on Linux, so frame paths are `/home/...` while Wine's cwd is `Z:\...`; `filepath.Rel` fails and the path stays absolute. A native Windows build records `C:/...` paths and passes.
 - `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: Wine's `IDWriteFontSet::GetMatchingFonts` returns E_NOTIMPL and Consolas / Segoe UI are not installed, so font selection fails.
 - `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: Wine's uiautomationcore stubs `get_ControlViewWalker`, `get_CurrentHasKeyboardFocus` and `ElementFromPoint` (E_NOTIMPL).
@@ -842,7 +837,6 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-platform
 
-- `platform/windows/platform.go` `scapScreenSources` returns a stub error (`"screen capture sources are not available yet"`) instead of wiring up the root `ScapScreenSources(executor)` glue.
 - `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
 - `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
 - `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
@@ -876,14 +870,13 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 - `IDataObject` / `IDropTargetHelper` wrappers live in `window.go`; M4-ci-windows may move them to `internal/win`.
 
 ## PENDING-REAL-OS-TESTS
-M4-ci-macos, M4-ci-windows, M4-exit not run: GitHub Actions blocked by account billing (2026-11-24). macOS/iOS/Windows verified only by cross vet + `go test -c`; Windows also under Wine (see WINE-TEST). Resume: fix billing or provide Mac/Windows hosts, re-run CI on feat/port, then the three stages.
+M4-ci-macos, M4-ci-windows and M4-exit are still pending. Hosted macOS and Windows test suites have run and report failures (see [CI-BILLING](#ci-billing)). Interactive macOS checks and runs on an iOS simulator, device or web browser are still pending. Windows has been tested on Windows 11 x64 (see [WIN-REAL](#win-real)) and under Wine (see [WINE-TEST](#wine-test)).
 
 ## SEC-PLAUSIBLE (security sweep round 1, code fixes landed; needs real Windows/macOS host confirmation)
 SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windows UNC/device/URL blocks + macOS `OpenWithSystem` checks via `internal/urlcheck`), SEC-042 (`LOAD_LIBRARY_SEARCH_SYSTEM32`), SEC-043 (UIA COM `defer recover()`), and SEC-088 (Windows clipboard image decode budget) are implemented and unit/WASM/Wine-verified. Post-fix real-host verification (Procmon/Responder + live UIA client + macOS/iOS OpenURL) remains tracked in `docs/port/OWNER-CHECKS.md`.
 
 ## SEC-FOLLOWUP (security sweep round 1 and 2 fixes)
 - **Text layout perf:** harness TestS03_07 went from 3.95 s to 7.9 s after the gotext panic-recovery changes (shape.go/font.go defers). The integration rerun measured 3.82 s (machine under gate load earlier). Re-measure on a quiet machine; if the regression is real, move the recover out of the per-glyph `charmap` path.
-- **NOTICE gaps (SEC-041 partial):** licence texts for taffy, lyon and accesskit are still missing. scap's licence has a non-standard clause and the xkbcommon-rs attribution is unclear: owner decision needed.
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
 - **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.

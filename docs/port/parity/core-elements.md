@@ -641,6 +641,7 @@ Go target: `elements_uniform_list.go` (package `gpui`), tests in `elements_unifo
 
 | Id | Deviation | Upstream | Reason |
 |---|---|---|---|
+| D-MEDIA-A11Y | `Img` and `Svg` implement `ElementA11y`. A nonempty label supplies `RoleImage` by default. Explicit roles and node properties are supported, and unlabeled decorative images stay out of the accessibility tree. | `gpui/src/elements/img.rs:261`, `gpui/src/elements/svg.rs:88` | Expose meaningful image labels and actions to assistive technology. |
 | D-ANIMEXT | `AnimationExt`, a blanket extension trait over every `IntoElement`, is three free generic functions `WithAnimation(e, id, animation, animator)`, `WithAnimations`, `WithSpring`; `WithSpring`'s animator takes the resolved output type `O` (inferred from the closure) | `gpui/src/elements/animation.rs:95-170` | Go cannot add methods to every element type; mirrors D-TASKEXT / D-GLOBAL |
 | D-UNIFORMTRACK | `UniformList::track_scroll` is `TrackUniformListScroll`, because `TrackScroll` is a `StatefulInteractive` mixin method and an embedder may not declare a mixin method name (paritycheck -lint) | `gpui/src/elements/uniform_list.rs:678` | mixin shadowing rule, api-contracts 3 |
 | D-UNIFORMHANDLE | `UniformListScrollHandle`'s tuple field `.0` (`Rc<RefCell<UniformListScrollState>>`) is the exported field `State *UniformListScrollState`; the zero handle has no state, so `Default` is `NewUniformListScrollHandle()` | `gpui/src/elements/uniform_list.rs:80` | Go has no tuple fields; `ScrollHandle`'s zero value is not usable either |

@@ -24,10 +24,24 @@ type Todos struct {
 	window gpui.Option[gpui.AnyWindowHandle]
 }
 
+// Drop releases every owned todo handle.
+func (t *Todos) Drop(_ *gpui.App) {
+	for _, todo := range t.items {
+		todo.Release()
+	}
+	t.items = nil
+}
+
 // TodoWindow is the view of the todos window.
 type TodoWindow struct {
 	todos             gpui.Entity[Todos]
 	todosSubscription gpui.Subscription
+}
+
+// Drop releases the todos handle and unsubscribes from updates.
+func (w *TodoWindow) Drop(_ *gpui.App) {
+	w.todosSubscription.Unsubscribe()
+	w.todos.Release()
 }
 
 // Render renders the todos.
@@ -253,16 +267,14 @@ func main() {
 					window: gpui.None[gpui.AnyWindowHandle](),
 				}
 			})
-			windowClosedSubscription := func() gpui.Subscription {
-				todos := todos.Clone()
-				return cx.OnWindowClosed(func(cx *gpui.App, windowID gpui.WindowID) {
-					todos.Update(cx, func(todos *Todos, _ *gpui.Context[Todos]) {
-						if window, ok := todos.window.Get(); ok && window.WindowID() == windowID {
-							todos.window = gpui.None[gpui.AnyWindowHandle]()
-						}
-					})
+			weakTodos := todos.Downgrade()
+			windowClosedSubscription := cx.OnWindowClosed(func(cx *gpui.App, windowID gpui.WindowID) {
+				_ = weakTodos.Update(cx, func(todos *Todos, _ *gpui.Context[Todos]) {
+					if window, ok := todos.window.Get(); ok && window.WindowID() == windowID {
+						todos.window = gpui.None[gpui.AnyWindowHandle]()
+					}
 				})
-			}()
+			})
 
 			commands := make(chan string, 1024)
 			go func() {
@@ -277,6 +289,7 @@ func main() {
 			fmt.Println(usage)
 			cx.Spawn[struct{}](func(cx *gpui.AsyncApp) (struct{}, error) {
 				defer windowClosedSubscription.Unsubscribe()
+				defer todos.Release()
 				for {
 					if _, err := cx.BackgroundExecutor().Timer(25 * time.Millisecond).Await(cx); err != nil {
 						return struct{}{}, err
