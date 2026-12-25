@@ -233,3 +233,101 @@ func TestSecurity_SEC088_DecodeImageWithinLimits(t *testing.T) {
 		t.Fatalf("DecodeImageWithinLimits(1x1 PNG) = %v, %v", img, err)
 	}
 }
+
+func securityTiffDeflateGray16Strips(width, height, rowsPerStrip, samplesPerPixel uint32, stripPayload []byte, varyCounts bool) []byte {
+	var z bytes.Buffer
+	zw, _ := zlib.NewWriterLevel(&z, zlib.BestCompression)
+	_, _ = zw.Write(stripPayload)
+	_ = zw.Close()
+	zdata := z.Bytes()
+	strips := (height + rowsPerStrip - 1) / rowsPerStrip
+	type entry struct {
+		tag, typ uint16
+		count    uint32
+		val      uint32
+	}
+	entries := []entry{
+		{256, 4, 1, width},
+		{257, 4, 1, height},
+		{258, 3, 1, 16},
+		{259, 3, 1, 8},
+		{262, 3, 1, 1},
+		{273, 4, strips, 0},
+		{277, 3, 1, samplesPerPixel},
+		{278, 4, 1, rowsPerStrip},
+		{279, 4, strips, 0},
+	}
+	offsetsAt := uint32(8 + 2 + len(entries)*12 + 4)
+	countsAt := offsetsAt + 4*strips
+	dataAt := countsAt + 4*strips
+	if strips == 1 {
+		dataAt = offsetsAt
+	}
+	var b bytes.Buffer
+	b.WriteString("II")
+	_ = binary.Write(&b, binary.LittleEndian, uint16(42))
+	_ = binary.Write(&b, binary.LittleEndian, uint32(8))
+	_ = binary.Write(&b, binary.LittleEndian, uint16(len(entries)))
+	for _, e := range entries {
+		switch e.tag {
+		case 273:
+			if strips == 1 {
+				e.val = dataAt
+			} else {
+				e.val = offsetsAt
+			}
+		case 279:
+			if strips == 1 {
+				e.val = uint32(len(zdata))
+			} else {
+				e.val = countsAt
+			}
+		}
+		_ = binary.Write(&b, binary.LittleEndian, e.tag)
+		_ = binary.Write(&b, binary.LittleEndian, e.typ)
+		_ = binary.Write(&b, binary.LittleEndian, e.count)
+		if e.typ == 3 {
+			_ = binary.Write(&b, binary.LittleEndian, uint16(e.val))
+			_ = binary.Write(&b, binary.LittleEndian, uint16(0))
+		} else {
+			_ = binary.Write(&b, binary.LittleEndian, e.val)
+		}
+	}
+	_ = binary.Write(&b, binary.LittleEndian, uint32(0))
+	if strips > 1 {
+		for range strips {
+			_ = binary.Write(&b, binary.LittleEndian, dataAt)
+		}
+		for i := range strips {
+			c := uint32(len(zdata))
+			if varyCounts {
+				c += i
+			}
+			_ = binary.Write(&b, binary.LittleEndian, c)
+		}
+	}
+	b.Write(zdata)
+	if varyCounts && strips > 1 {
+		b.Write(make([]byte, strips))
+	}
+	return b.Bytes()
+}
+
+func TestSecurity_TiffCumulativeDecompressionCap(t *testing.T) {
+	crafted := securityTiffDeflateGray16Strips(16384, 600, 1, 64, make([]byte, 16384*128), true)
+	if len(crafted) >= 16<<10 {
+		t.Fatalf("crafted TIFF size = %d, want < 16 KiB", len(crafted))
+	}
+	_, err := DecodeImageWithinLimits(crafted, ImageFormatTiff)
+	securityExpectLimit(t, "16384x600 Deflate Gray16 TIFF with SamplesPerPixel=64 and 600 varying-count 2 MiB strips", err)
+
+	oversizedDeclared := securityTiffDeflateGray16Strips(16384, 32768, 16383, 1, make([]byte, 64), false)
+	_, err = DecodeImageWithinLimits(oversizedDeclared, ImageFormatTiff)
+	securityExpectLimit(t, "16384x32768 Deflate Gray16 TIFF exceeding 1 GiB declared total", err)
+
+	valid := securityTiffDeflateGray16Strips(1, 1, 1, 1, []byte{0x12, 0x34}, false)
+	img, err := DecodeImageWithinLimits(valid, ImageFormatTiff)
+	if err != nil || img.Bounds().Dx() != 1 || img.Bounds().Dy() != 1 {
+		t.Fatalf("DecodeImageWithinLimits(1x1 Deflate Gray16 TIFF) = %v, %v", img, err)
+	}
+}
