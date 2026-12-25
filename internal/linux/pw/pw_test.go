@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 	"unsafe"
@@ -148,6 +149,30 @@ func TestPw_StreamConnectsToDaemon(t *testing.T) {
 	if os.Getenv("GPUI_TEST_DISPLAY") != "1" {
 		t.Skip("needs a PipeWire daemon; set GPUI_TEST_DISPLAY=1")
 	}
+	remote := os.Getenv("PIPEWIRE_REMOTE")
+	if remote == "" {
+		remote = "pipewire-0"
+	}
+	if !filepath.IsAbs(remote) {
+		runtimeDir := os.Getenv("PIPEWIRE_RUNTIME_DIR")
+		if runtimeDir == "" {
+			runtimeDir = os.Getenv("XDG_RUNTIME_DIR")
+		}
+		if runtimeDir == "" {
+			t.Skip("needs a PipeWire runtime directory")
+		}
+		remote = filepath.Join(runtimeDir, remote)
+	}
+	socket, err := os.Stat(remote)
+	if os.IsNotExist(err) {
+		t.Skipf("needs a PipeWire daemon socket at %s", remote)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if socket.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("PipeWire endpoint is not a socket: %s", remote)
+	}
 	if err := Init(); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +183,7 @@ func TestPw_StreamConnectsToDaemon(t *testing.T) {
 	defer ml.Destroy()
 	ctx, err := NewContext(ml.Loop())
 	if err != nil {
-		t.Skipf("no PipeWire context/daemon: %v", err)
+		t.Skipf("PipeWire context unavailable: %v", err)
 	}
 	defer ctx.Destroy()
 	core, err := ctx.Connect(nil)
