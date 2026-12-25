@@ -837,7 +837,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-platform
 
-- `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
+- Resolved: `PromptForPaths` / `PromptForNewPath` now return `showDialog`'s `*scheduler.OneshotReceiver` directly without `forwardDialog`, using `OneshotSender.Cancellation()`.
 - `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
 - `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
 
@@ -849,7 +849,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-shell
 
-- `dialog.go`: `scheduler.OneshotSender` has no `cancellation()` future and `OneshotReceiver.Close` does not wake the sender, so `showDialog` returns a local `DialogReceiver[T]` whose `Close` fires a cancellation signal the dialog task selects on. Replace with `OneshotSender.Cancellation()` once `scheduler` has it.
+- Resolved: `dialog.go` now returns `*scheduler.OneshotReceiver[scheduler.Result[T]]` directly from `showDialog` and selects on `OneshotSender.Cancellation()` (removed `DialogReceiver` and `dialogResultState`).
 - `dialog.go`: `futures::lock::Mutex` is a local `dialogMutex` (`tryLock`, cancellable lock future, `whenIdle` future). Unlock wakes every waiter (they re-race) rather than futures' single waiter hand-off.
 - `dialog.go`: the `"windows-native-dialog"` thread is a native thread from `win32.CreateThread` with a `NewCallback` start routine (lint forbids `runtime.LockOSThread` outside package `platform`); the thread is unnamed. The thread-local `CANCELLATION` slot is a `sync.Map` keyed by `GetCurrentThreadId`.
 - `dialog.go`: `CancellationTimer`'s error uses `xwin.GetLastError()` after `win32.SetTimer`, which discards the call's own error value.
@@ -862,7 +862,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-window
 
-- `window.go` `Prompt`: `scheduler` has no `OneshotSender.Cancellation()` future, so the select against `done_tx.cancellation()` polls `doneTx.IsCanceled()` only when the dialog future wakes the task; dropping the receiver does not close an open task dialog until it returns.
+- Resolved: `window.go` `Prompt` now selects on `doneTx.Cancellation()` and calls `dialog.Close()` when the receiver is dropped, cancelling an open task dialog immediately.
 - `window.go`: `GWLP_USERDATA` holds an id into a package registry of `weak.Pointer[WindowsWindowInner]` (upstream stores a boxed `Weak`); `CreateWindowExW`'s `lpParam` is an id into a create-context map, so no Go pointer passes through native memory.
 - `window.go`: `TASKDIALOGCONFIG` / `TASKDIALOG_BUTTON` (`pack(1)`) are laid out by hand in byte slices with 64-bit offsets; amd64 and arm64 only.
 - `window.go`: `SetWindowCompositionAttribute` is resolved with a `LazySystemDLL` proc instead of `GetModuleHandleA` + `GetProcAddress`; `RtlGetVersion` comes from `x/sys` (no status to check).

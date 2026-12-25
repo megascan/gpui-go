@@ -180,87 +180,12 @@ func (c cancellation) isRequested() bool {
 	return c.requested.Load() || (c.ownerClosed != nil && c.ownerClosed.Load())
 }
 
-type dialogResultState[T any] struct {
-	mu          sync.Mutex
-	canceled    bool
-	cancelWaker scheduler.Waker
-}
-
-// DialogReceiver is the receiving half of showDialog's result. Close drops it, which cancels the
-// dialog if it is still open.
-type DialogReceiver[T any] struct {
-	rx    *scheduler.OneshotReceiver[scheduler.Result[T]]
-	state *dialogResultState[T]
-}
-
-// Poll resolves to the dialog's result, or to scheduler.ErrCanceled if the task was dropped.
-func (r *DialogReceiver[T]) Poll(cx *scheduler.Context) (scheduler.Result[scheduler.Result[T]], bool) {
-	return r.rx.Poll(cx)
-}
-
-// Recv awaits the dialog's result.
-func (r *DialogReceiver[T]) Recv(cx scheduler.Awaiter) (T, error) {
-	defer r.Close()
-	res := scheduler.Await[scheduler.Result[scheduler.Result[T]]](cx, scheduler.Unowned[scheduler.Result[scheduler.Result[T]]](r))
-	if res.Err != nil {
-		var zero T
-		return zero, res.Err
-	}
-	return res.Value.Value, res.Value.Err
-}
-
-// Close drops the receiver and requests cancellation of the dialog.
-func (r *DialogReceiver[T]) Close() {
-	r.rx.Close()
-	s := r.state
-	s.mu.Lock()
-	if s.canceled {
-		s.mu.Unlock()
-		return
-	}
-	s.canceled = true
-	w := s.cancelWaker
-	s.cancelWaker = nil
-	s.mu.Unlock()
-	if w != nil {
-		w.Wake()
-	}
-}
-
-// Cancel is Close.
-func (r *DialogReceiver[T]) Cancel() {
-	r.Close()
-}
-
-func (s *dialogResultState[T]) cancellationFuture() scheduler.Future[struct{}] {
-	return scheduler.PollFn(func(cx *scheduler.Context) (struct{}, bool) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.canceled {
-			return struct{}{}, true
-		}
-		if s.cancelWaker != nil {
-			s.cancelWaker.Drop()
-		}
-		s.cancelWaker = cx.Waker().Clone()
-		return struct{}{}, false
-	})
-}
-
-func (s *dialogResultState[T]) isCanceled() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.canceled
-}
-
-func showDialog[T any](owner *DialogOwner, executor gpui.ForegroundExecutor, dialog func(HWND) (T, error)) *DialogReceiver[T] {
+func showDialog[T any](owner *DialogOwner, executor gpui.ForegroundExecutor, dialog func(HWND) (T, error)) *scheduler.OneshotReceiver[scheduler.Result[T]] {
 	sender, receiver := scheduler.Oneshot[scheduler.Result[T]]()
-	state := &dialogResultState[T]{}
-	result := &DialogReceiver[T]{rx: receiver, state: state}
 	c := newCancellation(owner)
 	if c.isRequested() {
 		_ = sender.Send(scheduler.Result[T]{Err: errors.New("dialog owner has closed")})
-		return result
+		return receiver
 	}
 	var hwnd gpui.Option[SafeHwnd]
 	if owner != nil {
@@ -272,13 +197,13 @@ func showDialog[T any](owner *DialogOwner, executor gpui.ForegroundExecutor, dia
 		if owner != nil {
 			won := scheduler.Select(s,
 				scheduler.Case[*dialogGuard](owner.serialization.lock(), func(g *dialogGuard) { serialization = g }),
-				scheduler.Case(state.cancellationFuture(), nil),
+				scheduler.Case(sender.Cancellation(), nil),
 			)
 			if won == 1 {
 				return struct{}{}, nil
 			}
 		}
-		if state.isCanceled() || c.isRequested() {
+		if sender.IsCanceled() || c.isRequested() {
 			serialization.Close()
 			return struct{}{}, nil
 		}
@@ -320,7 +245,7 @@ func showDialog[T any](owner *DialogOwner, executor gpui.ForegroundExecutor, dia
 		var res scheduler.Result[scheduler.Result[T]]
 		won := scheduler.Select(s,
 			scheduler.Case(scheduler.Unowned[scheduler.Result[scheduler.Result[T]]](resultReceiver), func(r scheduler.Result[scheduler.Result[T]]) { res = r }),
-			scheduler.Case(state.cancellationFuture(), nil),
+			scheduler.Case(sender.Cancellation(), nil),
 		)
 		if won == 1 {
 			c.requested.Store(true)
@@ -336,7 +261,7 @@ func showDialog[T any](owner *DialogOwner, executor gpui.ForegroundExecutor, dia
 		}
 		return struct{}{}, nil
 	}).Detach()
-	return result
+	return receiver
 }
 
 type apartment struct{}

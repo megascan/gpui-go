@@ -739,12 +739,16 @@ func (w *WindowsWindow) TakeInputHandler() *gpui.PlatformInputHandler {
 
 // Prompt shows a task dialog and resolves to the index of the clicked answer.
 func (w *WindowsWindow) Prompt(level gpui.PromptLevel, msg string, detail gpui.Option[string], answers []gpui.PromptButton) *scheduler.OneshotReceiver[int] {
-	doneTx, doneRx := scheduler.Oneshot[int]()
 	answers = slices.Clone(answers)
-	dialog := showDialog(w.inner.dialogOwner, w.inner.executor, func(handle HWND) (gpui.Option[int], error) {
+	return promptDialog(w.inner.dialogOwner, w.inner.executor, func(handle HWND) (gpui.Option[int], error) {
 		return showTaskDialog(handle, level, msg, detail, answers)
 	})
-	w.inner.executor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+}
+
+func promptDialog(owner *DialogOwner, executor gpui.ForegroundExecutor, show func(HWND) (gpui.Option[int], error)) *scheduler.OneshotReceiver[int] {
+	doneTx, doneRx := scheduler.Oneshot[int]()
+	dialog := showDialog(owner, executor, show)
+	executor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
 		defer doneTx.Close()
 		var clicked gpui.Option[int]
 		var dialogErr error
@@ -756,11 +760,10 @@ func (w *WindowsWindow) Prompt(level gpui.PromptLevel, msg string, detail gpui.O
 				}
 				clicked, dialogErr = r.Value.Value, r.Value.Err
 			}),
-			scheduler.Case(scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
-				return struct{}{}, doneTx.IsCanceled()
-			}), nil),
+			scheduler.Case(doneTx.Cancellation(), nil),
 		)
 		if won != 0 {
+			dialog.Close()
 			return struct{}{}, nil
 		}
 		if dialogErr != nil {
