@@ -396,19 +396,108 @@ const (
 	NavigationDirectionForward
 )
 
+// MouseButtons is a bitmask of simultaneously pressed mouse buttons.
+type MouseButtons uint8
+
+const (
+	// MouseButtonsNone indicates no mouse buttons are pressed.
+	MouseButtonsNone MouseButtons = 0
+	// MouseButtonsLeft is the bit for MouseButtonLeft.
+	MouseButtonsLeft MouseButtons = 1 << MouseButtonLeft
+	// MouseButtonsRight is the bit for MouseButtonRight.
+	MouseButtonsRight MouseButtons = 1 << MouseButtonRight
+	// MouseButtonsMiddle is the bit for MouseButtonMiddle.
+	MouseButtonsMiddle MouseButtons = 1 << MouseButtonMiddle
+	// MouseButtonsNavigateBack is the bit for MouseButtonNavigateBack.
+	MouseButtonsNavigateBack MouseButtons = 1 << MouseButtonNavigateBack
+	// MouseButtonsNavigateForward is the bit for MouseButtonNavigateForward.
+	MouseButtonsNavigateForward MouseButtons = 1 << MouseButtonNavigateForward
+)
+
+// Bit returns the MouseButtons bit corresponding to b.
+func (b MouseButton) Bit() MouseButtons {
+	if b > MouseButtonNavigateForward {
+		return MouseButtonsNone
+	}
+	return MouseButtons(1 << b)
+}
+
+// MouseButtonsFromButton returns the single-button bitmask for button.
+func MouseButtonsFromButton(button MouseButton) MouseButtons {
+	return button.Bit()
+}
+
+// Contains reports whether button is set in m.
+func (m MouseButtons) Contains(button MouseButton) bool {
+	return m&button.Bit() != 0
+}
+
+// ContainsAll reports whether every button bit in other is set in m.
+func (m MouseButtons) ContainsAll(other MouseButtons) bool {
+	return m&other == other
+}
+
+// Any reports whether at least one mouse button is pressed.
+func (m MouseButtons) Any() bool {
+	return m != 0
+}
+
+// With returns m with button's bit set.
+func (m MouseButtons) With(button MouseButton) MouseButtons {
+	return m | button.Bit()
+}
+
+// Without returns m with button's bit cleared.
+func (m MouseButtons) Without(button MouseButton) MouseButtons {
+	return m &^ button.Bit()
+}
+
+// Primary returns the highest-priority pressed button in m (Left, Right, Middle,
+// NavigateBack, NavigateForward), or None if no buttons are pressed.
+func (m MouseButtons) Primary() Option[MouseButton] {
+	switch {
+	case m&MouseButtonsLeft != 0:
+		return Some(MouseButtonLeft)
+	case m&MouseButtonsRight != 0:
+		return Some(MouseButtonRight)
+	case m&MouseButtonsMiddle != 0:
+		return Some(MouseButtonMiddle)
+	case m&MouseButtonsNavigateBack != 0:
+		return Some(MouseButtonNavigateBack)
+	case m&MouseButtonsNavigateForward != 0:
+		return Some(MouseButtonNavigateForward)
+	default:
+		return None[MouseButton]()
+	}
+}
+
 // MouseMoveEvent is a mouse move event from the platform.
 type MouseMoveEvent struct {
 	// Position is the position of the mouse on the window.
 	Position Point[Pixels]
-	// PressedButton is the mouse button that is pressed, if any.
+	// PressedButton is the primary mouse button that is pressed, if any.
 	PressedButton Option[MouseButton]
+	// PressedButtons is the bitmask of all mouse buttons simultaneously held down.
+	PressedButtons MouseButtons
 	// Modifiers are the modifiers held down when the mouse was moved.
 	Modifiers Modifiers
 }
 
 // Dragging reports whether the left mouse button is held down.
 func (e MouseMoveEvent) Dragging() bool {
-	return e.PressedButton == Some(MouseButtonLeft)
+	return e.PressedButton == Some(MouseButtonLeft) || e.PressedButtons.Contains(MouseButtonLeft)
+}
+
+// IsButtonPressed reports whether button is held down during this move event, checking both
+// PressedButtons and PressedButton for backward compatibility.
+func (e MouseMoveEvent) IsButtonPressed(button MouseButton) bool {
+	if e.PressedButtons.Contains(button) {
+		return true
+	}
+	if pressed, ok := e.PressedButton.Get(); ok {
+		return pressed == button
+	}
+	return false
 }
 
 // ScrollEvent is one step of scrolling from a mouse wheel, trackpad or touch pan. It embeds
@@ -477,6 +566,18 @@ type PinchEvent struct {
 	Delta float32
 	Modifiers
 	// Phase is the phase of the pinch gesture.
+	Phase TouchPhase
+}
+
+// RotateEvent is a rotation gesture event from the platform (such as a trackpad two-finger twist).
+// It embeds its modifiers like PinchEvent and ScrollEvent.
+type RotateEvent struct {
+	// Position is the position of the rotation gesture center on the window.
+	Position Point[Pixels]
+	// Delta is the clockwise rotation delta in degrees (positive is clockwise).
+	Delta float32
+	Modifiers
+	// Phase is the phase of the rotation gesture.
 	Phase TouchPhase
 }
 
@@ -651,6 +752,8 @@ func platformInputMouseEvent(input PlatformInput) any {
 	case ScrollEvent:
 		return &e
 	case PinchEvent:
+		return &e
+	case RotateEvent:
 		return &e
 	case LongPressEvent:
 		return &e
@@ -827,6 +930,23 @@ func (PinchEvent) sealedInputEvent() {}
 func (PinchEvent) isMouseEvent() {}
 
 func (PinchEvent) isGestureEvent() {}
+
+func (RotateEvent) isPlatformInput() {}
+
+// KindName returns "rotate".
+func (RotateEvent) KindName() string { return "rotate" }
+
+// TouchEvent returns false: the input is not a touch event.
+func (RotateEvent) TouchEvent() (TouchEvent, bool) { return TouchEvent{}, false }
+
+// ToPlatformInput returns e as a PlatformInput.
+func (e RotateEvent) ToPlatformInput() PlatformInput { return e }
+
+func (RotateEvent) sealedInputEvent() {}
+
+func (RotateEvent) isMouseEvent() {}
+
+func (RotateEvent) isGestureEvent() {}
 
 func (LongPressEvent) isPlatformInput() {}
 

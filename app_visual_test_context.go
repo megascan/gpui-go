@@ -234,10 +234,15 @@ func (cx *VisualTestAppContext) SimulateInput(window AnyWindowHandle, input stri
 
 // SimulateMouseMove simulates a mouse move event.
 func (cx *VisualTestAppContext) SimulateMouseMove(window AnyWindowHandle, position Point[Pixels], button Option[MouseButton], modifiers Modifiers) {
+	var buttons MouseButtons
+	if b, ok := button.Get(); ok {
+		buttons = b.Bit()
+	}
 	cx.SimulateEvent(window, MouseMoveEvent{
-		Position:      position,
-		Modifiers:     modifiers,
-		PressedButton: button,
+		Position:       position,
+		Modifiers:      modifiers,
+		PressedButton:  button,
+		PressedButtons: buttons,
 	})
 }
 

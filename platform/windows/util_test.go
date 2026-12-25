@@ -127,13 +127,9 @@ func TestWithDllLibrary_RefusesPlantedDLL(t *testing.T) {
 		t.Fatalf("withDllLibrary(%q) succeeded from planted CWD/PATH", plantedName)
 	}
 
-	namePtr, err := xwin.BytePtrFromString(plantedName)
+	handle, err := xwin.LoadLibrary(plantedName)
 	if err != nil {
-		t.Fatal(err)
-	}
-	handle, err := win32.LoadLibraryA(namePtr)
-	if err != nil {
-		t.Fatalf("control LoadLibraryA(%q) from planted CWD/PATH failed: %v", plantedName, err)
+		t.Fatalf("control LoadLibrary(%q) from planted CWD/PATH failed: %v", plantedName, err)
 	}
 	if err := xwin.FreeLibrary(handle); err != nil {
 		t.Fatal(err)
