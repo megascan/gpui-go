@@ -70,6 +70,50 @@
         "Handles the error returned by cx.OpenWindow instead of discarding it",
         "Mentions LEAK_BACKTRACE=1 for finding allocation sites"
       ]
+    },
+    {
+      "id": 5,
+      "eval_name": "settings-view-ui-widgets",
+      "prompt": "Build a gpui-go desktop settings view with collapsible/sticky sections: a reduced-motion toggle switch, an auto-save checkbox, a min/max speed range slider (0..100, step 1), a Save button with a keyboard-shortcut tooltip ('Ctrl+S'), and a scrollbar attached to the scrollable container. Use gpui-go's built-in widget packages rather than hand-rolling the controls, and include proper Drop cleanup.",
+      "expected_output": "A Settings view using github.com/megascan/gpui-go/ui (ui.Switch, ui.Checkbox, ui.Button, ui.WithTooltip with ui.TooltipShortcut, ui.Scrollbar with ui.ScrollbarHandle and ui.ScrollableHandle), github.com/megascan/gpui-go/slider (slider.New with slider.NewHandle() and slider.Model), and github.com/megascan/gpui-go/sticky (sticky.New with sticky.NewHandle() and opaque section headers). Drop calls slider.Handle.Release() and any owned focus handles.",
+      "files": [],
+      "expectations": [
+        "Uses github.com/megascan/gpui-go/ui primitives (ui.Button, ui.Checkbox, ui.Switch, ui.WithTooltip with ui.TooltipShortcut, ui.Scrollbar) instead of hand-rolling controls from raw divs",
+        "Uses github.com/megascan/gpui-go/slider with a stored slider.Handle created via slider.NewHandle(), sorted Values, and slider.Model",
+        "Uses github.com/megascan/gpui-go/sticky with a stored sticky.Handle created via sticky.NewHandle() and gives section headers an opaque background",
+        "Uses ui.NewScrollbarHandle() and binds ui.Scrollbar with a Scrollable adapter (e.g. ui.ScrollableHandle(stickyHandle.Scroll()))",
+        "Updates view state from slider/control callbacks via WeakEntity (not cx.Processor) and calls cx.Notify()",
+        "Implements Drop(cx *gpui.App) that calls slider.Handle.Release() (and releases any explicit FocusHandle fields)"
+      ]
+    },
+    {
+      "id": 6,
+      "eval_name": "modal-focus-trap-listener-value",
+      "prompt": "In gpui-go, build a modal confirmation dialog that traps Tab/Shift-Tab focus while open, auto-focuses the Cancel button on open, restores focus to the trigger button when closed, sets the modal ARIA attribute, and handles an Escape/Confirm action on the dialog element without writing a custom listener adapter wrapper.",
+      "expected_output": "A view that renders the modal container with .ID(...), .AriaModal(true), and .FocusTrapOptions(gpui.FocusTrapOptions{Active: true, AutoFocus: true, RestoreFocus: true, InitialFocus: gpui.Some(cancelFocus)}), and wires element .OnAction handlers using cx.ListenerValue with by-value action methods instead of a manual adapter.",
+      "files": [],
+      "expectations": [
+        "Uses .FocusTrapOptions(gpui.FocusTrapOptions{Active: ..., AutoFocus: true, RestoreFocus: true, InitialFocus: gpui.Some(...)}) on a stateful element (after .ID(...))",
+        "Sets .AriaModal(true) on the modal container",
+        "Wires element .OnAction handlers with cx.ListenerValue (and action methods taking the action by value), with no hand-rolled listener adapter",
+        "Registers the action(s) and binds keys with a matching KeyContext and TrackFocus on the modal",
+        "Releases all created FocusHandle values in Drop(cx *gpui.App)"
+      ]
+    },
+    {
+      "id": 7,
+      "eval_name": "streaming-log-list-tail-follow",
+      "prompt": "Create a gpui-go variable-height streaming log view using gpui.NewList and gpui.ListState that starts following the tail automatically, pauses tail-following when the user scrolls up and resumes when they return to the bottom, provides an estimated row height for accurate first-frame scrollbar sizing, updates counts cleanly when new log lines arrive or an existing line grows during streaming, and cleans up properly in Drop.",
+      "expected_output": "A view storing gpui.ListState configured with WithEstimatedHeight and SetFollowMode(gpui.FollowModeTail), using SyncCount (or Splice/SpliceFocusable) when appending lines and RemeasureItems when an existing line grows, pairing with ui.Scrollbar via ui.ScrollableList if a scrollbar is shown, and calling state.Release() in Drop(cx *gpui.App).",
+      "files": [],
+      "expectations": [
+        "Uses gpui.NewList with a stored gpui.ListState inside a bounded-height container (e.g. Flex1() in a flex column)",
+        "Enables tail-following with SetFollowMode(gpui.FollowModeTail) (and optionally mentions PauseFollowingTail / IsFollowingTail)",
+        "Configures initial height hints with WithEstimatedHeight (or WithUniformItemHeight)",
+        "Updates the list using SyncCount (or Splice / SpliceFocusable) when items are added and RemeasureItems (or Remeasure) when an existing item's content grows",
+        "Calls ListState.Release() in Drop(cx *gpui.App)",
+        "Does not use cx.Processor in the list render callback (uses a render-time snapshot or WeakEntity)"
+      ]
     }
   ]
 }

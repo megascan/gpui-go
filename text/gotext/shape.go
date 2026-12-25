@@ -190,6 +190,7 @@ type fontSystem struct {
 	runes             []rune
 	offsets           []int
 	features          []harfbuzz.Feature
+	scriptsScratch    []language.Script
 	shapeFallbackHook func(startRun, endRun int)
 }
 
@@ -654,7 +655,7 @@ func collectMissingRunes(line string, endRun int, missing []int) []rune {
 }
 
 func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList, startRun, endRun int, spanRTL bool) []shapeGlyph {
-	var scripts []language.Script
+	scripts := fs.scriptsScratch[:0]
 	run := line[startRun:endRun]
 	if !isASCIIString(run) {
 		for _, c := range run {
@@ -667,6 +668,7 @@ func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList,
 			}
 		}
 	}
+	fs.scriptsScratch = scripts
 	a := list.getSpan(startRun)
 	keys := fs.getFontMatches(a)
 	iter := newFontFallbackIter(fs, keys, a.family, scripts)

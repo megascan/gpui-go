@@ -757,7 +757,7 @@ func computeRunSpans(text string, runOffset, runLen int, primary gpui.FontID, fa
 	if runEnd <= runOffset {
 		return spans
 	}
-	if len(fallbackChain) == 0 {
+	if len(fallbackChain) == 0 || isASCIIString(text[runOffset:runEnd]) {
 		return append(spans, runSpan{start: runOffset, end: runEnd, slot: -1, fontID: primary})
 	}
 	runText := text[runOffset:runEnd]
@@ -838,6 +838,8 @@ func checkIsKnownEmojiFont(postScriptName string) bool {
 	return postScriptName == "NotoColorEmoji"
 }
 
+const maxPendingGlyphImages = 256
+
 func (s *cosmicTextSystemState) rasterBounds(params gpui.RenderGlyphParams) (gpui.Bounds[gpui.DevicePixels], error) {
 	image, err := s.renderGlyphImage(params)
 	if err != nil {
@@ -848,6 +850,9 @@ func (s *cosmicTextSystemState) rasterBounds(params gpui.RenderGlyphParams) (gpu
 		gpui.NewSize(gpui.DevicePixels(image.placement.Width), gpui.DevicePixels(image.placement.Height)),
 	)
 	if !bounds.IsZero() {
+		if len(s.pendingGlyphImages) >= maxPendingGlyphImages {
+			clear(s.pendingGlyphImages)
+		}
 		s.pendingGlyphImages[params] = image
 	}
 	return bounds, nil
