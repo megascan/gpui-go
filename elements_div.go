@@ -243,6 +243,26 @@ func (i *Interactivity) CapturePinch(listener func(event *PinchEvent, window *Wi
 	})
 }
 
+// OnRotate binds listener to rotation gesture events during the bubble phase.
+func (i *Interactivity) OnRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
+	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
+			listener(event, window, cx)
+		}
+	})
+}
+
+// CaptureRotate binds listener to rotation gesture events during the capture phase.
+func (i *Interactivity) CaptureRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
+	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
+		if phase == DispatchPhaseCapture {
+			listener(event, window, cx)
+		} else {
+			cx.Propagate()
+		}
+	})
+}
+
 // CaptureAction binds listener to dispatches of action type A during the capture phase.
 func (i *Interactivity) CaptureAction[A Action](listener func(action A, window *Window, cx *App)) {
 	i.actionListeners = append(i.actionListeners, actionListenerEntry{
@@ -514,6 +534,10 @@ func (i *Interactivity) hasPinchListeners() bool {
 	return len(i.pinchListeners) != 0
 }
 
+func (i *Interactivity) hasRotateListeners() bool {
+	return len(i.rotateListeners) != 0
+}
+
 // Group sets the group name other elements' group styles refer to.
 func (m *Interactive[S]) Group(group SharedString) S {
 	m.self.Interactivity().group = Some(group)
@@ -736,6 +760,18 @@ func (m *Interactive[S]) OnBackGesture(listener func(event *BackGestureEvent, wi
 // CapturePinch binds listener to pinch gesture events during the capture phase.
 func (m *Interactive[S]) CapturePinch(listener func(event *PinchEvent, window *Window, cx *App)) S {
 	m.self.Interactivity().CapturePinch(listener)
+	return m.self
+}
+
+// OnRotate binds listener to rotation gesture events during the bubble phase.
+func (m *Interactive[S]) OnRotate(listener func(event *RotateEvent, window *Window, cx *App)) S {
+	m.self.Interactivity().OnRotate(listener)
+	return m.self
+}
+
+// CaptureRotate binds listener to rotation gesture events during the capture phase.
+func (m *Interactive[S]) CaptureRotate(listener func(event *RotateEvent, window *Window, cx *App)) S {
+	m.self.Interactivity().CaptureRotate(listener)
 	return m.self
 }
 
@@ -1194,6 +1230,8 @@ type scrollListener func(event *ScrollEvent, phase DispatchPhase, hitbox *Hitbox
 
 type pinchListener func(event *PinchEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
 
+type rotateListener func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
+
 type backGestureListener func(event *BackGestureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
 
 type clickListener func(event *ClickEvent, window *Window, cx *App)
@@ -1316,6 +1354,8 @@ func (d *Div) WithDynamicPrepaintOrder(orderFn func(window *Window, cx *App) []i
 // DivFrameState is the request-layout state of a Div.
 type DivFrameState struct {
 	childLayoutIDs []LayoutID
+	style          Style
+	hasStyle       bool
 }
 
 // DivInspectorState is the inspector state of a Div.
@@ -1409,6 +1449,7 @@ type Interactivity struct {
 	fileDropExitListeners       []fileDropExitListener
 	scrollListeners             []scrollListener
 	pinchListeners              []pinchListener
+	rotateListeners             []rotateListener
 	backGestureListeners        []backGestureListener
 	keyDownListeners            []keyDownListener
 	keyUpListeners              []keyUpListener

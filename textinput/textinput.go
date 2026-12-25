@@ -124,6 +124,8 @@ type TextInput struct {
 	wrappedLines  []gpui.WrappedLine
 	visLines      []visualLine
 	dmap          displayMap
+	displayText   string
+	displayMask   rune
 	lineText      string
 	hasLayout     bool
 	textBounds    gpui.Bounds[gpui.Pixels]
@@ -432,7 +434,7 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	}
 	ariaVal := t.model.Text()
 	if t.IsMasked() {
-		ariaVal, _ = buildDisplay(ariaVal, t.mask)
+		ariaVal, _ = t.cachedDisplay(ariaVal)
 	}
 	el := gpui.NewDiv().
 		ID(t.id).
@@ -551,10 +553,17 @@ func (t *TextInput) applyA11ySelection(sel a11y.TextSelection, window *gpui.Wind
 }
 
 func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]) {
-	if t.blinking || cx.ReduceMotion() || t.disabled {
-		if cx.ReduceMotion() {
+	if cx.ReduceMotion() || t.disabled || !window.IsWindowActive() || !window.IsVisible() {
+		if t.blinking {
+			t.blinkTask.Cancel()
+			t.blinking = false
+		}
+		if cx.ReduceMotion() || !window.IsWindowActive() || !window.IsVisible() {
 			t.caretOn = true
 		}
+		return
+	}
+	if t.blinking {
 		return
 	}
 	t.blinking = true
@@ -570,7 +579,7 @@ func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]
 			}
 			keep, err := cx.UpdateR(func(window *gpui.Window, cx *gpui.App) bool {
 				keep, err := this.UpdateR(cx, func(t *TextInput, cx *gpui.Context[TextInput]) bool {
-					if t.disabled || !t.focus.IsFocused(window) || cx.ReduceMotion() {
+					if t.disabled || !t.focus.IsFocused(window) || !window.IsWindowActive() || !window.IsVisible() || cx.ReduceMotion() {
 						t.blinking = false
 						t.caretOn = true
 						return false
