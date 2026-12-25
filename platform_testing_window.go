@@ -478,6 +478,18 @@ func (w *TestWindow) Resize(size Size[Pixels]) {
 	w.unlock()
 }
 
+// SetWindowBounds sets the window origin and size without running callbacks.
+func (w *TestWindow) SetWindowBounds(bounds Bounds[Pixels]) {
+	w.lock().bounds = bounds
+	w.unlock()
+}
+
+// MoveWindow sets the window origin without changing its size or running callbacks.
+func (w *TestWindow) MoveWindow(origin Point[Pixels]) {
+	w.lock().bounds.Origin = origin
+	w.unlock()
+}
+
 // ScaleFactor returns the scale factor, 2 by default.
 func (w *TestWindow) ScaleFactor() float32 {
 	defer w.unlock()
