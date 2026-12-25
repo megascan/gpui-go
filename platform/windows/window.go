@@ -611,6 +611,32 @@ func (w *WindowsWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	})
 }
 
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels.
+func (w *WindowsWindow) SetWindowBounds(bounds gpui.Bounds[gpui.Pixels]) {
+	hwnd := w.inner.hwnd
+	deviceBounds := bounds.ToDevicePixels(w.ScaleFactor())
+	rect := calculateWindowRect(deviceBounds, &w.inner.state.borderOffset)
+
+	w.inner.executor.DispatchCallback(func() {
+		if err := win32.SetWindowPos(hwnd, 0, rect.Left, rect.Top, rect.Right-rect.Left, rect.Bottom-rect.Top, win32.SWP_NOZORDER|win32.SWP_NOACTIVATE); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("unable to set window bounds: %w", err))
+		}
+	})
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+func (w *WindowsWindow) MoveWindow(origin gpui.Point[gpui.Pixels]) {
+	hwnd := w.inner.hwnd
+	deviceBounds := gpui.NewBounds(origin, w.Bounds().Size).ToDevicePixels(w.ScaleFactor())
+	rect := calculateWindowRect(deviceBounds, &w.inner.state.borderOffset)
+
+	w.inner.executor.DispatchCallback(func() {
+		if err := win32.SetWindowPos(hwnd, 0, rect.Left, rect.Top, 0, 0, win32.SWP_NOSIZE|win32.SWP_NOZORDER|win32.SWP_NOACTIVATE); err != nil {
+			gpuiutil.LogErr(fmt.Errorf("unable to move window: %w", err))
+		}
+	})
+}
+
 // ScaleFactor returns the window's DPI scale.
 func (w *WindowsWindow) ScaleFactor() float32 {
 	return w.inner.state.scaleFactor

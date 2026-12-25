@@ -1311,6 +1311,35 @@ func (w *X11Window) Resize(size gpui.Size[gpui.Pixels]) {
 	xcbFlush(w.ptr.conn.X)
 }
 
+// SetWindowBounds asks the window manager to move and resize the window to bounds in global logical pixels.
+func (w *X11Window) SetWindowBounds(bounds gpui.Bounds[gpui.Pixels]) {
+	state := w.ptr.state
+	device := bounds.ToDevicePixels(state.scaleFactor)
+	x, y := uint32(int32(device.Origin.X)), uint32(int32(device.Origin.Y))
+	width := uint32(max(int32(device.Size.Width), 1))
+	height := uint32(max(int32(device.Size.Height), 1))
+	if !state.isResizable {
+		fixed := gpui.Some([2]int32{int32(width), int32(height)})
+		logErr(checkReply("X11 change of WM_SIZE_HINTS failed.",
+			xproto.ChangePropertyChecked(w.ptr.conn.X, xproto.PropModeReplace, w.ptr.xWindow, xproto.AtomWmNormalHints, xproto.AtomWmSizeHints, 32, numWmSizeHintsElements, wmSizeHintsNormal(fixed, fixed)).Check()))
+	}
+	const mask = xproto.ConfigWindowX | xproto.ConfigWindowY | xproto.ConfigWindowWidth | xproto.ConfigWindowHeight
+	logErr(checkReply(fmt.Sprintf("X11 ConfigureWindow failed. x: %d, y: %d, width: %d, height: %d", int32(device.Origin.X), int32(device.Origin.Y), width, height),
+		xproto.ConfigureWindowChecked(w.ptr.conn.X, w.ptr.xWindow, mask, []uint32{x, y, width, height}).Check()))
+	xcbFlush(w.ptr.conn.X)
+}
+
+// MoveWindow asks the window manager to move the window origin without changing its size.
+func (w *X11Window) MoveWindow(origin gpui.Point[gpui.Pixels]) {
+	state := w.ptr.state
+	device := gpui.NewBounds(origin, gpui.Size[gpui.Pixels]{}).ToDevicePixels(state.scaleFactor).Origin
+	x, y := uint32(int32(device.X)), uint32(int32(device.Y))
+	const mask = xproto.ConfigWindowX | xproto.ConfigWindowY
+	logErr(checkReply(fmt.Sprintf("X11 ConfigureWindow failed. x: %d, y: %d", int32(device.X), int32(device.Y)),
+		xproto.ConfigureWindowChecked(w.ptr.conn.X, w.ptr.xWindow, mask, []uint32{x, y}).Check()))
+	xcbFlush(w.ptr.conn.X)
+}
+
 // ScaleFactor returns the scale factor.
 func (w *X11Window) ScaleFactor() float32 { return w.ptr.state.scaleFactor }
 
