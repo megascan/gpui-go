@@ -1453,7 +1453,7 @@ func BenchmarkListLayout_OffscreenFocusOutside(b *testing.B) {
 	s := dispatcher.Scheduler()
 	defer s.EndTest()
 	tc := newTestRun(nil, dispatcher, 0)
-	defer tc.teardown()
+	defer func() { tc.teardown(!b.Failed()) }()
 
 	view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[listBenchOffscreenFocusView]) *listBenchOffscreenFocusView {
 		state := NewListState(0, ListAlignmentTop, Px(0.))

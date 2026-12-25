@@ -60,6 +60,12 @@ func (w *HeadlessWindow) ContentSize() gpui.Size[gpui.Pixels] { return w.Bounds(
 // Resize sets the size of the bounds.
 func (w *HeadlessWindow) Resize(size gpui.Size[gpui.Pixels]) { w.state.bounds.Size = size }
 
+// SetWindowBounds sets the origin and size of the bounds.
+func (w *HeadlessWindow) SetWindowBounds(bounds gpui.Bounds[gpui.Pixels]) { w.state.bounds = bounds }
+
+// MoveWindow sets the origin of the bounds without changing its size.
+func (w *HeadlessWindow) MoveWindow(origin gpui.Point[gpui.Pixels]) { w.state.bounds.Origin = origin }
+
 // ScaleFactor returns 1.
 func (w *HeadlessWindow) ScaleFactor() float32 { return 1.0 }
 

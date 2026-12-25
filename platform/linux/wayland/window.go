@@ -88,6 +88,7 @@ type WaylandWindowState struct {
 	redrawRequested          bool
 	presentation             presentationState
 	pendingFrameCallback     *wlproto.WlCallback
+	armFrameCallbackHook     func()
 	inProgressConfigure      gpui.Option[inProgressConfigure]
 	resizeThrottle           bool
 	inProgressWindowControls gpui.Option[gpui.WindowControls]
@@ -829,6 +830,22 @@ func (p WaylandWindowStatePtr) requestFrameCallback() {
 	state.pendingFrameCallback = callback
 }
 
+func (p WaylandWindowStatePtr) armFrameCallback() bool {
+	state := p.state
+	if state.armFrameCallbackHook != nil {
+		state.armFrameCallbackHook()
+		return true
+	}
+	if state.surface == nil {
+		return false
+	}
+	if state.pendingFrameCallback == nil {
+		p.requestFrameCallback()
+	}
+	state.surface.Commit()
+	return true
+}
+
 func (p WaylandWindowStatePtr) completeFrame() {
 	state := p.state
 
@@ -844,12 +861,10 @@ func (p WaylandWindowStatePtr) completeFrame() {
 
 	if state.presentation.requiresPresentation() {
 		if loop == frameLoopPresentationFailed && state.presentation == presentationStateRetryAfterPresent {
-			if state.pendingFrameCallback == nil {
-				p.requestFrameCallback()
+			if p.armFrameCallback() {
+				*p.frameLoop = frameLoopAwaitingCallback
+				return
 			}
-			state.surface.Commit()
-			*p.frameLoop = frameLoopAwaitingCallback
-			return
 		}
 
 		*p.frameLoop = frameLoopRetryScheduled
@@ -858,6 +873,16 @@ func (p WaylandWindowStatePtr) completeFrame() {
 	}
 
 	if loop == frameLoopRescheduleRequested || state.redrawRequested {
+		if state.presentation == presentationStatePresented && p.armFrameCallback() {
+			*p.frameLoop = frameLoopAwaitingCallback
+			return
+		}
+		if loop == frameLoopRescheduleRequested && !state.redrawRequested && p.framePing != nil {
+			*p.frameLoop = frameLoopScheduled
+			*p.scheduledFrameAt = gpui.OptionFrom(gpui.PlatformFrameSignalCapture(scheduler.InstantNow))
+			p.framePing.Ping()
+			return
+		}
 		*p.frameLoop = frameLoopRetryScheduled
 		state.client.ScheduleFrameRetry(&state.surface.Proxy, outputsFrameRetryInterval(state.outputs))
 		return

@@ -1,10 +1,12 @@
 package gotext
 
 import (
+	"container/list"
 	"math"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -15,7 +17,11 @@ import (
 	"github.com/go-text/typesetting/segmenter"
 )
 
-const fontMatchesCacheSizeLimit = 256
+const (
+	fontMatchesCacheSizeLimit = 256
+	maxFontCacheEntries       = 24
+	maxFontCacheBytes         = 24 << 20
+)
 
 type fontFeature struct {
 	tag   [4]byte
@@ -165,20 +171,50 @@ func (k fontMatchKey) cmp(o fontMatchKey) int {
 	return boolCmp(k.variableWeightMatc, o.variableWeightMatc)
 }
 
+type cachedCosmicFont struct {
+	id    faceID
+	font  *cosmicFont
+	bytes int
+}
+
+type punctLigKey struct {
+	fontID faceID
+	c1     rune
+	c2     rune
+}
+
+const maxPunctLigCacheEntries = 4096
+
 type fontSystem struct {
-	db               fontDatabase
-	locale           string
-	fontCache        map[faceID]*cosmicFont
-	fontMatchesCache map[matchAttrs][]fontMatchKey
-	buffer           *harfbuzz.Buffer
+	db                 fontDatabase
+	locale             string
+	fontCacheMu        sync.Mutex
+	fontCache          map[faceID]*list.Element
+	fontCacheLRU       *list.List
+	fontCacheBytes     int
+	unloadableFaces    map[faceID]struct{}
+	fontMatchesCache   map[matchAttrs][]fontMatchKey
+	punctLigatureCache map[punctLigKey]bool
+	buffer             *harfbuzz.Buffer
+	lineSeg            segmenter.Segmenter
+	graphemeSeg        segmenter.Segmenter
+	runesScratch       []rune
+	offsetsScratch     []int
+	featuresScratch    []harfbuzz.Feature
+	scriptsScratch     []language.Script
+	lineBreaksScratch  []int
+	graphemeScratch    []int
 }
 
 func newFontSystem(locale string) *fontSystem {
 	return &fontSystem{
-		locale:           locale,
-		fontCache:        map[faceID]*cosmicFont{},
-		fontMatchesCache: map[matchAttrs][]fontMatchKey{},
-		buffer:           harfbuzz.NewBuffer(),
+		locale:             locale,
+		fontCache:          map[faceID]*list.Element{},
+		fontCacheLRU:       list.New(),
+		unloadableFaces:    map[faceID]struct{}{},
+		fontMatchesCache:   map[matchAttrs][]fontMatchKey{},
+		punctLigatureCache: map[punctLigKey]bool{},
+		buffer:             harfbuzz.NewBuffer(),
 	}
 }
 
@@ -201,20 +237,100 @@ func systemLocale() string {
 
 func (fs *fontSystem) dbMut() *fontDatabase {
 	clear(fs.fontMatchesCache)
+	clear(fs.punctLigatureCache)
 	return &fs.db
 }
 
-func (fs *fontSystem) getFont(id faceID) (*cosmicFont, bool) {
-	if f, ok := fs.fontCache[id]; ok {
-		return f, f != nil
+func (fs *fontSystem) ensureFontCacheLocked() {
+	if fs.fontCache == nil {
+		fs.fontCache = map[faceID]*list.Element{}
 	}
-	f, ok := newCosmicFont(&fs.db, id)
-	if !ok {
-		fs.fontCache[id] = nil
+	if fs.fontCacheLRU == nil {
+		fs.fontCacheLRU = list.New()
+	}
+	if fs.unloadableFaces == nil {
+		fs.unloadableFaces = map[faceID]struct{}{}
+	}
+}
+
+func (fs *fontSystem) getFont(id faceID) (*cosmicFont, bool) {
+	fs.fontCacheMu.Lock()
+	fs.ensureFontCacheLocked()
+	if _, bad := fs.unloadableFaces[id]; bad {
+		fs.fontCacheMu.Unlock()
 		return nil, false
 	}
-	fs.fontCache[id] = f
+	if elem, ok := fs.fontCache[id]; ok {
+		fs.fontCacheLRU.MoveToFront(elem)
+		f := elem.Value.(*cachedCosmicFont).font
+		fs.fontCacheMu.Unlock()
+		return f, true
+	}
+	fs.fontCacheMu.Unlock()
+
+	f, estBytes, ok := newCosmicFontWithSize(&fs.db, id)
+
+	fs.fontCacheMu.Lock()
+	defer fs.fontCacheMu.Unlock()
+	fs.ensureFontCacheLocked()
+	if _, bad := fs.unloadableFaces[id]; bad {
+		return nil, false
+	}
+	if elem, exists := fs.fontCache[id]; exists {
+		fs.fontCacheLRU.MoveToFront(elem)
+		return elem.Value.(*cachedCosmicFont).font, true
+	}
+	if !ok {
+		fs.unloadableFaces[id] = struct{}{}
+		return nil, false
+	}
+	elem := fs.fontCacheLRU.PushFront(&cachedCosmicFont{id: id, font: f, bytes: estBytes})
+	fs.fontCache[id] = elem
+	fs.fontCacheBytes += estBytes
+	for fs.fontCacheLRU.Len() > maxFontCacheEntries || (fs.fontCacheBytes > maxFontCacheBytes && fs.fontCacheLRU.Len() > 1) {
+		back := fs.fontCacheLRU.Back()
+		if back == nil {
+			break
+		}
+		evicted := back.Value.(*cachedCosmicFont)
+		fs.fontCacheBytes -= evicted.bytes
+		delete(fs.fontCache, evicted.id)
+		fs.fontCacheLRU.Remove(back)
+	}
 	return f, true
+}
+
+func (fs *fontSystem) faceSupportsAnyRune(id faceID, runes []rune) bool {
+	if len(runes) == 0 {
+		return true
+	}
+	fs.fontCacheMu.Lock()
+	fs.ensureFontCacheLocked()
+	if _, bad := fs.unloadableFaces[id]; bad {
+		fs.fontCacheMu.Unlock()
+		return false
+	}
+	if elem, ok := fs.fontCache[id]; ok {
+		f := elem.Value.(*cachedCosmicFont).font
+		fs.fontCacheMu.Unlock()
+		for _, ch := range runes {
+			if f.charmap(ch) != 0 {
+				return true
+			}
+		}
+		return false
+	}
+	fs.fontCacheMu.Unlock()
+
+	covered, ok := fs.db.faceCmapCoversAny(id, runes)
+	if !ok {
+		fs.fontCacheMu.Lock()
+		fs.ensureFontCacheLocked()
+		fs.unloadableFaces[id] = struct{}{}
+		fs.fontCacheMu.Unlock()
+		return false
+	}
+	return covered
 }
 
 func (fs *fontSystem) getFontMatches(a *attrs) []fontMatchKey {
@@ -265,11 +381,25 @@ func (it *fontFallbackIter) faceContainsFamily(id faceID, family string) bool {
 }
 
 func (it *fontFallbackIter) next() (*cosmicFont, bool) {
+	return it.nextWhere(nil)
+}
+
+func (it *fontFallbackIter) nextForRunes(runes []rune) (*cosmicFont, bool) {
+	return it.nextWhere(runes)
+}
+
+func (it *fontFallbackIter) nextWhere(runes []rune) (*cosmicFont, bool) {
+	accept := func(id faceID) (*cosmicFont, bool) {
+		if len(runes) > 0 && !it.fs.faceSupportsAnyRune(id, runes) {
+			return nil, false
+		}
+		return it.fs.getFont(id)
+	}
 	if it.defaultI < 1 {
 		it.defaultI++
 		for _, k := range it.keys {
 			if (k.fontWeightDiff == 0 || k.variableWeightMatc) && it.faceContainsFamily(k.id, it.defaultFamily) {
-				if f, ok := it.fs.getFont(k.id); ok {
+				if f, ok := accept(k.id); ok {
 					return f, true
 				}
 				break
@@ -279,7 +409,7 @@ func (it *fontFallbackIter) next() (*cosmicFont, bool) {
 	fromFamilies := func(family string) (*cosmicFont, bool) {
 		for _, k := range it.keys {
 			if (k.fontWeightDiff == 0 || k.variableWeightMatc) && it.faceContainsFamily(k.id, family) {
-				if f, ok := it.fs.getFont(k.id); ok {
+				if f, ok := accept(k.id); ok {
 					return f, true
 				}
 			}
@@ -317,7 +447,7 @@ func (it *fontFallbackIter) next() (*cosmicFont, bool) {
 			}
 		}
 		if allowed {
-			if f, ok := it.fs.getFont(id); ok {
+			if f, ok := accept(id); ok {
 				return f, true
 			}
 		}
@@ -344,7 +474,16 @@ func (g *shapeGlyph) width(fontSize float32) float32 {
 }
 
 func (fs *fontSystem) markUnloadable(id faceID) {
-	fs.fontCache[id] = nil
+	fs.fontCacheMu.Lock()
+	fs.ensureFontCacheLocked()
+	if elem, ok := fs.fontCache[id]; ok {
+		entry := elem.Value.(*cachedCosmicFont)
+		fs.fontCacheBytes -= entry.bytes
+		fs.fontCacheLRU.Remove(elem)
+		delete(fs.fontCache, id)
+	}
+	fs.unloadableFaces[id] = struct{}{}
+	fs.fontCacheMu.Unlock()
 	fs.buffer = harfbuzz.NewBuffer()
 }
 
@@ -358,7 +497,8 @@ func shapeBuffer(buffer *harfbuzz.Buffer, font *harfbuzz.Font, features []harfbu
 	return true
 }
 
-func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, line string, list *attrsList, startRun, endRun int, spanRTL bool) ([]shapeGlyph, []int, bool) {
+func shapeFallbackScratch(fs *fontSystem, glyphs []shapeGlyph, f *cosmicFont, line string, list *attrsList, startRun, endRun int, spanRTL bool) ([]shapeGlyph, []int, bool) {
+	buffer := fs.buffer
 	run := line[startRun:endRun]
 	fontScale := f.metrics.unitsPerEm
 	ascent := float32(f.metrics.ascent / fontScale)
@@ -368,11 +508,19 @@ func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, 
 	if strings.Contains(text, "\t") {
 		text = strings.ReplaceAll(text, "\t", " ")
 	}
-	runes := make([]rune, 0, len(text))
-	offsets := make([]int, 0, len(text))
+	var runes []rune
+	var offsets []int
+	if fs != nil {
+		runes = fs.runesScratch[:0]
+		offsets = fs.offsetsScratch[:0]
+	}
 	for i, r := range text {
 		runes = append(runes, r)
 		offsets = append(offsets, i)
+	}
+	if fs != nil {
+		fs.runesScratch = runes
+		fs.offsetsScratch = offsets
 	}
 	buffer.Clear()
 	buffer.ClusterLevel = harfbuzz.MonotoneGraphemes
@@ -386,14 +534,22 @@ func shapeFallback(buffer *harfbuzz.Buffer, glyphs []shapeGlyph, f *cosmicFont, 
 	buffer.Props.Language = ""
 
 	spanAttrs := list.getSpan(startRun)
-	features := make([]harfbuzz.Feature, 0, len(spanAttrs.features))
-	for _, feature := range spanAttrs.features {
-		features = append(features, harfbuzz.Feature{
-			Tag:   harfbuzzTag(feature.tag),
-			Value: feature.value,
-			Start: harfbuzz.FeatureGlobalStart,
-			End:   harfbuzz.FeatureGlobalEnd,
-		})
+	var features []harfbuzz.Feature
+	if len(spanAttrs.features) > 0 {
+		if fs != nil {
+			features = fs.featuresScratch[:0]
+		}
+		for _, feature := range spanAttrs.features {
+			features = append(features, harfbuzz.Feature{
+				Tag:   harfbuzzTag(feature.tag),
+				Value: feature.value,
+				Start: harfbuzz.FeatureGlobalStart,
+				End:   harfbuzz.FeatureGlobalEnd,
+			})
+		}
+		if fs != nil {
+			fs.featuresScratch = features
+		}
 	}
 	if !shapeBuffer(buffer, f.shaper, features) {
 		return glyphs, nil, false
@@ -448,17 +604,59 @@ func harfbuzzTag(tag [4]byte) ot.Tag {
 	return ot.Tag(uint32(tag[0])<<24 | uint32(tag[1])<<16 | uint32(tag[2])<<8 | uint32(tag[3]))
 }
 
+func isClusterContinuationRune(r rune) bool {
+	return unicode.IsMark(r) ||
+		r == '\u200d' ||
+		(r >= 0xFE00 && r <= 0xFE0F) ||
+		(r >= 0xE0100 && r <= 0xE01EF) ||
+		(r >= 0x1F3FB && r <= 0x1F3FF)
+}
+
+func collectMissingRunes(line string, endRun int, missing []int) []rune {
+	if len(missing) == 0 || endRun > len(line) {
+		return nil
+	}
+	var runes []rune
+	for _, idx := range missing {
+		if idx < 0 || idx >= endRun {
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(line[idx:endRun])
+		if size <= 0 {
+			continue
+		}
+		if !slices.Contains(runes, r) {
+			runes = append(runes, r)
+		}
+		pos := idx + size
+		for pos < endRun {
+			nextR, nextSize := utf8.DecodeRuneInString(line[pos:endRun])
+			if nextSize <= 0 || !isClusterContinuationRune(nextR) {
+				break
+			}
+			if !slices.Contains(runes, nextR) {
+				runes = append(runes, nextR)
+			}
+			pos += nextSize
+		}
+	}
+	return runes
+}
+
 func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList, startRun, endRun int, spanRTL bool) []shapeGlyph {
-	var scripts []language.Script
-	for _, c := range line[startRun:endRun] {
-		switch script := language.LookupScript(c); script {
-		case language.Common, language.Inherited, language.Latin, language.Unknown:
-		default:
-			if !slices.Contains(scripts, script) {
-				scripts = append(scripts, script)
+	scripts := fs.scriptsScratch[:0]
+	if !isASCIIString(line[startRun:endRun]) {
+		for _, c := range line[startRun:endRun] {
+			switch script := language.LookupScript(c); script {
+			case language.Common, language.Inherited, language.Latin, language.Unknown:
+			default:
+				if !slices.Contains(scripts, script) {
+					scripts = append(scripts, script)
+				}
 			}
 		}
 	}
+	fs.scriptsScratch = scripts
 	a := list.getSpan(startRun)
 	keys := fs.getFontMatches(a)
 	iter := newFontFallbackIter(fs, keys, a.family, scripts)
@@ -470,7 +668,7 @@ func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList,
 	var missing []int
 	for {
 		var shaped bool
-		glyphs, missing, shaped = shapeFallback(fs.buffer, glyphs, f, line, list, startRun, endRun, spanRTL)
+		glyphs, missing, shaped = shapeFallbackScratch(fs, glyphs, f, line, list, startRun, endRun, spanRTL)
 		if shaped {
 			break
 		}
@@ -480,12 +678,19 @@ func shapeRun(glyphs []shapeGlyph, fs *fontSystem, line string, list *attrsList,
 		}
 	}
 	for len(missing) > 0 {
-		f, ok := iter.next()
+		missingRunes := collectMissingRunes(line, endRun, missing)
+		var f *cosmicFont
+		var ok bool
+		if len(missingRunes) > 0 {
+			f, ok = iter.nextForRunes(missingRunes)
+		} else {
+			f, ok = iter.next()
+		}
 		if !ok {
 			break
 		}
 		var fbGlyphs []shapeGlyph
-		fbGlyphs, fbMissing, shaped := shapeFallback(fs.buffer, fbGlyphs, f, line, list, startRun, endRun, spanRTL)
+		fbGlyphs, fbMissing, shaped := shapeFallbackScratch(fs, fbGlyphs, f, line, list, startRun, endRun, spanRTL)
 		if !shaped {
 			fs.markUnloadable(f.id)
 			continue
@@ -556,17 +761,21 @@ func isASCII(s string) bool {
 	return true
 }
 
-func graphemeOffsets(s string) []int {
-	var seg segmenter.Segmenter
+func graphemeOffsetsInto(seg *segmenter.Segmenter, s string, dst []int) []int {
 	if err := seg.InitWithString(s); err != nil {
-		return nil
+		return dst[:0]
 	}
-	var offsets []int
+	dst = dst[:0]
 	it := seg.GraphemeIterator()
 	for it.Next() {
-		offsets = append(offsets, it.Grapheme().OffsetInBytes)
+		dst = append(dst, it.Grapheme().OffsetInBytes)
 	}
-	return offsets
+	return dst
+}
+
+func graphemeOffsets(s string) []int {
+	var seg segmenter.Segmenter
+	return graphemeOffsetsInto(&seg, s, nil)
 }
 
 func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordEnd int, level bidi.Level, blank bool) shapeWord {
@@ -590,7 +799,8 @@ func newShapeWord(fs *fontSystem, line string, list *attrsList, wordStart, wordE
 	} else {
 		startRun := wordStart
 		current := &list.defaults
-		for _, egc := range graphemeOffsets(word) {
+		fs.graphemeScratch = graphemeOffsetsInto(&fs.graphemeSeg, word, fs.graphemeScratch)
+		for _, egc := range fs.graphemeScratch {
 			startEgc := wordStart + egc
 			attrsEgc := list.getSpan(startEgc)
 			if !current.compatible(attrsEgc) {
@@ -611,46 +821,68 @@ type shapeSpan struct {
 	words []shapeWord
 }
 
-func lineBreaks(s string) []int {
-	var seg segmenter.Segmenter
+func lineBreaksInto(seg *segmenter.Segmenter, s string, dst []int) []int {
 	if err := seg.InitWithString(s); err != nil {
-		return nil
+		return dst[:0]
 	}
-	var breaks []int
+	dst = dst[:0]
 	it := seg.LineIterator()
 	for it.Next() {
 		l := it.Line()
-		breaks = append(breaks, l.OffsetInBytes+l.LengthInBytes)
+		dst = append(dst, l.OffsetInBytes+l.LengthInBytes)
 	}
-	return breaks
+	return dst
 }
 
 func isASCIIPunctuation(c rune) bool {
 	return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E)
 }
 
+func (fs *fontSystem) hasPunctuationLigature(f *cosmicFont, list *attrsList, c1, c2 rune) bool {
+	useCache := len(list.getSpan(0).features) == 0
+	key := punctLigKey{fontID: f.id, c1: c1, c2: c2}
+	if useCache {
+		if fs.punctLigatureCache == nil {
+			fs.punctLigatureCache = map[punctLigKey]bool{}
+		}
+		if lig, ok := fs.punctLigatureCache[key]; ok {
+			return lig
+		}
+	}
+	var pair [2]byte
+	pair[0] = byte(c1)
+	pair[1] = byte(c2)
+	probe := string(pair[:])
+	probeGlyphs, _, shaped := shapeFallbackScratch(fs, nil, f, probe, list, 0, len(probe), false)
+	if !shaped {
+		fs.markUnloadable(f.id)
+		return false
+	}
+	lig := len(probeGlyphs) < 2 || (len(probeGlyphs) == 2 && (f.charmap(c1) != probeGlyphs[0].glyphID || f.charmap(c2) != probeGlyphs[1].glyphID))
+	if useCache {
+		if len(fs.punctLigatureCache) >= maxPunctLigCacheEntries {
+			clear(fs.punctLigatureCache)
+		}
+		fs.punctLigatureCache[key] = lig
+	}
+	return lig
+}
+
 func newShapeSpan(fs *fontSystem, line string, list *attrsList, spanStart, spanEnd int, lineRTL bool, level bidi.Level) shapeSpan {
 	span := line[spanStart:spanEnd]
 	var words []shapeWord
 	startWord := 0
-	for _, endLB := range lineBreaks(span) {
+	fs.lineBreaksScratch = lineBreaksInto(&fs.lineSeg, span, fs.lineBreaksScratch)
+	for _, endLB := range fs.lineBreaksScratch {
 		if endLB > 0 && endLB < len(span) {
 			c1, _ := utf8.DecodeLastRuneInString(span[:endLB])
 			c2, _ := utf8.DecodeRuneInString(span[endLB:])
 			if isASCIIPunctuation(c1) && isASCIIPunctuation(c2) {
-				probe := string([]rune{c1, c2})
 				a := list.getSpan(spanStart + endLB)
 				keys := fs.getFontMatches(a)
 				iter := newFontFallbackIter(fs, keys, a.family, nil)
 				if f, ok := iter.next(); ok {
-					probeGlyphs, _, shaped := shapeFallback(fs.buffer, nil, f, probe, list, 0, len(probe), false)
-					if !shaped {
-						fs.markUnloadable(f.id)
-					}
-					if len(probeGlyphs) < 2 {
-						continue
-					}
-					if len(probeGlyphs) == 2 && (f.charmap(c1) != probeGlyphs[0].glyphID || f.charmap(c2) != probeGlyphs[1].glyphID) {
+					if fs.hasPunctuationLigature(f, list, c1, c2) {
 						continue
 					}
 				}
@@ -833,11 +1065,20 @@ type layoutLine struct {
 	w          float32
 	maxAscent  float32
 	maxDescent float32
-	glyphs     []layoutGlyph
 }
 
-func (l *shapeLine) layout(fontSize float32) layoutLine {
-	var ranges []vlRange
+func (l *shapeLine) glyphCount() int {
+	total := 0
+	for i := range l.spans {
+		for j := range l.spans[i].words {
+			total += len(l.spans[i].words[j].glyphs)
+		}
+	}
+	return total
+}
+
+func (l *shapeLine) layout(fontSize float32, emit func(layoutGlyph)) layoutLine {
+	ranges := make([]vlRange, 0, len(l.spans))
 	var w float32
 	for spanIndex := range l.spans {
 		span := &l.spans[spanIndex]
@@ -867,7 +1108,6 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 		x = lineWidth
 	}
 	var y, maxAscent, maxDescent float32
-	var glyphs []layoutGlyph
 	order := reorder(ranges)
 	if l.rtl {
 		slices.Reverse(order)
@@ -881,7 +1121,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 						x -= xAdvance
 					}
 					yAdvance := float32(fontSize * glyph.yAdvance)
-					glyphs = append(glyphs, layoutGlyph{
+					emit(layoutGlyph{
 						start:    glyph.start,
 						end:      glyph.end,
 						fontID:   glyph.fontID,
@@ -903,7 +1143,7 @@ func (l *shapeLine) layout(fontSize float32) layoutLine {
 			}
 		}
 	}
-	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent, glyphs: glyphs}
+	return layoutLine{w: w, maxAscent: maxAscent, maxDescent: maxDescent}
 }
 
 func commonFallback() []string {

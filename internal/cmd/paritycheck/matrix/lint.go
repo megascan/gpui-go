@@ -81,6 +81,16 @@ func Lint(root string) ([]Problem, error) {
 		probs = append(probs, lintDirConstraint(root, d, byDir[d])...)
 		probs = append(probs, lintMixins(d, byDir[d], mixinMethods)...)
 	}
+	debtProbs, err := lintDebtLedger(root)
+	if err != nil {
+		return nil, err
+	}
+	probs = append(probs, debtProbs...)
+	docProbs, err := lintDocs(root)
+	if err != nil {
+		return nil, err
+	}
+	probs = append(probs, docProbs...)
 	sort.SliceStable(probs, func(i, j int) bool {
 		if probs[i].File != probs[j].File {
 			return probs[i].File < probs[j].File
@@ -283,6 +293,7 @@ func lintDirConstraint(root, dir string, files []*goFile) []Problem {
 }
 
 var lockThreadAllowed = map[string]bool{
+	"internal/apple/objc/objc.go":            true,
 	"internal/linux/wl/display.go":           true,
 	"platform/macos/system_notifications.go": true,
 }

@@ -3,10 +3,8 @@
 package wgpu
 
 import (
-	"crypto/sha256"
 	"image"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +12,7 @@ import (
 	"unsafe"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/shaderparity"
 	"github.com/megascan/gpui-go/render/wgpu/internal/gpu"
 )
 
@@ -51,23 +50,16 @@ func TestWgpuRenderer_SubpixelWebglShaderIsValidWgslWithoutStorageBuffers(t *tes
 }
 
 func TestShaders_MatchUpstream(t *testing.T) {
-	refDir := filepath.Join("..", "..", "_ref", "gpui_wgpu", "src")
-	if _, err := os.Stat(refDir); err != nil {
-		t.Skipf("upstream reference absent: %v", err)
-	}
+	repoRoot := filepath.Join("..", "..")
 	embedded := map[string]string{
-		"shaders.wgsl":          shadersWGSL,
-		"shaders_storage.wgsl":  shadersStorageWGSL,
-		"shaders_webgl.wgsl":    shadersWebglWGSL,
-		"shaders_subpixel.wgsl": shadersSubpixelWGSL,
+		"render/wgpu/shaders/shaders.wgsl":          shadersWGSL,
+		"render/wgpu/shaders/shaders_storage.wgsl":  shadersStorageWGSL,
+		"render/wgpu/shaders/shaders_webgl.wgsl":    shadersWebglWGSL,
+		"render/wgpu/shaders/shaders_subpixel.wgsl": shadersSubpixelWGSL,
 	}
-	for name, source := range embedded {
-		ref, err := os.ReadFile(filepath.Join(refDir, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		if sha256.Sum256(ref) != sha256.Sum256([]byte(source)) {
-			t.Errorf("%s differs from upstream", name)
+	for localPath, source := range embedded {
+		if err := shaderparity.VerifyBytes(repoRoot, localPath, []byte(source)); err != nil {
+			t.Error(err)
 		}
 	}
 }
@@ -326,5 +318,42 @@ func TestWgpuRenderer_WebglQuadLayoutMatchesFixedDecoder(t *testing.T) {
 	}
 	if !slices.Equal(words, expected) {
 		t.Fatalf("quad words were %v, expected %v", words, expected)
+	}
+}
+
+func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
+	renderer := newTestHeadlessRenderer(t)
+	if renderer.core.usesTextureInstanceData {
+		t.Skip("shrink only applies to storage instance buffers")
+	}
+
+	var spike gpui.Scene
+	quadCount := int(initialInstanceDataCapacity/uint64(unsafe.Sizeof(gpui.Quad{}))) + 1024
+	for range quadCount {
+		spike.InsertPrimitive(solidQuad(0, 0, 8, 8, gpui.Blue()))
+	}
+	spike.Finish()
+	if _, err := renderer.RenderSceneToImage(&spike, deviceSize(8, 8)); err != nil {
+		t.Fatalf("spike frame failed: %v", err)
+	}
+	grownCap := renderer.core.instanceDataCapacity
+	if grownCap <= initialInstanceDataCapacity {
+		t.Fatalf("instanceDataCapacity did not grow after spike: got %d, want > %d", grownCap, initialInstanceDataCapacity)
+	}
+
+	var small gpui.Scene
+	small.InsertPrimitive(solidQuad(0, 0, 8, 8, gpui.Red()))
+	small.Finish()
+	var img *image.RGBA
+	var err error
+	for i := range int(instanceShrinkFrameThreshold) + 1 {
+		img, err = renderer.RenderSceneToImage(&small, deviceSize(8, 8))
+		if err != nil {
+			t.Fatalf("low-usage frame %d failed: %v", i, err)
+		}
+		assertPixel(t, img, 4, 4, red)
+	}
+	if renderer.core.instanceDataCapacity != initialInstanceDataCapacity {
+		t.Fatalf("instanceDataCapacity did not shrink: got %d, want %d", renderer.core.instanceDataCapacity, initialInstanceDataCapacity)
 	}
 }
