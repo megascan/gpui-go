@@ -297,3 +297,89 @@ func TestMetalAtlas_UpdateInPlaceAndResize(t *testing.T) {
 		})
 	}
 }
+
+func TestMetalAtlas_ManagedStorageUpdateCoherency(t *testing.T) {
+	if runtime.GOOS == "ios" {
+		t.Skip("MTLStorageModeManaged is unavailable on iOS")
+	}
+	if err := mtl.Load(); err != nil {
+		t.Skipf("Metal unavailable: %v", err)
+	}
+	device, ok := mtl.CreateSystemDefaultDevice()
+	if !ok {
+		t.Skip("no Metal device")
+	}
+	defer mtl.Release(device)
+	queue := device.NewCommandQueue()
+	if queue == 0 {
+		t.Fatal("failed to create Metal command queue")
+	}
+	defer mtl.Release(queue)
+
+	atlas := NewMetalAtlasWithQueue(device, queue, false)
+	defer atlas.Release()
+
+	size := gpui.Size[gpui.DevicePixels]{Width: 8, Height: 8}
+	byteCount := int(size.Width) * int(size.Height) * 4
+
+	key1 := makeImageKey(101, 0)
+	initial1 := make([]byte, byteCount)
+	for i := range initial1 {
+		initial1[i] = 0x11
+	}
+	tile1, ok, err := atlas.GetOrInsertWith(key1, func() (gpui.Size[gpui.DevicePixels], []byte, bool, error) {
+		return size, initial1, true, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("insert key1 = (%v, %v, %v)", tile1, ok, err)
+	}
+
+	updated1 := make([]byte, byteCount)
+	for i := range updated1 {
+		updated1[i] = byte(i + 1)
+	}
+	if ok, err := atlas.Update(key1, size, updated1); err != nil || !ok {
+		t.Fatalf("in-place update key1 = (%v, %v)", ok, err)
+	}
+	tile1After, ok := atlas.GetTile(key1)
+	if !ok || tile1After != tile1 {
+		t.Fatalf("updated key1 tile = %v, want %v", tile1After, tile1)
+	}
+
+	key2 := makeImageKey(102, 0)
+	pixels2 := make([]byte, byteCount)
+	for i := range pixels2 {
+		pixels2[i] = byte(0xA0 + i)
+	}
+	tile2, ok, err := atlas.GetOrInsertWith(key2, func() (gpui.Size[gpui.DevicePixels], []byte, bool, error) {
+		return size, pixels2, true, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("insert key2 = (%v, %v, %v)", tile2, ok, err)
+	}
+	if tile2.TextureID != tile1.TextureID {
+		t.Fatalf("tile2 texture id = %v, want %v", tile2.TextureID, tile1.TextureID)
+	}
+
+	texture, ok := atlas.MetalTexture(tile1.TextureID)
+	if !ok {
+		t.Fatal("MetalTexture returned false for live atlas texture")
+	}
+	defer mtl.Release(texture)
+
+	readRegion := func(tile gpui.AtlasTile) []byte {
+		out := make([]byte, int(tile.Bounds.Size.Width)*int(tile.Bounds.Size.Height)*4)
+		texture.GetBytes(unsafe.Pointer(&out[0]), uint(tile.Bounds.Size.Width)*4, mtl.Region{
+			Origin: mtl.Origin{X: uint(tile.Bounds.Origin.X), Y: uint(tile.Bounds.Origin.Y), Z: 0},
+			Size:   mtl.Size{Width: uint(tile.Bounds.Size.Width), Height: uint(tile.Bounds.Size.Height), Depth: 1},
+		}, 0)
+		return out
+	}
+
+	if got := readRegion(tile1); !bytes.Equal(got, updated1) {
+		t.Fatalf("tile1 pixels mismatch after managed update")
+	}
+	if got := readRegion(tile2); !bytes.Equal(got, pixels2) {
+		t.Fatalf("tile2 pixels mismatch after second insert")
+	}
+}
