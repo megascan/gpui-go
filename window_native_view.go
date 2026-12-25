@@ -137,14 +137,19 @@ func (v NativeView) IntoAnyElement() AnyElement {
 // IntoElement returns the div that shows the view, moving the handle into it.
 func (v NativeView) IntoElement() *Div {
 	state := v.state()
+	el := &nativeViewElement{
+		view:           v,
+		dropRegistered: deferCurrentArenaDrop(v.Release),
+	}
 	return NewDiv().
 		TrackFocus(state.focusHandle).
 		SizeFull().
-		Child(&nativeViewElement{view: v})
+		Child(el)
 }
 
 type nativeViewElement struct {
-	view NativeView
+	view           NativeView
+	dropRegistered bool
 }
 
 func (e *nativeViewElement) ElementID() (ElementID, bool) {
@@ -156,7 +161,10 @@ func (e *nativeViewElement) SourceLocation() *SourceLocation {
 }
 
 func (e *nativeViewElement) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, struct{}) {
-	window.DeferFrameDrop(e.view.Release)
+	if !e.dropRegistered {
+		e.dropRegistered = true
+		window.DeferFrameDrop(e.view.Release)
+	}
 	style := DefaultStyle()
 	style.Size.Width = Relative(1.).ToLength()
 	style.Size.Height = Relative(1.).ToLength()
