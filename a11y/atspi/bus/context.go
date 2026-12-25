@@ -25,7 +25,21 @@ var (
 	appContext     *atspi.AppContext
 	messagesOnce   sync.Once
 	messages       *messageQueue
+	activeBusMu    sync.Mutex
+	activeBus      *Bus
 )
+
+func setActiveBus(b *Bus) {
+	activeBusMu.Lock()
+	activeBus = b
+	activeBusMu.Unlock()
+}
+
+func currentActiveBus() *Bus {
+	activeBusMu.Lock()
+	defer activeBusMu.Unlock()
+	return activeBus
+}
 
 func appName() gpuiutil.Option[string] {
 	path, err := os.Executable()
@@ -358,6 +372,7 @@ func runEventLoop(sessionBus *dbus.Conn, rx *messageQueue, adapters *[]adapterEn
 
 	var atspiBus *Bus
 	defer func() {
+		setActiveBus(nil)
 		if atspiBus != nil {
 			atspiBus.close()
 		}
@@ -374,6 +389,7 @@ func runEventLoop(sessionBus *dbus.Conn, rx *messageQueue, adapters *[]adapterEn
 		newBus, err := busAfterStatusChange(statusChange{value: enabled, present: true}, sessionBus)
 		old := atspiBus
 		atspiBus = newBus
+		setActiveBus(atspiBus)
 		if old != nil {
 			old.close()
 		}

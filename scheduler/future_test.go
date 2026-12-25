@@ -3,6 +3,7 @@ package scheduler
 import (
 	"errors"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -444,5 +445,69 @@ func TestFuture_SelectWithNoCasesPanics(t *testing.T) {
 func TestFuture_CallbackDepthOutsideCallbacks(t *testing.T) {
 	if depth := CallbackDepth(); depth != 0 {
 		t.Fatalf("CallbackDepth() = %d outside native callbacks, want 0", depth)
+	}
+}
+
+func TestChan_ConcurrentCloseCloneAndTrySend(t *testing.T) {
+	for iter := range 200 {
+		tx, rx := Chan[int](0)
+		var wg sync.WaitGroup
+		var clonesMu sync.Mutex
+		var clones []*ChanSender[int]
+
+		for g := range 4 {
+			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil && r != "scheduler: ChanSender used after Close" {
+						t.Errorf("iter %d clone panic: %v", iter, r)
+					}
+				}()
+				c := tx.Clone()
+				clonesMu.Lock()
+				clones = append(clones, c)
+				clonesMu.Unlock()
+			})
+			wg.Go(func() {
+				_ = tx.trySendIfOpen(g)
+			})
+			wg.Go(func() {
+				defer func() {
+					if r := recover(); r != nil && r != "scheduler: ChanSender used after Close" {
+						t.Errorf("iter %d TrySend panic: %v", iter, r)
+					}
+				}()
+				_ = tx.TrySend(g)
+			})
+		}
+		wg.Go(func() {
+			tx.Close()
+		})
+		wg.Wait()
+
+		for _, c := range clones {
+			c.Close()
+		}
+
+		for {
+			_, ok, closed := rx.TryRecv()
+			if !ok {
+				if !closed {
+					t.Fatalf("iter %d: channel not closed after all senders closed", iter)
+				}
+				break
+			}
+		}
+
+		tx.s.mu.Lock()
+		senders := tx.s.senders
+		queued := tx.s.lenLocked()
+		tx.s.mu.Unlock()
+		if senders != 0 || queued != 0 {
+			t.Fatalf("iter %d: senders=%d queued=%d after close", iter, senders, queued)
+		}
+		if err := tx.trySendIfOpen(99); !errors.Is(err, ErrClosed) {
+			t.Fatalf("iter %d: trySendIfOpen after Close = %v, want ErrClosed", iter, err)
+		}
+		rx.Close()
 	}
 }
