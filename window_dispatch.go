@@ -419,8 +419,8 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	case TouchEvent:
 		w.lastInputModality = inputModalityTouch
 	}
-	if w.lastInputModality != oldModality {
-		w.Refresh()
+	if w.lastInputModality != oldModality && w.tooltipBounds.IsSome() && w.invalidator.notDrawing() {
+		w.invalidator.setDirty(true)
 	}
 
 	cx.propagateEvent = true
@@ -526,7 +526,19 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	}
 
 	if anyMouseEvent := platformInputMouseEvent(event); anyMouseEvent != nil {
+		var prevTooltipHitTest []HitboxID
+		trackDismissedTooltipMove := false
+		if _, isMouseMove := anyMouseEvent.(*MouseMoveEvent); isMouseMove && w.hasDismissedTooltip {
+			prevTooltipHitTest = slices.Clone(w.mouseHitTest.ids)
+			trackDismissedTooltipMove = true
+		}
 		w.dispatchMouseEvent(anyMouseEvent, cx)
+		if trackDismissedTooltipMove && !slices.Equal(w.mouseHitTest.ids, prevTooltipHitTest) {
+			w.hasDismissedTooltip = false
+			if w.invalidator.notDrawing() {
+				w.invalidator.setDirty(true)
+			}
+		}
 	} else if anyKeyEvent := platformInputKeyboardEvent(event); anyKeyEvent != nil {
 		w.dispatchKeyEvent(anyKeyEvent, cx)
 	} else if touchEvent, ok := event.TouchEvent(); ok {
@@ -811,8 +823,24 @@ func releasePendingInput(pending *pendingInput) {
 	}
 }
 
+func (w *Window) needsKeyDispatchDraw() bool {
+	if !w.invalidator.isDirty() {
+		return false
+	}
+	if w.renderedFrame.dispatchTree.len() == 0 {
+		return true
+	}
+	if w.focusGeneration != w.renderedFocusGeneration {
+		return true
+	}
+	if w.prompt.IsSome() != w.renderedHadPrompt {
+		return true
+	}
+	return w.keyDispatchDirty
+}
+
 func (w *Window) dispatchKeyEvent(event any, cx *App) {
-	if w.invalidator.isDirty() {
+	if w.needsKeyDispatchDraw() {
 		w.Draw(cx).Clear(cx)
 	}
 
@@ -869,8 +897,16 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 
 	cx.propagateEvent = true
 	w.dispatchKeystrokeInterceptors(&ks, inputPreference, w.ContextStack(), cx)
-	if cx.propagateEvent && w.dismissTooltipOnEscape(&ks, cx) {
-		return
+	if cx.propagateEvent {
+		hadDismissible := len(w.dismissibleTooltips) != 0
+		consumed := w.dismissTooltipOnEscape(&ks, cx)
+		if hadDismissible && len(w.dismissibleTooltips) == 0 {
+			w.hasDismissedTooltip = true
+		}
+		if consumed {
+			w.lastTooltipShownAt = None[scheduler.Instant]()
+			return
+		}
 	}
 	if !cx.propagateEvent {
 		w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, w.ContextStack(), cx)
@@ -893,6 +929,7 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 	if len(matchResult.toReplay) != 0 {
 		w.replayPendingInput(matchResult.toReplay, cx)
 		cx.propagateEvent = true
+		w.defaultPrevented = false
 	}
 
 	if len(matchResult.pending) != 0 {
@@ -962,12 +999,15 @@ func (w *Window) defaultTabNavigation(event any, cx *App) {
 	if w.renderedFrame.tabStops.tabStopCount() == 0 {
 		return
 	}
+	var moved bool
 	if ks.Modifiers.Shift {
-		w.FocusPrev(cx)
+		moved = w.focusPrev(cx)
 	} else {
-		w.FocusNext(cx)
+		moved = w.focusNext(cx)
 	}
-	cx.propagateEvent = false
+	if moved {
+		cx.propagateEvent = false
+	}
 }
 
 // SetTabNavigation turns the default Tab and Shift-Tab focus traversal on or off. It is on
@@ -1197,11 +1237,10 @@ func (w *Window) PendingInputKeystrokes() ([]Keystroke, bool) {
 }
 
 func (w *Window) replayPendingInput(replays []replay, cx *App) {
-	nodeID := w.focusNodeIDInRenderedFrame(w.focus)
-	dispatchPath := w.renderedFrame.dispatchTree.dispatchPath(nodeID)
-
 replayLoop:
 	for _, replay := range replays {
+		nodeID := w.focusNodeIDInRenderedFrame(w.focus)
+		dispatchPath := w.renderedFrame.dispatchTree.dispatchPath(nodeID)
 		event := &KeyDownEvent{
 			Keystroke:            replay.keystroke,
 			IsHeld:               false,
@@ -1209,6 +1248,7 @@ replayLoop:
 		}
 
 		cx.propagateEvent = true
+		w.defaultPrevented = false
 		for _, binding := range replay.bindings {
 			w.dispatchActionOnNode(nodeID, binding.action, cx)
 			if !cx.propagateEvent {
@@ -1219,6 +1259,7 @@ replayLoop:
 		}
 
 		w.dispatchKeyDownUpEvent(event, dispatchPath, cx)
+		w.defaultTabNavigation(event, cx)
 		if !cx.propagateEvent {
 			continue replayLoop
 		}
@@ -1420,6 +1461,7 @@ func (w *Window) buildCustomPrompt(builder promptBuilder, level PromptLevel, mes
 	if previous, ok := w.prompt.Replace(renderable).Get(); ok {
 		previous.release()
 	}
+	w.keyDispatchDirty = true
 	return receiver
 }
 
@@ -1703,6 +1745,7 @@ func (w *Window) ToggleInspector(cx *App) {
 	} else {
 		w.inspector = Some(cx.New(func(*Context[Inspector]) *Inspector { return newInspector() }))
 	}
+	w.keyDispatchDirty = true
 	w.Refresh()
 }
 
@@ -1900,7 +1943,7 @@ func (w *Window) takeElementState(globalID *GlobalElementID, stateType reflect.T
 		w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
 		return key, state, true
 	}
-	key := elementStateKey{id: GlobalElementID{ids: slices.Clone(globalID.ids), hash: globalID.hash}, typ: stateType}
+	key := elementStateKey{id: *globalID, typ: stateType}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates, key)
 	return key, elementStateBox{}, false
 }

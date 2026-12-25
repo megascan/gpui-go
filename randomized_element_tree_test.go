@@ -74,11 +74,10 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 	ids := map[uint64]struct{}{}
 	for _, b := range window.renderedFrame.elementStates.buckets {
 		for _, entry := range append([]elementStateEntry{b.first}, b.overflow...) {
-			path := entry.key.id.ids
-			if len(path) == 0 {
+			if entry.key.id.tail == nil {
 				continue
 			}
-			last := path[len(path)-1]
+			last := entry.key.id.tail.id
 			if last.kind == elementIDNamedInteger && last.name == "randomized-element" {
 				ids[last.num&(1<<randomizedIDGenerationShift-1)] = struct{}{}
 			}

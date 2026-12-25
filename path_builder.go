@@ -92,29 +92,56 @@ func DefaultFillOptions() FillOptions {
 	return FillOptions{FillRule: FillRuleEvenOdd}
 }
 
+const (
+	defaultPathBuilderVerbsCap  = 16
+	defaultPathBuilderPointsCap = 32
+	maxPooledPathBuilderVerbs   = 1024
+	maxPooledPathBuilderPoints  = 2048
+	maxPooledStrokedVerbs       = 4096
+	maxPooledStrokedPoints      = 8192
+)
+
+var (
+	skiaPathBuilderPool = sync.Pool{
+		New: func() any {
+			return skiapath.NewPathBuilderWithCapacity(defaultPathBuilderVerbsCap, defaultPathBuilderPointsCap)
+		},
+	}
+	pathStrokerPool = sync.Pool{
+		New: func() any {
+			return skiapath.NewPathStroker()
+		},
+	}
+)
+
+func getSkiaPathBuilder() *skiapath.PathBuilder {
+	pb := skiaPathBuilderPool.Get().(*skiapath.PathBuilder)
+	pb.Clear()
+	return pb
+}
+
+func putSkiaPathBuilder(p *skiapath.Path) {
+	if p == nil {
+		return
+	}
+	if cap(p.Verbs()) > maxPooledPathBuilderVerbs || cap(p.Points()) > maxPooledPathBuilderPoints {
+		return
+	}
+	skiaPathBuilderPool.Put(p.Clear())
+}
+
 // PathBuilder builds a Path.
 type PathBuilder struct {
-	raw       *lyon.WithSvg[*lyon.BuilderImpl]
-	transform Option[Transform]
+	raw             *skiapath.PathBuilder
+	firstPosition   lyon.Point
+	currentPosition lyon.Point
+	needMoveto      bool
+	isEmpty         bool
+	hasNonFinite    bool
+	transform       Option[Transform]
 	// Style is the style of the PathBuilder.
 	Style     PathStyle
 	dashArray Option[[]Pixels]
-}
-
-func newPathBuilderFromBuilder(builder *lyon.Builder) *PathBuilder {
-	b := DefaultPathBuilder()
-	b.raw = builder.WithSvg()
-	return b
-}
-
-func newPathBuilderFromSvg(raw *lyon.WithSvg[*lyon.BuilderImpl]) *PathBuilder {
-	b := DefaultPathBuilder()
-	b.raw = raw
-	return b
-}
-
-func pointFromLyon(p lyon.Point) Point[Pixels] {
-	return NewPoint(Px(p.X), Px(p.Y))
 }
 
 func lyonPoint(p Point[Pixels]) lyon.Point {
@@ -125,13 +152,19 @@ func lyonVector(p Point[Pixels]) lyon.Vector {
 	return lyon.NewVector(float32(p.X), float32(p.Y))
 }
 
+func skiaTransform(t Transform) skiapath.Transform {
+	return skiapath.TransformFromRow(t.M11, t.M12, t.M21, t.M22, t.M31, t.M32)
+}
+
 // DefaultPathBuilder returns an empty builder for an even-odd fill.
 func DefaultPathBuilder() *PathBuilder {
 	return &PathBuilder{
-		raw:       lyon.PathSvgBuilder(),
-		Style:     PathStyleFill{DefaultFillOptions()},
-		transform: None[Transform](),
-		dashArray: None[[]Pixels](),
+		raw:        getSkiaPathBuilder(),
+		needMoveto: true,
+		isEmpty:    true,
+		Style:      PathStyleFill{DefaultFillOptions()},
+		transform:  None[Transform](),
+		dashArray:  None[[]Pixels](),
 	}
 }
 
@@ -170,29 +203,138 @@ func (b *PathBuilder) DashArray(dashArray []Pixels) *PathBuilder {
 	return b
 }
 
+func (b *PathBuilder) ensureRaw() {
+	if b.raw == nil {
+		b.raw = getSkiaPathBuilder()
+	}
+}
+
+func (b *PathBuilder) checkFinite(p lyon.Point) {
+	if !(isFiniteF32(p.X) && isFiniteF32(p.Y)) {
+		b.hasNonFinite = true
+	}
+}
+
+func (b *PathBuilder) moveTo(to lyon.Point) {
+	b.ensureRaw()
+	b.checkFinite(to)
+	b.raw.MoveTo(to.X, to.Y)
+	b.isEmpty = false
+	b.needMoveto = false
+	b.firstPosition = to
+	b.currentPosition = to
+}
+
+func (b *PathBuilder) beginIfNeeded(def lyon.Point) bool {
+	if !b.needMoveto {
+		return false
+	}
+	if b.isEmpty {
+		b.moveTo(def)
+		return true
+	}
+	b.moveTo(b.firstPosition)
+	return false
+}
+
+func (b *PathBuilder) lineTo(to lyon.Point) {
+	if b.beginIfNeeded(to) {
+		return
+	}
+	b.ensureRaw()
+	b.checkFinite(to)
+	b.currentPosition = to
+	b.raw.LineTo(to.X, to.Y)
+}
+
+func (b *PathBuilder) arcTo(radii lyon.Vector, xRotation geom.Angle, flags lyon.ArcFlags, to lyon.Point) {
+	svgArc := geom.SvgArc{
+		From:      b.currentPosition,
+		To:        to,
+		Radii:     radii,
+		XRotation: xRotation,
+		Flags:     flags,
+	}
+	if svgArc.IsStraightLine() {
+		b.lineTo(to)
+		return
+	}
+	arc := svgArc.ToArc()
+	b.arc(arc.Center, arc.Radii, arc.SweepAngle, arc.XRotation)
+}
+
+func (b *PathBuilder) arc(center lyon.Point, radii lyon.Vector, sweepAngle, xRotation geom.Angle) {
+	if b.currentPosition.ApproxEq(center) {
+		return
+	}
+	startAngle := b.currentPosition.Sub(center).AngleFromXAxis().Sub(xRotation)
+	arc := geom.Arc{
+		Center:     center,
+		Radii:      radii,
+		StartAngle: startAngle,
+		SweepAngle: sweepAngle,
+		XRotation:  xRotation,
+	}
+	arcStart := arc.From()
+	if b.needMoveto {
+		b.moveTo(arcStart)
+	} else if arcStart.Sub(b.currentPosition).SquareLength() > 0.01 {
+		b.ensureRaw()
+		b.checkFinite(arcStart)
+		b.raw.LineTo(arcStart.X, arcStart.Y)
+	}
+	arc.ForEachQuadraticBezier(func(curve *geom.QuadraticBezierSegment) {
+		b.ensureRaw()
+		b.checkFinite(curve.Ctrl)
+		b.checkFinite(curve.To)
+		b.raw.QuadTo(curve.Ctrl.X, curve.Ctrl.Y, curve.To.X, curve.To.Y)
+		b.currentPosition = curve.To
+	})
+}
+
 // MoveTo moves the current point to the given point.
 func (b *PathBuilder) MoveTo(to Point[Pixels]) {
-	b.raw.MoveTo(lyonPoint(to))
+	b.moveTo(lyonPoint(to))
 }
 
 // LineTo draws a straight line from the current point to the given point.
 func (b *PathBuilder) LineTo(to Point[Pixels]) {
-	b.raw.LineTo(lyonPoint(to))
+	b.lineTo(lyonPoint(to))
 }
 
 // CurveTo draws a quadratic curve from the current point to the given point.
 func (b *PathBuilder) CurveTo(to Point[Pixels], ctrl Point[Pixels]) {
-	b.raw.QuadraticBezierTo(lyonPoint(ctrl), lyonPoint(to))
+	end := lyonPoint(to)
+	if b.beginIfNeeded(end) {
+		return
+	}
+	control := lyonPoint(ctrl)
+	b.ensureRaw()
+	b.checkFinite(control)
+	b.checkFinite(end)
+	b.currentPosition = end
+	b.raw.QuadTo(control.X, control.Y, end.X, end.Y)
 }
 
 // CubicBezierTo adds a cubic Bézier given its two control points and its end point.
 func (b *PathBuilder) CubicBezierTo(to Point[Pixels], controlA Point[Pixels], controlB Point[Pixels]) {
-	b.raw.CubicBezierTo(lyonPoint(controlA), lyonPoint(controlB), lyonPoint(to))
+	end := lyonPoint(to)
+	if b.beginIfNeeded(end) {
+		return
+	}
+	c1 := lyonPoint(controlA)
+	c2 := lyonPoint(controlB)
+	b.ensureRaw()
+	b.checkFinite(c1)
+	b.checkFinite(c2)
+	b.checkFinite(end)
+	b.currentPosition = end
+	b.raw.CubicTo(c1.X, c1.Y, c2.X, c2.Y, end.X, end.Y)
 }
 
 // ArcTo adds an elliptical arc.
 func (b *PathBuilder) ArcTo(radii Point[Pixels], xRotation Pixels, largeArc bool, sweep bool, to Point[Pixels]) {
-	b.raw.ArcTo(
+	b.arcTo(
 		lyonVector(radii),
 		geom.AngleDegrees(float32(xRotation)),
 		lyon.ArcFlags{LargeArc: largeArc, Sweep: sweep},
@@ -202,25 +344,37 @@ func (b *PathBuilder) ArcTo(radii Point[Pixels], xRotation Pixels, largeArc bool
 
 // RelativeArcTo is ArcTo in relative coordinates.
 func (b *PathBuilder) RelativeArcTo(radii Point[Pixels], xRotation Pixels, largeArc bool, sweep bool, to Point[Pixels]) {
-	b.raw.RelativeArcTo(
+	end := b.currentPosition.Add(lyonVector(to))
+	b.arcTo(
 		lyonVector(radii),
 		geom.AngleDegrees(float32(xRotation)),
 		lyon.ArcFlags{LargeArc: largeArc, Sweep: sweep},
-		lyonVector(to),
+		end,
 	)
 }
 
 // AddPolygon adds a polygon.
 func (b *PathBuilder) AddPolygon(points []Point[Pixels], closed bool) {
-	converted := make([]lyon.Point, len(points))
-	for i, p := range points {
-		converted[i] = lyonPoint(p)
+	if len(points) == 0 {
+		return
 	}
-	b.raw.AddPolygon(lyon.Polygon[lyon.Point]{Points: converted, Closed: closed})
+	b.MoveTo(points[0])
+	for _, p := range points[1:] {
+		b.LineTo(p)
+	}
+	if closed {
+		b.Close()
+	}
 }
 
 // Close closes the current sub-path.
 func (b *PathBuilder) Close() {
+	if b.needMoveto {
+		return
+	}
+	b.currentPosition = b.firstPosition
+	b.needMoveto = true
+	b.ensureRaw()
 	b.raw.Close()
 }
 
@@ -267,9 +421,30 @@ func (b *PathBuilder) Build() (Path, error) {
 }
 
 func (b *PathBuilder) outline() ([]PathCurve, FillRule, error) {
-	path := b.raw.Build()
-	if transform, ok := b.transform.Get(); ok {
-		path = path.Transformed(transform)
+	var skia *skiapath.Path
+	var ok bool
+	if b.raw != nil {
+		if b.raw.Len() <= 1 {
+			b.raw.Clear()
+			skiaPathBuilderPool.Put(b.raw)
+			b.raw = nil
+		} else {
+			skia, ok = b.raw.Finish()
+			b.raw = nil
+			if ok {
+				defer putSkiaPathBuilder(skia)
+			}
+		}
+	}
+	if ok {
+		if transform, hasTransform := b.transform.Get(); hasTransform {
+			transformed, tok := skia.Transform(skiaTransform(transform))
+			if tok {
+				skia = transformed
+			} else {
+				ok = false
+			}
+		}
 	}
 
 	style := b.Style
@@ -286,21 +461,32 @@ func (b *PathBuilder) outline() ([]PathCurve, FillRule, error) {
 
 	switch style := style.(type) {
 	case PathStyleStroke:
+		if !ok {
+			return nil, FillRuleNonZero, nil
+		}
 		dashArray, hasDash := b.dashArray.Get()
-		curves, err := strokeOutline(path, style.StrokeOptions, dashArray, hasDash)
+		curves, err := strokeOutline(skia, style.StrokeOptions, dashArray, hasDash)
 		return curves, FillRuleNonZero, err
 	case PathStyleFill:
-		curves, err := fillOutline(path)
+		if b.hasNonFinite {
+			return nil, style.FillRule, errNonFinitePoint
+		}
+		if skia == nil {
+			return nil, style.FillRule, nil
+		}
+		curves, err := fillOutline(skia)
 		return curves, style.FillRule, err
 	}
 	return nil, FillRuleNonZero, errPathStyle
 }
 
-var errPathStyle = errors.New("gpui: PathBuilder.Style must be a PathStyleStroke or PathStyleFill")
+var (
+	errPathStyle      = errors.New("gpui: PathBuilder.Style must be a PathStyleStroke or PathStyleFill")
+	errNonFinitePoint = errors.New("path has a non-finite point")
+)
 
-func strokeOutline(path lyon.Path, options StrokeOptions, dashArray []Pixels, hasDash bool) ([]PathCurve, error) {
-	skia, ok := skiaPath(path)
-	if ok && hasDash {
+func strokeOutline(skia *skiapath.Path, options StrokeOptions, dashArray []Pixels, hasDash bool) ([]PathCurve, error) {
+	if hasDash {
 		array := make([]float32, len(dashArray))
 		for i, length := range dashArray {
 			array[i] = float32(length)
@@ -311,40 +497,54 @@ func strokeOutline(path lyon.Path, options StrokeOptions, dashArray []Pixels, ha
 			}
 		}
 	}
-	var stroked *skiapath.Path
-	if ok {
-		stroke := skiapath.Stroke{
-			Width:      options.LineWidth,
-			MiterLimit: options.MiterLimit,
-			Dash:       nil,
-		}
-		switch options.LineCap {
-		case LineCapButt:
-			stroke.LineCap = skiapath.LineCapButt
-		case LineCapSquare:
-			stroke.LineCap = skiapath.LineCapSquare
-		case LineCapRound:
-			stroke.LineCap = skiapath.LineCapRound
-		}
-		switch options.LineJoin {
-		case LineJoinMiter:
-			stroke.LineJoin = skiapath.LineJoinMiter
-		case LineJoinMiterClip:
-			stroke.LineJoin = skiapath.LineJoinMiterClip
-		case LineJoinRound:
-			stroke.LineJoin = skiapath.LineJoinRound
-		case LineJoinBevel:
-			stroke.LineJoin = skiapath.LineJoinBevel
-		}
-		stroked, ok = skia.Stroke(&stroke, strokeResolutionScale)
+	stroke := skiapath.Stroke{
+		Width:      options.LineWidth,
+		MiterLimit: options.MiterLimit,
+		Dash:       nil,
 	}
+	switch options.LineCap {
+	case LineCapButt:
+		stroke.LineCap = skiapath.LineCapButt
+	case LineCapSquare:
+		stroke.LineCap = skiapath.LineCapSquare
+	case LineCapRound:
+		stroke.LineCap = skiapath.LineCapRound
+	}
+	switch options.LineJoin {
+	case LineJoinMiter:
+		stroke.LineJoin = skiapath.LineJoinMiter
+	case LineJoinMiterClip:
+		stroke.LineJoin = skiapath.LineJoinMiterClip
+	case LineJoinRound:
+		stroke.LineJoin = skiapath.LineJoinRound
+	case LineJoinBevel:
+		stroke.LineJoin = skiapath.LineJoinBevel
+	}
+	stroker := pathStrokerPool.Get().(*skiapath.PathStroker)
+	stroked, ok := stroker.Stroke(skia, &stroke, strokeResolutionScale)
+	canPoolStroker := len(skia.Verbs()) <= maxPooledPathBuilderVerbs &&
+		len(skia.Points()) <= maxPooledPathBuilderPoints &&
+		(!ok || (len(stroked.Verbs()) <= maxPooledStrokedVerbs && len(stroked.Points()) <= maxPooledStrokedPoints))
 	if !ok {
+		if canPoolStroker {
+			pathStrokerPool.Put(stroker)
+		}
 		return nil, nil
 	}
+	curves, err := outlineFromSkia(stroked)
+	if canPoolStroker {
+		pathStrokerPool.Put(stroker)
+	}
+	return curves, err
+}
 
-	output := outline{curves: make([]PathCurve, 0, len(stroked.Verbs()))}
-	at := func(p skiapath.Point) Point[float32] { return NewPoint(p.X, p.Y) }
-	segments := stroked.Segments()
+func fillOutline(path *skiapath.Path) ([]PathCurve, error) {
+	return outlineFromSkia(path)
+}
+
+func outlineFromSkia(path *skiapath.Path) ([]PathCurve, error) {
+	output := outline{curves: make([]PathCurve, 0, len(path.Verbs()))}
+	segments := path.Segments()
 	for {
 		segment, ok := segments.Next()
 		if !ok {
@@ -352,34 +552,21 @@ func strokeOutline(path lyon.Path, options StrokeOptions, dashArray []Pixels, ha
 		}
 		switch segment.Kind {
 		case skiapath.PathSegmentMoveTo:
-			output.moveTo(at(segment.Points[0]))
+			output.moveTo(NewPoint(segment.Points[0].X, segment.Points[0].Y))
 		case skiapath.PathSegmentLineTo:
-			output.lineTo(at(segment.Points[0]))
+			output.lineTo(NewPoint(segment.Points[0].X, segment.Points[0].Y))
 		case skiapath.PathSegmentQuadTo:
-			output.curveTo(at(segment.Points[1]), at(segment.Points[0]))
+			output.curveTo(
+				NewPoint(segment.Points[1].X, segment.Points[1].Y),
+				NewPoint(segment.Points[0].X, segment.Points[0].Y),
+			)
 		case skiapath.PathSegmentCubicTo:
-			output.cubicTo(at(segment.Points[2]), at(segment.Points[0]), at(segment.Points[1]))
+			output.cubicTo(
+				NewPoint(segment.Points[2].X, segment.Points[2].Y),
+				NewPoint(segment.Points[0].X, segment.Points[0].Y),
+				NewPoint(segment.Points[1].X, segment.Points[1].Y),
+			)
 		case skiapath.PathSegmentClose:
-			output.close()
-		}
-	}
-	return output.intoCurves()
-}
-
-func fillOutline(path lyon.Path) ([]PathCurve, error) {
-	output := outline{curves: make([]PathCurve, 0, path.VerbCount())}
-	at := func(p lyon.Point) Point[float32] { return NewPoint(p.X, p.Y) }
-	for event := range path.Iter() {
-		switch event.Kind {
-		case lyon.EventBegin:
-			output.moveTo(at(event.At))
-		case lyon.EventLine:
-			output.lineTo(at(event.To))
-		case lyon.EventQuadratic:
-			output.curveTo(at(event.To), at(event.Ctrl))
-		case lyon.EventCubic:
-			output.cubicTo(at(event.To), at(event.Ctrl1), at(event.Ctrl2))
-		case lyon.EventEnd:
 			output.close()
 		}
 	}
@@ -517,7 +704,7 @@ func (o *outline) close() {
 
 func (o *outline) intoCurves() ([]PathCurve, error) {
 	if o.nonFinite {
-		return nil, errors.New("path has a non-finite point")
+		return nil, errNonFinitePoint
 	}
 	o.close()
 	return o.curves, nil
@@ -579,24 +766,3 @@ func downward(from Point[float32], to Point[float32]) (Point[float32], Point[flo
 }
 
 const strokeResolutionScale float32 = 2.0
-
-func skiaPath(path lyon.Path) (*skiapath.Path, bool) {
-	builder := skiapath.NewPathBuilder()
-	for event := range path.Iter() {
-		switch event.Kind {
-		case lyon.EventBegin:
-			builder.MoveTo(event.At.X, event.At.Y)
-		case lyon.EventLine:
-			builder.LineTo(event.To.X, event.To.Y)
-		case lyon.EventQuadratic:
-			builder.QuadTo(event.Ctrl.X, event.Ctrl.Y, event.To.X, event.To.Y)
-		case lyon.EventCubic:
-			builder.CubicTo(event.Ctrl1.X, event.Ctrl1.Y, event.Ctrl2.X, event.Ctrl2.Y, event.To.X, event.To.Y)
-		case lyon.EventEnd:
-			if event.Close {
-				builder.Close()
-			}
-		}
-	}
-	return builder.Finish()
-}
