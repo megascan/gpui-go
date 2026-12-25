@@ -46,6 +46,9 @@ var (
 
 	subclassWndProcOnce sync.Once
 	subclassWndProcPtr  uintptr
+
+	subclassSetWindowLongPtrW = setWindowLongPtrW
+	subclassRemovePropW       = win32.RemovePropW
 )
 
 func subclassWndProc() uintptr {
@@ -110,8 +113,10 @@ func (s *subclassImpl) install() {
 		s.unregister()
 		panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
 	}
-	result, err := setWindowLongPtrW(s.hwnd, gwlpWndProc, subclassWndProc())
+	result, err := subclassSetWindowLongPtrW(s.hwnd, gwlpWndProc, subclassWndProc())
 	if err != nil {
+		_, _ = subclassRemovePropW(s.hwnd, propName)
+		s.unregister()
 		win32Error(err)
 	}
 	s.prevWndProc = result
@@ -136,10 +141,10 @@ func (s *subclassImpl) uninstall() {
 	if s.windowDestroyed {
 		return
 	}
-	if _, err := setWindowLongPtrW(s.hwnd, gwlpWndProc, s.prevWndProc); err != nil {
+	if _, err := subclassSetWindowLongPtrW(s.hwnd, gwlpWndProc, s.prevWndProc); err != nil {
 		win32Error(err)
 	}
-	if _, err := win32.RemovePropW(s.hwnd, propName); err != nil {
+	if _, err := subclassRemovePropW(s.hwnd, propName); err != nil {
 		panic("called `Result::unwrap()` on an `Err` value: " + err.Error())
 	}
 }
@@ -185,7 +190,7 @@ func (a *SubclassingAdapter) Release() {
 		return
 	}
 	a.impl = nil
+	defer impl.state.adapter.Release()
+	defer impl.unregister()
 	impl.uninstall()
-	impl.unregister()
-	impl.state.adapter.Release()
 }

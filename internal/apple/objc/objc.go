@@ -232,6 +232,8 @@ func Autorelease(id ID) ID {
 // AutoreleasePool runs f inside a fresh autorelease pool, draining it when f returns or panics.
 func AutoreleasePool(f func()) {
 	mustLoad()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
 	f()

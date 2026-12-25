@@ -106,7 +106,9 @@ func setLabel(id objc.ID, label string) {
 		sendVoid(id, "setLabel:", objc.Nil)
 		return
 	}
-	sendVoid(id, "setLabel:", objc.NSStringFromGo(label))
+	labelStr := objc.NSStringFromGo(label)
+	defer objc.Release(labelStr)
+	sendVoid(id, "setLabel:", labelStr)
 }
 
 func nsError(err objc.ID) error {

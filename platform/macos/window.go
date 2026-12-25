@@ -926,13 +926,18 @@ func (w *MacWindow) Close() {
 	w.dropped = true
 	this := w.state
 	this.Lock()
-	defer this.Unlock()
+	if this.closed != nil {
+		this.closed.Store(true)
+	}
 	if adapter := this.a11yAdapter; adapter != nil {
 		this.a11yAdapter = nil
 		adapter.Close()
 	}
-	this.renderer.Destroy()
+	if this.renderer != nil {
+		this.renderer.Destroy()
+	}
 	window := this.nativeWindow
+	gpuiView := this.nativeView
 	sheetParent := this.sheetParent
 	this.sheetParent = objc.Nil
 	if this.frameSource.metal != nil {
@@ -941,16 +946,53 @@ func (w *MacWindow) Close() {
 		this.frameSource.displayLink = nil
 		frameSource.Close()
 	}
-	objc.SendVoid(this.nativeWindow, objc.Sel("setDelegate:"), objc.Nil)
+	if window != objc.Nil {
+		objc.SendVoid(window, objc.Sel("setDelegate:"), objc.Nil)
+	}
 	this.inputHandler = nil
 	this.visibilityCallback = nil
-	detachOnForeground(this.foregroundExecutor, func() {
-		if sheetParent != objc.Nil {
-			objc.SendVoid(sheetParent, objc.Sel("endSheet:"), window)
+	lastLeftMouseDownEvent := this.lastLeftMouseDownEvent
+	this.lastLeftMouseDownEvent = nil
+	passedUpKeyEquivalent := this.nativeViews.passedUpKeyEquivalent
+	this.nativeViews.passedUpKeyEquivalent = nil
+	attachedViews := this.nativeViews.views
+	this.nativeViews.views = nil
+	this.nativeViews.focused = gpui.None[gpui.NativeViewID]()
+	foregroundExecutor := this.foregroundExecutor
+	this.Unlock()
+
+	if lastLeftMouseDownEvent != nil {
+		lastLeftMouseDownEvent.Release()
+	}
+	if passedUpKeyEquivalent != nil {
+		passedUpKeyEquivalent.Release()
+	}
+	for _, attached := range attachedViews {
+		if window != objc.Nil && gpuiView != objc.Nil && attached.view != nil {
+			giveUpFirstResponder(window, gpuiView, attached.view.ID())
 		}
-		objc.SendVoid(window, objc.Sel("close"))
-		objc.Autorelease(window)
-	})
+		if window != objc.Nil && attached.container != nil && attached.container.ID() != objc.Nil {
+			appkit.NSView(attached.container.ID()).RemoveFromSuperview()
+		}
+		if window != objc.Nil && attached.view != nil && attached.view.ID() != objc.Nil {
+			appkit.NSView(attached.view.ID()).RemoveFromSuperview()
+		}
+		if attached.container != nil {
+			attached.container.Release()
+		}
+		if attached.view != nil {
+			attached.view.Release()
+		}
+	}
+	if window != objc.Nil {
+		detachOnForeground(foregroundExecutor, func() {
+			if sheetParent != objc.Nil {
+				objc.SendVoid(sheetParent, objc.Sel("endSheet:"), window)
+			}
+			objc.SendVoid(window, objc.Sel("close"))
+			objc.Autorelease(window)
+		})
+	}
 }
 
 func ifWindowNotClosed(closed *atomic.Bool, f func()) {
@@ -1003,6 +1045,56 @@ func (w *MacWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	detachOnForeground(w.state.foregroundExecutor, func() {
 		ifWindowNotClosed(closed, func() {
 			appkit.NSWindow(window).SetContentSize(objc.MakeCGSize(float64(size.Width.AsF32()), float64(size.Height.AsF32())))
+		})
+	})
+}
+
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels on the next main-loop turn.
+func (w *MacWindow) SetWindowBounds(bounds gpui.Bounds[gpui.Pixels]) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	window := w.state.nativeWindow
+	closed := w.state.closed
+	detachOnForeground(w.state.foregroundExecutor, func() {
+		ifWindowNotClosed(closed, func() {
+			nsWindow := appkit.NSWindow(window)
+			screen := nsWindow.Screen()
+			if screen == 0 {
+				screen = appkit.NSScreenMainScreen()
+			}
+			var screenFrame objc.CGRect
+			if screen != 0 {
+				screenFrame = screen.Frame()
+			}
+			width := float64(bounds.Size.Width.AsF32())
+			height := float64(bounds.Size.Height.AsF32())
+			x := screenFrame.Origin.X + float64(bounds.Origin.X.AsF32())
+			y := screenFrame.Origin.Y + screenFrame.Size.Height - float64(bounds.Origin.Y.AsF32()) - height
+			nsWindow.SetFrameDisplay(objc.MakeCGRect(x, y, width, height), true)
+		})
+	})
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+func (w *MacWindow) MoveWindow(origin gpui.Point[gpui.Pixels]) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	window := w.state.nativeWindow
+	closed := w.state.closed
+	detachOnForeground(w.state.foregroundExecutor, func() {
+		ifWindowNotClosed(closed, func() {
+			nsWindow := appkit.NSWindow(window)
+			screen := nsWindow.Screen()
+			if screen == 0 {
+				screen = appkit.NSScreenMainScreen()
+			}
+			var screenFrame objc.CGRect
+			if screen != 0 {
+				screenFrame = screen.Frame()
+			}
+			x := screenFrame.Origin.X + float64(origin.X.AsF32())
+			topY := screenFrame.Origin.Y + screenFrame.Size.Height - float64(origin.Y.AsF32())
+			nsWindow.SetFrameTopLeftPoint(objc.MakeCGPoint(x, topY))
 		})
 	})
 }
@@ -2185,6 +2277,7 @@ func buildWindowClasses() macClasses {
 		viewEvent("pressureChangeWithEvent:"),
 		viewEvent("mouseExited:"),
 		viewEvent("magnifyWithEvent:"),
+		viewEvent("rotateWithEvent:"),
 		viewEvent("mouseDragged:"),
 		viewEvent("rightMouseDragged:"),
 		viewEvent("otherMouseDragged:"),
@@ -2586,7 +2679,7 @@ func handleViewEvent(this objc.ID, _ objc.SEL, nativeEvent objc.ID) {
 
 	switch event.(type) {
 	case gpui.MouseMoveEvent, gpui.MouseDownEvent, gpui.MouseUpEvent, gpui.MousePressureEvent,
-		gpui.MouseExitEvent, gpui.ScrollEvent, gpui.PinchEvent:
+		gpui.MouseExitEvent, gpui.ScrollEvent, gpui.PinchEvent, gpui.RotateEvent:
 		windowState.cursorVisible.Store(true)
 	}
 
@@ -3079,8 +3172,12 @@ func metalFrame(windowState *lockedWindowState, update objc.ID) {
 		return
 	}
 	windowState.requestFrameCallback = nil
-	windowState.renderer.SetFrameDrawable(mtl.Drawable(objc.Send[objc.ID](update, objc.Sel("drawable"))))
+	drawable := mtl.Retain(mtl.Drawable(objc.Send[objc.ID](update, objc.Sel("drawable"))))
+	previousDrawable := windowState.renderer.SetFrameDrawable(drawable)
 	windowState.Unlock()
+	if previousDrawable != 0 {
+		mtl.Release(previousDrawable)
+	}
 	metalFrames.BeginFrame()
 	callback(gpui.RequestFrameOptions{
 		SignalAt:     signalAt,
@@ -3088,9 +3185,13 @@ func metalFrame(windowState *lockedWindowState, update objc.ID) {
 	})
 	windowState.Lock()
 	windowState.requestFrameCallback = callback
-	usedDrawable := windowState.renderer.SetFrameDrawable(0) == 0
+	unusedDrawable := windowState.renderer.SetFrameDrawable(0)
+	usedDrawable := unusedDrawable == 0
 	metalFrames.EndFrame(usedDrawable)
 	windowState.Unlock()
+	if unusedDrawable != 0 {
+		mtl.Release(unusedDrawable)
+	}
 	checkPointerAfterFrame(windowState)
 }
 

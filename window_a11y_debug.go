@@ -3,6 +3,7 @@ package gpui
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,7 +53,12 @@ type a11yDebug struct {
 }
 
 func (d *a11yDebug) capture(update *a11y.TreeUpdate, gpuiFocus Option[a11y.NodeID], activeDescendant Option[a11y.NodeID], windowTitle Option[SharedString], frame frameDebugInfo) {
-	d.lastTreeUpdate = Some(update.Clone())
+	d.lastTreeUpdate = Some(a11y.TreeUpdate{
+		Nodes:  slices.Clone(update.Nodes),
+		Tree:   update.Tree,
+		TreeID: update.TreeID,
+		Focus:  update.Focus,
+	})
 	d.lastGpuiFocus = gpuiFocus
 	d.lastActiveDescendant = activeDescendant
 	d.frameNumber++
@@ -68,7 +74,11 @@ func (d *a11yDebug) capture(update *a11y.TreeUpdate, gpuiFocus Option[a11y.NodeI
 }
 
 func (d *a11yDebug) captureNodeInfo(nodeInfo map[a11y.NodeID]nodeDebugInfo) {
-	d.lastNodeInfo = make(map[a11y.NodeID]nodeDebugInfo, len(nodeInfo))
+	if d.lastNodeInfo == nil {
+		d.lastNodeInfo = make(map[a11y.NodeID]nodeDebugInfo, len(nodeInfo))
+	} else {
+		clear(d.lastNodeInfo)
+	}
 	for id, info := range nodeInfo {
 		d.lastNodeInfo[id] = info
 	}
