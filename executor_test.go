@@ -1,7 +1,11 @@
 package gpui
 
 import (
+	"runtime"
+	"sync/atomic"
 	"testing"
+	"time"
+	"weak"
 
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -170,5 +174,153 @@ func TestForegroundExecutor_AppBorrowed(t *testing.T) {
 	mut.Release()
 	if AppBorrowed() {
 		t.Fatal("AppBorrowed() = true after mutable Release")
+	}
+}
+
+func TestExecutor_ScopedCancelOnMainThreadAwaitingForegroundWork(t *testing.T) {
+	dispatcher := NewThreadedDispatcher()
+	background := NewBackgroundExecutor(dispatcher)
+	foreground := NewForegroundExecutor(dispatcher)
+	sendForeground := foreground.ToSend()
+	defer runtime.KeepAlive(background)
+	defer runtime.KeepAlive(foreground)
+
+	childStarted := make(chan struct{})
+	releaseChild := make(chan struct{})
+	var fgRan atomic.Bool
+	var childFinished atomic.Bool
+
+	parent := foreground.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+		_ = background.Scoped(s, func(scope *Scope) {
+			scope.Spawn(func(*scheduler.Scope) {
+				close(childStarted)
+				<-releaseChild
+				fgDone := make(chan struct{})
+				sendForeground.Spawn(func(*scheduler.Scope) (struct{}, error) {
+					fgRan.Store(true)
+					close(fgDone)
+					return struct{}{}, nil
+				}).Detach()
+				<-fgDone
+				childFinished.Store(true)
+			})
+		})
+		return struct{}{}, nil
+	})
+
+	dispatcher.RunReadyMainTasks()
+
+	select {
+	case <-childStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scoped child did not start")
+	}
+
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		close(releaseChild)
+	}()
+
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			panic("canceling Scoped on main thread deadlocked")
+		}
+	}()
+
+	parent.Cancel()
+	dispatcher.RunReadyMainTasks()
+	close(done)
+
+	if !fgRan.Load() {
+		t.Fatal("foreground task awaited by started child did not run")
+	}
+	if !childFinished.Load() {
+		t.Fatal("started child did not finish before Scoped unwind completed")
+	}
+}
+
+func TestExecutor_DrainTasksWithQueuedScopedParentAndStartedChildren(t *testing.T) {
+	for seed := uint64(0); seed < 16; seed++ {
+		dispatcher := NewTestDispatcher(seed)
+		background := NewBackgroundExecutor(dispatcher)
+		foreground := NewForegroundExecutor(dispatcher)
+
+		gateTx, gateRx := scheduler.Oneshot[struct{}]()
+		var childStarted atomic.Bool
+		var childUnwound atomic.Bool
+
+		foreground.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+			_ = background.Scoped(s, func(scope *Scope) {
+				scope.Spawn(func(cs *scheduler.Scope) {
+					childStarted.Store(true)
+					defer childUnwound.Store(true)
+					_, _ = gateRx.Recv(cs)
+				})
+				scope.Spawn(func(cs *scheduler.Scope) {
+					_, _ = background.Timer(time.Second).Await(cs)
+				})
+			})
+			return struct{}{}, nil
+		}).Detach()
+
+		for range 10 {
+			if childStarted.Load() {
+				break
+			}
+			dispatcher.Tick(false)
+		}
+		if !childStarted.Load() {
+			t.Fatalf("seed %d: scoped child never started", seed)
+		}
+
+		dispatcher.DrainTasks()
+		gateTx.Close()
+		dispatcher.DrainTasks()
+
+		if !childUnwound.Load() {
+			t.Fatalf("seed %d: started child did not unwind during DrainTasks", seed)
+		}
+	}
+}
+
+func TestForegroundExecutor_ExpiredWeakTestSchedulerClosesRunnable(t *testing.T) {
+	dispatcher := NewTestDispatcher(0)
+	weakScheduler := weak.Make(dispatcher.Scheduler())
+	foreground := NewForegroundExecutor(dispatcher)
+	sender, receiver := scheduler.Oneshot[struct{}]()
+
+	var unwound atomic.Bool
+	foreground.Spawn(func(s *scheduler.Scope) (struct{}, error) {
+		defer unwound.Store(true)
+		_, _ = receiver.Recv(s)
+		return struct{}{}, nil
+	}).Detach()
+
+	dispatcher.RunUntilParked()
+	if unwound.Load() {
+		t.Fatal("coroutine unwound before wake")
+	}
+
+	foreground = ForegroundExecutor{}
+	dispatcher = nil
+	collected := false
+	for range 20 {
+		runtime.GC()
+		if weakScheduler.Value() == nil {
+			collected = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !collected {
+		t.Fatal("TestScheduler was not garbage collected")
+	}
+
+	sender.Close()
+	if !unwound.Load() {
+		t.Fatal("expired weak TestScheduler dispatch in NewForegroundExecutor must close runnable")
 	}
 }
