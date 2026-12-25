@@ -432,6 +432,9 @@ func (c *wgpuRendererCore) release() {
 		c.depthTexture = nil
 	}
 	c.resources.release()
+	if c.atlas != nil {
+		c.atlas.Clear()
+	}
 }
 
 type rendererStateKind uint8
@@ -499,14 +502,19 @@ func NewRenderer(gpuContext *GPUContext, window gpui.RawWindowHandle, config Wgp
 // stay valid until the renderer is destroyed.
 func NewWgpuRenderer(gpuContext *GPUContext, window gpui.RawWindowHandle, config WgpuSurfaceConfig, compositorGPU gpuiutil.Option[CompositorGPUHint]) (*WgpuRenderer, error) {
 	var instance gpu.Instance
+	createdInstance := false
 	if gpuContext.Context != nil {
 		instance = gpuContext.Context.Instance
 	} else {
 		instance = WgpuContextInstance(gpuiutil.Some(window))
+		createdInstance = true
 	}
 
 	surface, err := createSurface(instance, window)
 	if err != nil {
+		if createdInstance {
+			instance.Release()
+		}
 		return nil, fmt.Errorf("Failed to create surface: %w", err)
 	}
 
@@ -521,6 +529,9 @@ func NewWgpuRenderer(gpuContext *GPUContext, window gpui.RawWindowHandle, config
 		created, err := NewWgpuContext(instance, surface, &config, compositorGPU)
 		if err != nil {
 			surface.Release()
+			if createdInstance {
+				instance.Release()
+			}
 			return nil, err
 		}
 		gpuContext.Context = created
@@ -2026,7 +2037,10 @@ func (r *WgpuRenderer) Recover(window gpui.RawWindowHandle) error {
 		slog.Warn("GPU device lost, recreating context...")
 
 		r.setState(rendererState{kind: rendererStateReleased})
-		gpuContext.Context = nil
+		if oldContext := gpuContext.Context; oldContext != nil {
+			gpuContext.Context = nil
+			oldContext.Release()
+		}
 
 		time.Sleep(350 * time.Millisecond)
 
@@ -2039,6 +2053,7 @@ func (r *WgpuRenderer) Recover(window gpui.RawWindowHandle) error {
 		newContext, err := NewWgpuContextRejectingSoftware(instance, created, &config, r.compositorGPU)
 		if err != nil {
 			created.Release()
+			instance.Release()
 			return err
 		}
 		gpuContext.Context = newContext
