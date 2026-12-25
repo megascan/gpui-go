@@ -401,7 +401,7 @@ func macOSVersion() osVersion {
 
 func cfRunLoopRun() {
 	coreFoundationRunLoopOnce.Do(func() {
-		lib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreFoundationRunLoopErr = fmt.Errorf("macos: open %s: %w", cf.CoreFoundationPath, err)
 			return
@@ -1646,7 +1646,7 @@ func loadCarbon() error {
 			carbonErr = err
 			return
 		}
-		lib, err := purego.Dlopen(carbonPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(carbonPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			carbonErr = fmt.Errorf("macos: open %s: %w", carbonPath, err)
 			return
@@ -1656,7 +1656,7 @@ func loadCarbon() error {
 		purego.RegisterLibFunc(&tisGetInputSourceProperty, lib, "TISGetInputSourceProperty")
 		purego.RegisterLibFunc(&ucKeyTranslate, lib, "UCKeyTranslate")
 		purego.RegisterLibFunc(&lmGetKbdType, lib, "LMGetKbdType")
-		cfLib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cfLib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			carbonErr = fmt.Errorf("macos: open %s: %w", cf.CoreFoundationPath, err)
 			return

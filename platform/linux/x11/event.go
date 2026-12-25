@@ -4,7 +4,9 @@ package x11
 
 import (
 	"math/bits"
+	"slices"
 
+	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
 
 	gpui "github.com/megascan/gpui-go"
@@ -94,6 +96,67 @@ func pressedButtonFromMask(buttonMask uint32) gpui.Option[gpui.MouseButton] {
 		return gpui.Some(gpui.MouseButtonRight)
 	}
 	return gpui.None[gpui.MouseButton]()
+}
+
+func pressedButtonsFromMask(buttonMask uint32) gpui.MouseButtons {
+	var buttons gpui.MouseButtons
+	if buttonMask&(1<<1) != 0 {
+		buttons |= gpui.MouseButtonsLeft
+	}
+	if buttonMask&(1<<2) != 0 {
+		buttons |= gpui.MouseButtonsMiddle
+	}
+	if buttonMask&(1<<3) != 0 {
+		buttons |= gpui.MouseButtonsRight
+	}
+	if buttonMask&(1<<8) != 0 {
+		buttons |= gpui.MouseButtonsNavigateBack
+	}
+	if buttonMask&(1<<9) != 0 {
+		buttons |= gpui.MouseButtonsNavigateForward
+	}
+	return buttons
+}
+
+func hasNonXYValuators(valuatorMask []uint32) bool {
+	if len(valuatorMask) == 0 {
+		return false
+	}
+	if valuatorMask[0]&^uint32(3) != 0 {
+		return true
+	}
+	for i := 1; i < len(valuatorMask); i++ {
+		if valuatorMask[i] != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func canCoalesceXinputMotion(prev, next xext.XinputMotionEvent) bool {
+	if prev.Event != next.Event || prev.Sourceid != next.Sourceid {
+		return false
+	}
+	if prev.Mods.Effective != next.Mods.Effective {
+		return false
+	}
+	if !slices.Equal(prev.ButtonMask, next.ButtonMask) {
+		return false
+	}
+	if hasNonXYValuators(prev.ValuatorMask) || hasNonXYValuators(next.ValuatorMask) {
+		return false
+	}
+	return true
+}
+
+func appendCoalescedX11Event(events []xgb.Event, ev xgb.Event) []xgb.Event {
+	if next, ok := ev.(xext.XinputMotionEvent); ok && len(events) > 0 {
+		if prev, ok := events[len(events)-1].(xext.XinputMotionEvent); ok && canCoalesceXinputMotion(prev, next) {
+			events[len(events)-1] = next
+			return events
+		}
+	}
+	return append(events, ev)
 }
 
 func getValuatorAxisIndex(valuatorMask []uint32, valuatorNumber uint16) (int, bool) {

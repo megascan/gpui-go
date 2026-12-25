@@ -207,3 +207,63 @@ func TestEventLoop_DispatchHugeTimeoutWakesCleanly(t *testing.T) {
 		t.Fatal("Dispatch with huge timeout did not wake cleanly")
 	}
 }
+
+func TestEventLoop_TimerRemoveLogT(t *testing.T) {
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eventLoop.Close()
+	handle := eventLoop.Handle()
+
+	const total = 200
+	base := time.Now().Add(-time.Second)
+	tokens := make([]RegistrationToken, total)
+	var fired []int
+	for i := range total {
+		idx := i
+		tokens[i] = handle.InsertTimer(base.Add(time.Duration(i)*time.Microsecond), func(time.Time) TimeoutAction {
+			fired = append(fired, idx)
+			return TimeoutActionDrop()
+		})
+	}
+	for i := total - 1; i >= 0; i -= 2 {
+		handle.Remove(tokens[i])
+	}
+	for range 4 {
+		if err := eventLoop.Dispatch(gpui.Some(time.Duration(0))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := make([]int, 0, total/2)
+	for i := 0; i < total; i += 2 {
+		want = append(want, i)
+	}
+	if !slices.Equal(fired, want) {
+		t.Fatalf("fired len=%d want=%d first mismatch=%v vs %v", len(fired), len(want), fired[:min(len(fired), 10)], want[:min(len(want), 10)])
+	}
+}
+
+func BenchmarkEventLoop_DispatchSteadyState(b *testing.B) {
+	eventLoop, err := NewEventLoop()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer eventLoop.Close()
+	tx, rx, err := NewChannel[int]()
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := InsertSource(eventLoop.Handle(), rx, func(ev ChannelEvent[int]) {}); err != nil {
+		b.Fatal(err)
+	}
+	zero := gpui.Some(time.Duration(0))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		tx.Send(1)
+		if err := eventLoop.Dispatch(zero); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

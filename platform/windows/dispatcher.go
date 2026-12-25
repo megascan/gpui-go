@@ -31,6 +31,7 @@ type WindowsDispatcher struct {
 	WakePosted           atomic.Bool
 	ForegroundDeferred   atomic.Bool
 	mainSender           *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	mainReceiver         *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
 	backgroundSender     *gpui.PriorityQueueSender[gpui.RunnableVariant]
 	closed               atomic.Bool
 	mainThreadID         uint32
@@ -38,6 +39,8 @@ type WindowsDispatcher struct {
 	validationNumber     uintptr
 	deferredMu           sync.Mutex
 	deferredForeground   []gpui.RunnableVariant
+	workersWg            sync.WaitGroup
+	activeWorkers        atomic.Int32
 }
 
 var _ gpui.PlatformDispatcher = (*WindowsDispatcher)(nil)
@@ -48,16 +51,6 @@ func NewWindowsDispatcher(mainSender *gpui.PriorityQueueSender[gpui.RunnableVari
 	mainOSThreadID.Store(mainThreadID)
 
 	backgroundSender, backgroundReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
-	for range max(runtime.NumCPU(), minWorkerThreads) {
-		receiver := backgroundReceiver.Clone()
-		go func() {
-			for runnable := range receiver.Iter() {
-				WindowsDispatcherExecuteRunnable(runnable)
-			}
-		}()
-	}
-	backgroundReceiver.Close()
-
 	d := &WindowsDispatcher{
 		mainSender:           mainSender,
 		backgroundSender:     backgroundSender,
@@ -66,6 +59,22 @@ func NewWindowsDispatcher(mainSender *gpui.PriorityQueueSender[gpui.RunnableVari
 		validationNumber:     validationNumber,
 	}
 	gpui.BindPlatformDispatcherDefaults(&d.PlatformDispatcherDefaults, d)
+
+	for range max(runtime.NumCPU(), minWorkerThreads) {
+		receiver := backgroundReceiver.Clone()
+		d.workersWg.Add(1)
+		d.activeWorkers.Add(1)
+		go func() {
+			defer func() {
+				d.activeWorkers.Add(-1)
+				d.workersWg.Done()
+			}()
+			for runnable := range receiver.Iter() {
+				WindowsDispatcherExecuteRunnable(runnable)
+			}
+		}()
+	}
+	backgroundReceiver.Close()
 	return d
 }
 
@@ -103,12 +112,45 @@ var postMainThreadWake = func(hwnd HWND, validationNumber uintptr) error {
 	)
 }
 
+func (d *WindowsDispatcher) setMainReceiver(receiver *gpui.PriorityQueueReceiver[gpui.RunnableVariant]) {
+	d.mainReceiver = receiver
+}
+
+// PumpMainThread runs one ready main-thread runnable when called on the main thread while no App
+// is borrowed, deferring coroutines when nested inside a modal loop.
+func (d *WindowsDispatcher) PumpMainThread() bool {
+	if !d.IsMainThread() || gpui.AppBorrowed() {
+		return false
+	}
+	allowCoroutines := scheduler.CallbackDepth() == foregroundCallbackDepth
+	if runnable, ok := d.popDeferredForeground(allowCoroutines); ok {
+		WindowsDispatcherExecuteRunnable(runnable)
+		return true
+	}
+	if d.mainReceiver == nil {
+		return false
+	}
+	for {
+		runnable, ok, err := d.mainReceiver.TryPop()
+		if err != nil || !ok {
+			return false
+		}
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			d.deferForegroundTask(runnable)
+			continue
+		}
+		WindowsDispatcherExecuteRunnable(runnable)
+		return true
+	}
+}
+
 // DispatchOnMainThread queues runnable for the main thread and posts one wake-up message until
 // the main thread drains the queue.
 func (d *WindowsDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
 	if err := d.mainSender.Send(priority, runnable); err != nil {
 		return
 	}
+	d.NotifyMainThreadWakers()
 	if !d.WakePosted.Swap(true) {
 		if err := postMainThreadWake(d.PlatformWindowHandle.AsRaw(), d.validationNumber); err != nil {
 			d.WakePosted.Store(false)
@@ -140,8 +182,12 @@ func (d *WindowsDispatcher) Close() {
 	if d.closed.Swap(true) {
 		return
 	}
+	d.ForegroundDeferred.Store(false)
 	d.backgroundSender.Close()
 	d.mainSender.Close()
+	if d.mainReceiver != nil {
+		d.mainReceiver.Close()
+	}
 	d.deferredMu.Lock()
 	deferred := d.deferredForeground
 	d.deferredForeground = nil
@@ -165,6 +211,11 @@ const foregroundCallbackDepth = 1
 
 func (d *WindowsDispatcher) deferForegroundTask(runnable gpui.RunnableVariant) {
 	d.deferredMu.Lock()
+	if d.closed.Load() {
+		d.deferredMu.Unlock()
+		runnable.Close()
+		return
+	}
 	d.deferredForeground = append(d.deferredForeground, runnable)
 	d.deferredMu.Unlock()
 	d.ForegroundDeferred.Store(true)
