@@ -39,6 +39,8 @@ var (
 
 	_ Element[struct{}, int]            = (*quadElement)(nil)
 	_ ElementA11y                       = (*quadElement)(nil)
+	_ ElementA11y                       = (*Img)(nil)
+	_ ElementA11y                       = (*Svg)(nil)
 	_ ElementA11ySyntheticChildren[int] = (*quadElement)(nil)
 	_ Render[counter]                   = (*counter)(nil)
 	_ RenderOnce                        = button{}

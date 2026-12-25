@@ -1633,8 +1633,7 @@ type PaintedPath struct {
 // NewPaintedPath bins path into tiles, to be filled with color within contentMask.
 func NewPaintedPath(path Path, scaleFactor float32, contentMask ContentMask[Pixels], color Background) PaintedPath {
 	scaledMask := ContentMask[ScaledPixels]{Bounds: contentMask.Bounds.Scale(scaleFactor)}
-	tiles := path.bin(scaleFactor)
-	tiles.retainVisible(scaledMask.Bounds)
+	tiles := path.bin(scaleFactor).clipped(scaledMask.Bounds)
 	paint := PathPaint{
 		Bounds:      tiles.bounds(),
 		ContentMask: scaledMask,
