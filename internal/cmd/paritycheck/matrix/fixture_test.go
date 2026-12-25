@@ -24,6 +24,12 @@ const fixtureParity = `# Parity
 |---|---|---|---|
 | L-GLYPH | x | y | z |
 
+Area-registered deviations (folded from ` + "`parity/*.md`" + ` by ` + "`paritycheck -sync`" + `):
+
+| Id | Area | Deviation | Upstream | Reason |
+|---|---|---|---|---|
+| D-NAME | ` + "`a`" + ` | x | y | z |
+
 ## 6. Examples
 `
 

@@ -18,24 +18,63 @@ type Row struct {
 	Status  string
 }
 
+// Deviation records a deviation or limit entry from PARITY.md or an area file.
+type Deviation struct {
+	ID          string
+	Area        string
+	File        string
+	Line        int
+	Description string
+	Upstream    string
+	Reason      string
+}
+
+// FileMapRow records a row in PARITY.md section 4 with its listed Go paths.
+type FileMapRow struct {
+	Line  int
+	Paths []string
+}
+
+// ExampleRow records a row in PARITY.md section 6.
+type ExampleRow struct {
+	Line    int
+	Package string
+	Status  string
+}
+
+type externalMeta struct {
+	Scope   string
+	GoPaths string
+}
+
 type Area struct {
-	Name       string
-	File       string
-	Rows       []Row
-	Deviations map[string]int
+	Name          string
+	File          string
+	Files         int
+	Scope         string
+	Milestone     string
+	Rows          []Row
+	Deviations    map[string]int
+	DeviationList []Deviation
 }
 
 type Expect struct {
+	Files int
 	Items int
 	Tests int
+	Line  int
 }
 
 type Matrix struct {
-	Root       string
-	Areas      []*Area
-	Expect     map[string]Expect
-	Registered map[string]int
-	Styled     map[string]bool
+	Root           string
+	Areas          []*Area
+	Expect         map[string]Expect
+	Registered     map[string]int
+	RegisteredList []Deviation
+	FileMap        []FileMapRow
+	Examples       []ExampleRow
+	Styled         map[string]bool
+	External       map[string]externalMeta
 }
 
 type Problem struct {
@@ -66,15 +105,28 @@ func (m *Matrix) Area(name string) *Area {
 
 func (m *Matrix) IsRegistered(id string) bool {
 	_, ok := m.Registered[id]
-	if ok {
-		return true
-	}
-	for _, a := range m.Areas {
-		if _, ok := a.Deviations[id]; ok {
-			return true
+	return ok
+}
+
+func allTicked(s string) []string {
+	var out []string
+	for {
+		i := strings.Index(s, "`")
+		if i < 0 {
+			break
 		}
+		rest := s[i+1:]
+		j := strings.Index(rest, "`")
+		if j < 0 {
+			break
+		}
+		tok := strings.TrimSpace(rest[:j])
+		if tok != "" {
+			out = append(out, tok)
+		}
+		s = rest[j+1:]
 	}
-	return false
+	return out
 }
 
 func cellsOf(line string) []string {
