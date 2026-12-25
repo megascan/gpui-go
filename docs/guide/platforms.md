@@ -100,7 +100,7 @@ Serve the directory with an HTML page that loads `wasm_exec.js` and runs the mod
 
 Three things differ from desktop:
 
-- `Application.Run` blocks on `GOOS=js` just like on desktop, keeping the Go WebAssembly runtime alive while browser graphics initialize asynchronously. Only `Application.RunEmbedded` (which returns `*ApplicationHandle` immediately) and direct `WebPlatform.Run` callers must keep `main` alive with `select {}`, as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
+- `Application.Run` blocks on `GOOS=js` just like on desktop so standard apps stay alive for browser callbacks. `Application.RunEmbedded` returns `*ApplicationHandle` immediately, so embedders that use it must keep `main` alive (for example with `select {}`), as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
 
 ```go
 func main() {

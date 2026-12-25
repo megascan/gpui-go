@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -42,6 +43,7 @@ type linuxPlatform struct {
 	pendingMode        gpui.Option[gpui.WindowingRequest]
 	transitionWaiter   *scheduler.OneshotSender[error]
 	powerModeCancel    context.CancelFunc
+	quitRequested      atomic.Bool
 	closed             bool
 }
 
@@ -381,8 +383,10 @@ func (p *linuxPlatform) Run(onFinishLaunching func()) {
 		panic("App is already running")
 	}
 	p.eventLoop = nil
-	if err := eventLoop.Run(gpui.None[time.Duration](), p.applyPendingMode); err != nil {
-		slog.Error(err.Error())
+	if !p.quitRequested.Load() {
+		if err := eventLoop.Run(gpui.None[time.Duration](), p.applyPendingMode); err != nil {
+			slog.Error(err.Error())
+		}
 	}
 
 	quit := p.common.Callbacks.Quit
@@ -395,6 +399,7 @@ func (p *linuxPlatform) Run(onFinishLaunching func()) {
 
 // Quit stops the event loop.
 func (p *linuxPlatform) Quit() {
+	p.quitRequested.Store(true)
 	p.common.Signal.Stop()
 }
 

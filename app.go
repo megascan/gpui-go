@@ -224,6 +224,7 @@ func (a *Application) WithAssets(assetSource AssetSource) *Application {
 	contextLock := a.app.BorrowMut()
 	contextLock.assetSource = assetSource
 	contextLock.svgRenderer = NewSvgRenderer(assetSource)
+	contextLock.svgRenderer.prewarmFonts(contextLock.bgExecutor)
 	contextLock.Release()
 	return a
 }
@@ -261,8 +262,8 @@ func (a *Application) WithWindowing(request WindowingRequest) *Application {
 }
 
 // Run starts the application. onFinishLaunching is called once the app is fully launched.
-// On WebAssembly (GOOS=js), Run blocks after starting asynchronous browser initialization so
-// standalone programs do not exit; embedders that drive their own lifecycle should use RunEmbedded.
+// On js/wasm, Run retains the application and blocks so the WebAssembly instance stays alive
+// for asynchronous browser callbacks; use RunEmbedded for a non-blocking launch.
 func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	this := a.app
 	borrow := a.app.Borrow()
@@ -1111,6 +1112,9 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 
 	refCounts := entities.refCountsDropHandle()
 
+	svgRenderer := NewSvgRenderer(assetSource)
+	svgRenderer.prewarmFonts(backgroundExecutor)
+
 	textRenderingMode := TextRenderingModePlatformDefault
 	app := &AppCell{borrowOrigin: None[appBorrowOrigin]()}
 	app.app = App{
@@ -1127,7 +1131,7 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		foregroundExecutor:         foregroundExecutor,
 		foregroundJournal:          foregroundJournal,
 		hangMonitor:                nil,
-		svgRenderer:                NewSvgRenderer(assetSource),
+		svgRenderer:                svgRenderer,
 		loadingAssets:              newAssetCache(),
 		assetSource:                assetSource,
 		httpClient:                 httpClient,
@@ -1375,6 +1379,15 @@ func (cx *App) Shutdown() {
 	}
 
 	cx.dropWindows()
+	releaseActiveDrag(cx.activeDrag.Take())
+	if drag, ok := cx.platformOwnedDrag.Take().Get(); ok {
+		if suspended, ok := drag.state.(platformOwnedDragStateSuspended); ok {
+			suspended.drag.View.Release()
+		}
+	}
+	if cx.loadingAssets != nil {
+		cx.loadingAssets.clear(cx)
+	}
 	clear(cx.windowHandles)
 	cx.flushEffects()
 	cx.quitting = true
