@@ -2138,6 +2138,23 @@ func (w *Window) drop() {
 	w.pendingFocusRestore = nil
 	w.pendingTrapAutoFocus = nil
 	w.dismissibleTooltips = nil
+	if w.windowProfiler != nil {
+		w.windowProfiler.Close()
+		w.windowProfiler = nil
+	}
+	if inspector, ok := w.inspector.Take().Get(); ok {
+		inspector.Release()
+	}
+	releasePendingInput(w.pendingInput)
+	w.pendingInput = nil
+	w.takeLongPressTimer()
+	for _, waiter := range w.resizeWaiters {
+		waiter.done = true
+		if waiter.timeout != nil {
+			waiter.timeout.Cancel()
+		}
+	}
+	w.resizeWaiters = nil
 	if root, ok := w.root.Take().Get(); ok {
 		root.Release()
 	}
