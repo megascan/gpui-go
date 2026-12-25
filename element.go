@@ -420,6 +420,9 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 					node.SetBounds(a11yRectFromBounds(effectiveBounds, scale))
 					withA11y.WriteA11yInfo(&node)
 					window.a11y.nodeBounds[nodeID] = effectiveBounds
+					if expanded, ok := node.IsExpanded(); ok {
+						window.a11y.nodeExpanded[nodeID] = expanded
+					}
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
 					if pushedA11yNode {
 						window.a11y.activeElement = activeA11yElement{
