@@ -36,14 +36,14 @@ const (
 
 const (
 	maxCachedFontFiles      = 8
-	maxCachedFontTotalBytes = 16 << 20 // 16 MiB
-	maxCachedFontFileBytes  = 4 << 20  // 4 MiB
+	maxCachedFontTotalBytes = 16 << 20
+	maxCachedFontFileBytes  = 4 << 20
 	maxCachedCmaps          = 256
-	maxCachedCmapBytes      = 4 << 20 // 4 MiB
+	maxCachedCmapBytes      = 4 << 20
 )
 
 type faceSource struct {
-	data []byte // only retained for in-memory/embedded fonts (path == "")
+	data []byte
 	path string
 }
 

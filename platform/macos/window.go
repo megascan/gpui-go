@@ -1007,6 +1007,56 @@ func (w *MacWindow) Resize(size gpui.Size[gpui.Pixels]) {
 	})
 }
 
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels on the next main-loop turn.
+func (w *MacWindow) SetWindowBounds(bounds gpui.Bounds[gpui.Pixels]) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	window := w.state.nativeWindow
+	closed := w.state.closed
+	detachOnForeground(w.state.foregroundExecutor, func() {
+		ifWindowNotClosed(closed, func() {
+			nsWindow := appkit.NSWindow(window)
+			screen := nsWindow.Screen()
+			if screen == 0 {
+				screen = appkit.NSScreenMainScreen()
+			}
+			var screenFrame objc.CGRect
+			if screen != 0 {
+				screenFrame = screen.Frame()
+			}
+			width := float64(bounds.Size.Width.AsF32())
+			height := float64(bounds.Size.Height.AsF32())
+			x := screenFrame.Origin.X + float64(bounds.Origin.X.AsF32())
+			y := screenFrame.Origin.Y + screenFrame.Size.Height - float64(bounds.Origin.Y.AsF32()) - height
+			nsWindow.SetFrameDisplay(objc.MakeCGRect(x, y, width, height), true)
+		})
+	})
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+func (w *MacWindow) MoveWindow(origin gpui.Point[gpui.Pixels]) {
+	w.state.Lock()
+	defer w.state.Unlock()
+	window := w.state.nativeWindow
+	closed := w.state.closed
+	detachOnForeground(w.state.foregroundExecutor, func() {
+		ifWindowNotClosed(closed, func() {
+			nsWindow := appkit.NSWindow(window)
+			screen := nsWindow.Screen()
+			if screen == 0 {
+				screen = appkit.NSScreenMainScreen()
+			}
+			var screenFrame objc.CGRect
+			if screen != 0 {
+				screenFrame = screen.Frame()
+			}
+			x := screenFrame.Origin.X + float64(origin.X.AsF32())
+			topY := screenFrame.Origin.Y + screenFrame.Size.Height - float64(origin.Y.AsF32())
+			nsWindow.SetFrameTopLeftPoint(objc.MakeCGPoint(x, topY))
+		})
+	})
+}
+
 // MergeAllWindows merges all windows into this window's tab group.
 func (w *MacWindow) MergeAllWindows() {
 	w.state.Lock()
@@ -2185,6 +2235,7 @@ func buildWindowClasses() macClasses {
 		viewEvent("pressureChangeWithEvent:"),
 		viewEvent("mouseExited:"),
 		viewEvent("magnifyWithEvent:"),
+		viewEvent("rotateWithEvent:"),
 		viewEvent("mouseDragged:"),
 		viewEvent("rightMouseDragged:"),
 		viewEvent("otherMouseDragged:"),
@@ -2586,7 +2637,7 @@ func handleViewEvent(this objc.ID, _ objc.SEL, nativeEvent objc.ID) {
 
 	switch event.(type) {
 	case gpui.MouseMoveEvent, gpui.MouseDownEvent, gpui.MouseUpEvent, gpui.MousePressureEvent,
-		gpui.MouseExitEvent, gpui.ScrollEvent, gpui.PinchEvent:
+		gpui.MouseExitEvent, gpui.ScrollEvent, gpui.PinchEvent, gpui.RotateEvent:
 		windowState.cursorVisible.Store(true)
 	}
 
