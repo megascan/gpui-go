@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -3278,6 +3279,35 @@ func TestWindow_UpdateImageAndAppUpdateImage(t *testing.T) {
 			}
 		}))
 	})
+}
+
+func TestElementIDInterner_WeakCleanup(t *testing.T) {
+	id := ElementIDName("weak-cleanup-live-id")
+	a := internElementID(id)
+	b := internElementID(id)
+	if a != b {
+		t.Fatal("internElementID returned different pointers for live ElementID")
+	}
+	runtime.KeepAlive(a)
+
+	ephemeralKey := ElementIDName("weak-cleanup-ephemeral-id-98765")
+	func() {
+		p := internElementID(ephemeralKey)
+		if p == nil {
+			t.Fatal("internElementID returned nil")
+		}
+	}()
+	for range 10 {
+		runtime.GC()
+		elementIDInterner.mu.Lock()
+		_, exists := elementIDInterner.ids[ephemeralKey]
+		elementIDInterner.mu.Unlock()
+		if !exists {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("ephemeral elementIDInterner entry was not reclaimed after GC")
 }
 
 func TestWindow_DropReleasesInspectorPendingInputLongPressAndResizeWaiters(t *testing.T) {

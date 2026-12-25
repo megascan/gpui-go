@@ -1589,6 +1589,9 @@ func (cx *App) recordEntitiesAccessed(windowHandle AnyWindowHandle, invalidator 
 	for entity := range trackedEntities {
 		if windows, ok := cx.windowInvalidatorsByEntity[entity]; ok {
 			delete(windows, windowHandle.id)
+			if len(windows) == 0 {
+				delete(cx.windowInvalidatorsByEntity, entity)
+			}
 		}
 	}
 	for entity := range entities {
@@ -2431,13 +2434,29 @@ func (cx *App) releaseDroppedFocusHandles() {
 		return
 	}
 
+	var droppedSet map[FocusID]struct{}
+	if len(focusHandles.droppedHandles) > 16 {
+		droppedSet = make(map[FocusID]struct{}, len(focusHandles.droppedHandles))
+		for _, id := range focusHandles.droppedHandles {
+			droppedSet[id] = struct{}{}
+		}
+	}
 	var windows []AnyWindowHandle
 	for _, window := range cx.windows.all() {
 		if window == nil {
 			continue
 		}
 		focus, ok := window.focus.Get()
-		if ok && slices.Contains(focusHandles.droppedHandles, focus) {
+		if !ok {
+			continue
+		}
+		var dropped bool
+		if droppedSet != nil {
+			_, dropped = droppedSet[focus]
+		} else {
+			dropped = slices.Contains(focusHandles.droppedHandles, focus)
+		}
+		if dropped {
 			windows = append(windows, window.handle)
 		}
 	}
@@ -3297,6 +3316,9 @@ func updateWindowTrail(windowID WindowID, window *Window, cx *App) bool {
 			for entityID := range tracked {
 				if windows, ok := cx.windowInvalidatorsByEntity[entityID]; ok {
 					delete(windows, windowID)
+					if len(windows) == 0 {
+						delete(cx.windowInvalidatorsByEntity, entityID)
+					}
 				}
 				if current, ok := cx.currentWindowByEntity[entityID]; ok && current == windowID {
 					delete(cx.currentWindowByEntity, entityID)
