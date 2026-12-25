@@ -33,32 +33,26 @@ func (m *Menu) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 	return m.focusHandle.Clone()
 }
 
-func actionListener[A any](listener func(action *A, window *gpui.Window, cx *gpui.App)) func(action A, window *gpui.Window, cx *gpui.App) {
-	return func(action A, window *gpui.Window, cx *gpui.App) {
-		listener(&action, window, cx)
-	}
-}
-
-func (m *Menu) moveUp(_ *MoveUp, _ *gpui.Window, cx *gpui.Context[Menu]) {
+func (m *Menu) moveUp(_ MoveUp, _ *gpui.Window, cx *gpui.Context[Menu]) {
 	if m.selected > 0 {
 		m.selected--
 		cx.Notify()
 	}
 }
 
-func (m *Menu) moveDown(_ *MoveDown, _ *gpui.Window, cx *gpui.Context[Menu]) {
+func (m *Menu) moveDown(_ MoveDown, _ *gpui.Window, cx *gpui.Context[Menu]) {
 	if m.selected < len(m.items)-1 {
 		m.selected++
 		cx.Notify()
 	}
 }
 
-func (m *Menu) jump(action *Jump, _ *gpui.Window, cx *gpui.Context[Menu]) {
+func (m *Menu) jump(action Jump, _ *gpui.Window, cx *gpui.Context[Menu]) {
 	m.selected = max(0, min(action.Index, len(m.items)-1))
 	cx.Notify()
 }
 
-func (m *Menu) confirm(_ *Confirm, _ *gpui.Window, cx *gpui.Context[Menu]) {
+func (m *Menu) confirm(_ Confirm, _ *gpui.Window, cx *gpui.Context[Menu]) {
 	m.confirmed = m.selected
 	cx.Notify()
 }
@@ -68,10 +62,10 @@ func (m *Menu) Render(_ *gpui.Window, cx *gpui.Context[Menu]) gpui.IntoElement {
 	list := gpui.NewDiv().
 		KeyContext("Menu").
 		TrackFocus(m.focusHandle).
-		OnAction(actionListener(cx.Listener((*Menu).moveUp))).
-		OnAction(actionListener(cx.Listener((*Menu).moveDown))).
-		OnAction(actionListener(cx.Listener((*Menu).jump))).
-		OnAction(actionListener(cx.Listener((*Menu).confirm))).
+		OnAction(cx.ListenerValue((*Menu).moveUp)).
+		OnAction(cx.ListenerValue((*Menu).moveDown)).
+		OnAction(cx.ListenerValue((*Menu).jump)).
+		OnAction(cx.ListenerValue((*Menu).confirm)).
 		Flex().
 		FlexCol().
 		SizeFull()
