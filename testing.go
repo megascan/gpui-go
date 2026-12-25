@@ -135,7 +135,7 @@ func (tc *TestRun) BlockTest(body func(s *scheduler.Scope)) {
 	}))
 }
 
-func (tc *TestRun) teardown() {
+func (tc *TestRun) teardown(checkLeaks bool) {
 	for _, cx := range tc.contexts {
 		cx.RunUntilParked()
 		cx.Update(func(cx *App) {
@@ -146,8 +146,10 @@ func (tc *TestRun) teardown() {
 		cx.release()
 	}
 	tc.dispatcher.DrainTasks()
-	for _, cx := range tc.contexts {
-		reportAppLeaks(cx.app)
+	if checkLeaks {
+		for _, cx := range tc.contexts {
+			reportAppLeaks(cx.app)
+		}
 	}
 	tc.contexts = nil
 }
@@ -157,9 +159,8 @@ func (tc *TestRun) teardown() {
 func RunTestOnce[R any](seed uint64, testFn func(dispatcher *TestDispatcher) R) R {
 	dispatcher := NewTestDispatcher(seed)
 	s := dispatcher.Scheduler()
-	result := testFn(dispatcher)
-	s.EndTest()
-	return result
+	defer s.EndTest()
+	return testFn(dispatcher)
 }
 
 // RunTest runs fn as a #[gpui::test]: once per seed from CalculateSeeds, with a fresh
@@ -207,10 +208,15 @@ func (cfg testConfig) attempt(t *testing.T, seed uint64, isMultipleRuns bool, fn
 	dispatcher := NewTestDispatcher(seed)
 	s := dispatcher.Scheduler()
 	tc := newTestRun(t, dispatcher, seed)
+	completed := false
+	defer func() {
+		checkLeaks := completed && (t == nil || !t.Failed())
+		defer s.EndTest()
+		defer dispatcher.DrainTasks()
+		tc.teardown(checkLeaks)
+	}()
 	fn(tc)
-	tc.teardown()
-	dispatcher.DrainTasks()
-	s.EndTest()
+	completed = true
 	exited = false
 	return nil, false
 }
@@ -280,8 +286,12 @@ func PropertyTest(t *testing.T, fn func(tc *TestRun, rng *rand.Rand), opts ...Te
 			}()
 			RunTestOnce(seed, func(dispatcher *TestDispatcher) struct{} {
 				tc := newTestRun(t, dispatcher, seed)
+				completed := false
+				defer func() {
+					tc.teardown(completed && (t == nil || !t.Failed()))
+				}()
 				fn(tc, rng)
-				tc.teardown()
+				completed = true
 				return struct{}{}
 			})
 			done = true
