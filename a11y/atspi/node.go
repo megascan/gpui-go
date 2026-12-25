@@ -635,8 +635,13 @@ func (w nodeWrapper) notifyPropertyChanges(emit func(consumer.NodeID, ObjectEven
 	oldName, oldHasName := old.name()
 	if name != oldName || hasName != oldHasName {
 		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
-		if live := w.live(); live != PolitenessNone {
-			emit(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
+	}
+	live := w.live()
+	if live != PolitenessNone {
+		text, hasText := w.node.LiveRegionText()
+		oldText, oldHasText := old.node.LiveRegionText()
+		if hasText && (text != oldText || hasText != oldHasText || live != old.live()) {
+			emit(w.id(), ObjectEventAnnouncement{Message: text, Politeness: live})
 		}
 	}
 	description, hasDescription := w.description()

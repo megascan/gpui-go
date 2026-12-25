@@ -146,8 +146,8 @@ func (h *adapterChangeHandler) addNode(node *consumer.Node) {
 
 	live := wrapper.live()
 	if live != PolitenessNone {
-		if name, ok := wrapper.name(); ok {
-			h.enqueueObjectEvent(node.ID(), ObjectEventAnnouncement{Message: name, Politeness: live})
+		if text, ok := node.LiveRegionText(); ok {
+			h.enqueueObjectEvent(node.ID(), ObjectEventAnnouncement{Message: text, Politeness: live})
 		}
 	}
 	if selected, ok := node.IsSelected(); ok && selected {

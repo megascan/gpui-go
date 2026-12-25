@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go/a11y"
+	"github.com/megascan/gpui-go/a11y/consumer"
 )
 
 func TestAriaDisabledLiveHasPopup(t *testing.T) {
@@ -46,6 +47,167 @@ func TestDiv_AriaReadOnly(t *testing.T) {
 	if !direct.IsReadOnly() {
 		t.Fatal("Interactivity.AriaReadOnly not written")
 	}
+}
+
+func TestDiv_LiveRegionChildTextFallback(t *testing.T) {
+	for _, role := range []a11y.Role{a11y.RoleStatus, a11y.RoleAlert, a11y.RoleLog} {
+		d := NewDiv().ID("live").Role(role).ChildText("Saved changes").element
+		node := a11y.NewNode(role)
+		d.WriteA11yInfo(&node)
+		if label, ok := node.Label(); !ok || label != "Saved changes" {
+			t.Fatalf("role %v label = %q, %v", role, label, ok)
+		}
+	}
+
+	explicitLive := NewDiv().ID("group-live").Role(a11y.RoleGroup).AriaLive(a11y.LivePolite).
+		Child(NewDiv().ChildText("Building")).ChildText("50%").element
+	groupNode := a11y.NewNode(a11y.RoleGroup)
+	explicitLive.WriteA11yInfo(&groupNode)
+	if label, ok := groupNode.Label(); !ok || label != "Building 50%" {
+		t.Fatalf("explicit live label = %q, %v", label, ok)
+	}
+
+	explicitLabel := NewDiv().ID("explicit-label").Role(a11y.RoleStatus).
+		AriaLabel("Explicit").ChildText("Ignored").element
+	labelNode := a11y.NewNode(a11y.RoleStatus)
+	explicitLabel.WriteA11yInfo(&labelNode)
+	if label, ok := labelNode.Label(); !ok || label != "Explicit" {
+		t.Fatalf("explicit label = %q, %v", label, ok)
+	}
+
+	explicitValue := NewDiv().ID("explicit-value").Role(a11y.RoleStatus).
+		AriaValue("Value text").ChildText("Ignored").element
+	valueNode := a11y.NewNode(a11y.RoleStatus)
+	explicitValue.WriteA11yInfo(&valueNode)
+	if _, ok := valueNode.Label(); ok {
+		t.Fatal("explicit AriaValue should prevent ChildText fallback label")
+	}
+	if val, ok := valueNode.Value(); !ok || val != "Value text" {
+		t.Fatalf("explicit value = %q, %v", val, ok)
+	}
+
+	liveOff := NewDiv().ID("live-off").Role(a11y.RoleStatus).
+		AriaLive(a11y.LiveOff).ChildText("Silent").element
+	offNode := a11y.NewNode(a11y.RoleStatus)
+	liveOff.WriteA11yInfo(&offNode)
+	if _, ok := offNode.Label(); ok {
+		t.Fatal("explicit AriaLive(LiveOff) should not collect ChildText fallback")
+	}
+
+	nonLive := NewDiv().ID("btn").Role(a11y.RoleButton).ChildText("Click").element
+	btnNode := a11y.NewNode(a11y.RoleButton)
+	nonLive.WriteA11yInfo(&btnNode)
+	if _, ok := btnNode.Label(); ok {
+		t.Fatal("non-live Div should not collect ChildText fallback")
+	}
+}
+
+type liveStatusTestView struct {
+	focus  FocusHandle
+	status string
+}
+
+func (v *liveStatusTestView) Drop(_ *App) {
+	v.focus.Release()
+}
+
+func (v *liveStatusTestView) Render(_ *Window, _ *Context[liveStatusTestView]) IntoElement {
+	return NewDiv().
+		Child(NewDiv().ChildText("Plain non-live text")).
+		Child(NewDiv().ID("action-btn").Role(a11y.RoleButton).AriaLabel("Save").TrackFocus(v.focus)).
+		Child(NewDiv().ID("status-bar").Role(a11y.RoleStatus).ChildText(v.status))
+}
+
+type recordingLiveChangeHandler struct {
+	updates []struct {
+		text string
+		live a11y.Live
+	}
+}
+
+func (h *recordingLiveChangeHandler) NodeAdded(*consumer.Node)                  {}
+func (h *recordingLiveChangeHandler) NodeRemoved(*consumer.Node)                {}
+func (h *recordingLiveChangeHandler) FocusMoved(*consumer.Node, *consumer.Node) {}
+func (h *recordingLiveChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
+	newText, newOK := newNode.LiveRegionText()
+	oldText, oldOK := oldNode.LiveRegionText()
+	if newOK && newNode.Live() != a11y.LiveOff && (newText != oldText || newOK != oldOK || newNode.Live() != oldNode.Live()) {
+		h.updates = append(h.updates, struct {
+			text string
+			live a11y.Live
+		}{text: newText, live: newNode.Live()})
+	}
+}
+
+func TestDiv_LiveRegionStatusEndToEnd(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		view, vcx := cx.AddWindowView(func(window *Window, cx *Context[liveStatusTestView]) *liveStatusTestView {
+			focus := cx.FocusHandle()
+			window.ActivateWindow()
+			focus.Focus(window, cx.App)
+			return &liveStatusTestView{focus: focus, status: "Ready"}
+		})
+		defer view.Release()
+
+		testWin := vcx.testWindow(vcx.window)
+		initial, ok := testWin.ActivateA11y()
+		if !ok {
+			t.Fatal("ActivateA11y returned false")
+		}
+		vcx.RunUntilParked()
+		frame1, ok := testWin.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("expected initial a11y tree update")
+		}
+		if len(frame1.Nodes) != 3 {
+			t.Fatalf("expected 3 a11y nodes (root, button, status), got %d (non-live ChildText should not add nodes)", len(frame1.Nodes))
+		}
+
+		tree := consumer.NewTree(initial, true)
+		tree.UpdateAndProcessChanges(frame1, &recordingLiveChangeHandler{})
+
+		var statusID a11y.NodeID
+		var buttonID a11y.NodeID
+		for _, entry := range frame1.Nodes {
+			switch entry.Node.Role() {
+			case a11y.RoleStatus:
+				statusID = entry.ID
+				if label, hasLabel := entry.Node.Label(); !hasLabel || label != "Ready" {
+					t.Fatalf("initial status label = %q, %v", label, hasLabel)
+				}
+			case a11y.RoleButton:
+				buttonID = entry.ID
+			}
+		}
+		if statusID == 0 || buttonID == 0 {
+			t.Fatalf("missing expected nodes: status=%d button=%d", statusID, buttonID)
+		}
+		if frame1.Focus != buttonID {
+			t.Fatalf("initial focus = %d, want button %d", frame1.Focus, buttonID)
+		}
+
+		vcx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(v *liveStatusTestView, cx *Context[liveStatusTestView]) {
+				v.status = "Saved document"
+				cx.Notify()
+			})
+		})
+		vcx.RunUntilParked()
+		frame2, ok := testWin.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("expected second a11y tree update")
+		}
+		if frame2.Focus != buttonID {
+			t.Fatalf("focus moved on status update: got %d, want button %d", frame2.Focus, buttonID)
+		}
+
+		handler := &recordingLiveChangeHandler{}
+		tree.UpdateAndProcessChanges(frame2, handler)
+		if len(handler.updates) != 1 || handler.updates[0].text != "Saved document" || handler.updates[0].live != a11y.LivePolite {
+			t.Fatalf("live updates = %+v, want one polite 'Saved document' update", handler.updates)
+		}
+	})
 }
 
 type ariaRelationsTestView struct {

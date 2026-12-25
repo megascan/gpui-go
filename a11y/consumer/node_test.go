@@ -354,3 +354,103 @@ func TestNode_IsFocusedActiveDescendantIsFocused(t *testing.T) {
 func TestNode_IsFocusedNodeWithActiveDescendantIsNotFocused(t *testing.T) {
 	check(t, !byID(activeDescendantTree(), 1).IsFocused())
 }
+
+// Implicit role-based live defaults intentionally diverge from upstream AccessKit
+// (which defaults all roles to LiveOff) to satisfy WCAG 2.2 SC 4.1.3 / ARIA19/22/23:
+// RoleAlert -> LiveAssertive, RoleStatus and RoleLog -> LivePolite.
+func TestNode_LiveImplicitRoleDefaultsAndOverrides(t *testing.T) {
+	status := node(a11y.RoleStatus, 5)
+	alert := node(a11y.RoleAlert)
+	logNode := node(a11y.RoleLog)
+	button := node(a11y.RoleButton)
+	statusChild := node(a11y.RoleLabel)
+
+	alertOff := node(a11y.RoleAlert)
+	alertOff.SetLive(a11y.LiveOff)
+
+	statusAssertive := node(a11y.RoleStatus)
+	statusAssertive.SetLive(a11y.LiveAssertive)
+
+	offAncestor := node(a11y.RoleGenericContainer, 9, 10)
+	offAncestor.SetLive(a11y.LiveOff)
+	suppressedStatus := node(a11y.RoleStatus, 11)
+	suppressedAlert := node(a11y.RoleAlert)
+	suppressedChild := node(a11y.RoleLabel)
+
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1, 2, 3, 4, 6, 7, 8)),
+		ent(1, status),
+		ent(2, alert),
+		ent(3, logNode),
+		ent(4, button),
+		ent(5, statusChild),
+		ent(6, alertOff),
+		ent(7, statusAssertive),
+		ent(8, offAncestor),
+		ent(9, suppressedStatus),
+		ent(10, suppressedAlert),
+		ent(11, suppressedChild),
+	), false)
+
+	eq(t, a11y.LivePolite, byID(tree, 1).Live())
+	eq(t, a11y.LiveAssertive, byID(tree, 2).Live())
+	eq(t, a11y.LivePolite, byID(tree, 3).Live())
+	eq(t, a11y.LiveOff, byID(tree, 4).Live())
+	eq(t, a11y.LivePolite, byID(tree, 5).Live())
+	eq(t, a11y.LiveOff, byID(tree, 6).Live())
+	eq(t, a11y.LiveAssertive, byID(tree, 7).Live())
+	eq(t, a11y.LiveOff, byID(tree, 9).Live())
+	eq(t, a11y.LiveOff, byID(tree, 10).Live())
+	eq(t, a11y.LiveOff, byID(tree, 11).Live())
+}
+
+func TestNode_LiveRegionTextPrecedenceAndDeduplication(t *testing.T) {
+	both := node(a11y.RoleStatus)
+	both.SetLabel("Saved")
+	both.SetValue("Ignored value")
+
+	valueOnly := node(a11y.RoleAlert)
+	valueOnly.SetValue("Invalid input")
+
+	emptyLabelWithValue := node(a11y.RoleStatus)
+	emptyLabelWithValue.SetLabel("")
+	emptyLabelWithValue.SetValue("Fallback value")
+
+	emptyNode := node(a11y.RoleLog)
+
+	labelledContainer := node(a11y.RoleStatus, 6)
+	labelledContainer.SetLabel("Saved")
+	duplicateChild := node(a11y.RoleLabel)
+	duplicateChild.SetValue("Saved")
+
+	unlabelledContainer := node(a11y.RoleStatus, 8)
+	activeChild := node(a11y.RoleLabel)
+	activeChild.SetValue("Build complete")
+
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1, 2, 3, 4, 5, 7)),
+		ent(1, both),
+		ent(2, valueOnly),
+		ent(3, emptyLabelWithValue),
+		ent(4, emptyNode),
+		ent(5, labelledContainer),
+		ent(6, duplicateChild),
+		ent(7, unlabelledContainer),
+		ent(8, activeChild),
+	), false)
+
+	eq(t, "Saved", must(byID(tree, 1).LiveRegionText()))
+	eq(t, "Invalid input", must(byID(tree, 2).LiveRegionText()))
+	eq(t, "Fallback value", must(byID(tree, 3).LiveRegionText()))
+	if _, ok := byID(tree, 4).LiveRegionText(); ok {
+		t.Fatal("empty live node should have no LiveRegionText")
+	}
+	eq(t, "Saved", must(byID(tree, 5).LiveRegionText()))
+	if _, ok := byID(tree, 6).LiveRegionText(); ok {
+		t.Fatal("child RoleLabel under labelled live container should be suppressed")
+	}
+	if _, ok := byID(tree, 7).LiveRegionText(); ok {
+		t.Fatal("unlabelled container should have no LiveRegionText")
+	}
+	eq(t, "Build complete", must(byID(tree, 8).LiveRegionText()))
+}
