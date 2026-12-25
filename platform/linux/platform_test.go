@@ -3,11 +3,13 @@
 package linux
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/scheduler"
@@ -118,6 +120,52 @@ func TestPlatformDisplayModeTests_DisplayModesLimitSwitching(t *testing.T) {
 		_, err = detach.Await(cx)
 		assertErrorContains(err, "already headless")
 	})
+}
+
+func TestPlatformQuitDuringOnFinishLaunching(t *testing.T) {
+	const name = "QuitDuringOnFinishLaunching"
+	if os.Getenv(scenarioEnv) == name {
+		platform := newLinuxPlatform(gpui.WindowingModesHeadless)
+		defer platform.Close()
+		platform.SetInitialWindowing(gpui.WindowingRequestHeadless{})
+		launched := false
+		quitCallbackRan := false
+		gpui.ApplicationWithPlatform(platform).
+			WithQuitMode(gpui.QuitModeExplicit).
+			Run(func(cx *gpui.App) {
+				launched = true
+				cx.OnAppQuit(func(*gpui.App) scheduler.Future[struct{}] {
+					quitCallbackRan = true
+					return scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
+						return struct{}{}, true
+					})
+				}).Detach()
+				cx.Quit()
+			})
+		if !launched {
+			t.Fatal("onFinishLaunching did not run")
+		}
+		if !quitCallbackRan {
+			t.Fatal("OnAppQuit callback did not run")
+		}
+		return
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("current test executable: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, executable, "-test.run", "^TestPlatformQuitDuringOnFinishLaunching$", "-test.v", "-test.count=1")
+	command.Env = append(filteredEnv("DISPLAY", "WAYLAND_DISPLAY", scenarioEnv), scenarioEnv+"="+name)
+	output, err := command.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("Quit during onFinishLaunching timed out:\n%s", output)
+	}
+	if err != nil || !strings.Contains(string(output), "--- PASS: TestPlatformQuitDuringOnFinishLaunching") {
+		t.Fatalf("scenario failed: %v\noutput:\n%s", err, output)
+	}
 }
 
 func runScenario(t *testing.T, name string, modes gpui.WindowingModes, scenario func(cx *gpui.AsyncApp)) {

@@ -1022,3 +1022,362 @@ func TestTree_ToolkitVersionIsSuppressedWhenNameIsUnset(t *testing.T) {
 	eq(t, "AccessKit", state.ToolkitName())
 	eq(t, gpuiutil.None[string](), gpuiutil.OptionFrom(state.ToolkitVersion()))
 }
+
+type fullRecordingHandler struct {
+	testHandler
+	addedNodes   []NodeID
+	updatedNodes []NodeID
+	removedNodes []NodeID
+	moves        [][2]gpuiutil.Option[NodeID]
+}
+
+func newFullRecordingHandler() *fullRecordingHandler {
+	h := &fullRecordingHandler{}
+	h.added = func(n *Node) { h.addedNodes = append(h.addedNodes, n.ID()) }
+	h.updated = func(_, n *Node) { h.updatedNodes = append(h.updatedNodes, n.ID()) }
+	h.removed = func(n *Node) { h.removedNodes = append(h.removedNodes, n.ID()) }
+	h.focus = func(oldNode, newNode *Node) {
+		h.moves = append(h.moves, [2]gpuiutil.Option[NodeID]{optID(oldNode), optID(newNode)})
+	}
+	return h
+}
+
+func TestTree_HostFocusBlurAndRefocusInGraftedSubtreeNonCollidingID(t *testing.T) {
+	tree := graftTree(true)
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), someTree(0), 42,
+		ent(0, node(a11y.RoleDocument, 42)),
+		ent(42, node(a11y.RoleButton)),
+	), noOpHandler)
+	tree.UpdateAndProcessChanges(treeUpdate(a11y.TreeIDRoot(), noTree(), 1), noOpHandler)
+	eq(t, someID(subtreeNodeID(42)), gpuiutil.OptionFrom(tree.State().FocusID()))
+
+	hBlur := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(false, hBlur)
+	check(t, !tree.State().IsHostFocused())
+	eq(t, gpuiutil.None[NodeID](), gpuiutil.OptionFrom(tree.State().FocusID()))
+	eq(t, subtreeNodeID(42), tree.State().FocusIDInTree())
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, 0, len(hBlur.addedNodes))
+	eq(t, 0, len(hBlur.removedNodes))
+	eq(t, 1, len(hBlur.updatedNodes))
+	eq(t, subtreeNodeID(42), hBlur.updatedNodes[0])
+	eq(t, 1, len(hBlur.moves))
+	eq(t, someID(subtreeNodeID(42)), hBlur.moves[0][0])
+	eq(t, gpuiutil.None[NodeID](), hBlur.moves[0][1])
+
+	tree.UpdateHostFocusStateAndProcessChanges(false, strictHandler("unexpected callback on no-op host blur"))
+
+	hFocus := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(true, hFocus)
+	check(t, tree.State().IsHostFocused())
+	eq(t, someID(subtreeNodeID(42)), gpuiutil.OptionFrom(tree.State().FocusID()))
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, 0, len(hFocus.addedNodes))
+	eq(t, 0, len(hFocus.removedNodes))
+	eq(t, 1, len(hFocus.updatedNodes))
+	eq(t, subtreeNodeID(42), hFocus.updatedNodes[0])
+	eq(t, 1, len(hFocus.moves))
+	eq(t, gpuiutil.None[NodeID](), hFocus.moves[0][0])
+	eq(t, someID(subtreeNodeID(42)), hFocus.moves[0][1])
+}
+
+func TestTree_HostFocusBlurAndRefocusInGraftedSubtreeCollidingID(t *testing.T) {
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1, 2)),
+		ent(1, graftNode(subtreeID())),
+		ent(2, node(a11y.RoleButton)),
+	), true)
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), someTree(0), 2,
+		ent(0, node(a11y.RoleDocument, 2)),
+		ent(2, node(a11y.RoleButton)),
+	), noOpHandler)
+	tree.UpdateAndProcessChanges(treeUpdate(a11y.TreeIDRoot(), noTree(), 1), noOpHandler)
+	eq(t, someID(subtreeNodeID(2)), gpuiutil.OptionFrom(tree.State().FocusID()))
+
+	hBlur := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(false, hBlur)
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, subtreeNodeID(2), tree.State().FocusIDInTree())
+	eq(t, 1, len(hBlur.updatedNodes))
+	eq(t, subtreeNodeID(2), hBlur.updatedNodes[0])
+	eq(t, 1, len(hBlur.moves))
+	eq(t, someID(subtreeNodeID(2)), hBlur.moves[0][0])
+	eq(t, gpuiutil.None[NodeID](), hBlur.moves[0][1])
+
+	hFocus := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(true, hFocus)
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, someID(subtreeNodeID(2)), gpuiutil.OptionFrom(tree.State().FocusID()))
+	eq(t, 1, len(hFocus.updatedNodes))
+	eq(t, subtreeNodeID(2), hFocus.updatedNodes[0])
+	eq(t, 1, len(hFocus.moves))
+	eq(t, gpuiutil.None[NodeID](), hFocus.moves[0][0])
+	eq(t, someID(subtreeNodeID(2)), hFocus.moves[0][1])
+}
+
+func TestTree_HostFocusBlurAndRefocusInNestedSubtreeWithActiveDescendant(t *testing.T) {
+	tree := graftTree(true)
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), someTree(0), 1,
+		ent(0, node(a11y.RoleDocument, 1)),
+		ent(1, graftNode(nestedSubtreeID())),
+	), noOpHandler)
+	tree.UpdateAndProcessChanges(treeUpdate(nestedSubtreeID(), someTree(0), 10,
+		ent(0, node(a11y.RoleGroup, 10)),
+		ent(10, listBox(11, 11)),
+		ent(11, node(a11y.RoleListBoxOption)),
+	), noOpHandler)
+	tree.UpdateAndProcessChanges(treeUpdate(a11y.TreeIDRoot(), noTree(), 1), noOpHandler)
+	eq(t, nestedSubtreeNodeID(11), must(tree.State().Focus()).ID())
+
+	hBlur := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(false, hBlur)
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, subtreeNodeID(1), tree.State().subtrees[subtreeID()].focus)
+	eq(t, nestedSubtreeNodeID(10), tree.State().FocusIDInTree())
+	eq(t, 1, len(hBlur.updatedNodes))
+	eq(t, nestedSubtreeNodeID(11), hBlur.updatedNodes[0])
+	eq(t, 1, len(hBlur.moves))
+	eq(t, someID(nestedSubtreeNodeID(11)), hBlur.moves[0][0])
+	eq(t, gpuiutil.None[NodeID](), hBlur.moves[0][1])
+
+	hFocus := newFullRecordingHandler()
+	tree.UpdateHostFocusStateAndProcessChanges(true, hFocus)
+	eq(t, nodeID(1), tree.State().subtrees[a11y.TreeIDRoot()].focus)
+	eq(t, nestedSubtreeNodeID(11), must(tree.State().Focus()).ID())
+	eq(t, 1, len(hFocus.updatedNodes))
+	eq(t, nestedSubtreeNodeID(11), hFocus.updatedNodes[0])
+	eq(t, 1, len(hFocus.moves))
+	eq(t, gpuiutil.None[NodeID](), hFocus.moves[0][0])
+	eq(t, someID(nestedSubtreeNodeID(11)), hFocus.moves[0][1])
+}
+
+func TestTree_IncrementalUpdateToGraftedSubtreeRootPreservesGraftParentAndNavigation(t *testing.T) {
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1)),
+		ent(1, node(a11y.RoleDialog, 2)),
+		ent(2, graftNode(subtreeID())),
+	), true)
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), someTree(0), 1,
+		ent(0, node(a11y.RoleDocument, 1)),
+		ent(1, node(a11y.RoleButton)),
+	), noOpHandler)
+	tree.UpdateAndProcessChanges(treeUpdate(a11y.TreeIDRoot(), noTree(), 2), noOpHandler)
+
+	updatedRoot := node(a11y.RoleDocument, 1)
+	updatedRoot.SetLabel("updated doc")
+	h := newFullRecordingHandler()
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), noTree(), 1, ent(0, updatedRoot)), h)
+
+	eq(t, 0, len(h.addedNodes))
+	eq(t, 0, len(h.removedNodes))
+	eq(t, 1, len(h.updatedNodes))
+	eq(t, subtreeNodeID(0), h.updatedNodes[0])
+	eq(t, 0, len(h.moves))
+
+	wantParent := gpuiutil.Some(parentAndIndex{parent: nodeID(2), index: 0})
+	eq(t, wantParent, tree.state.nodes[subtreeNodeID(0)].parentAndIndex)
+	eq(t, wantParent, tree.nextState.nodes[subtreeNodeID(0)].parentAndIndex)
+
+	s := tree.State()
+	subtreeRoot := must(s.NodeByID(subtreeNodeID(0)))
+	eq(t, gpuiutil.Some("updated doc"), gpuiutil.OptionFrom(subtreeRoot.Label()))
+	eq(t, someID(nodeID(2)), parentOpt(subtreeRoot))
+	eq(t, nodeID(2), must(subtreeRoot.Parent()).ID())
+
+	filteredParent := must(subtreeRoot.FilteredParent(func(n *Node) FilterResult {
+		if n.Role() == a11y.RoleDialog {
+			return FilterResultInclude
+		}
+		return FilterResultExcludeNode
+	}))
+	eq(t, nodeID(1), filteredParent.ID())
+
+	dialog := must(s.ActiveDialog())
+	eq(t, nodeID(1), dialog.ID())
+}
+
+func TestTree_NoOpIncrementalUpdateToGraftedSubtreeRootEmitsNoChanges(t *testing.T) {
+	tree := graftTree(false)
+	doc := node(a11y.RoleDocument, 1)
+	doc.SetLabel("doc")
+	tree.UpdateAndProcessChanges(treeUpdate(subtreeID(), someTree(0), 0,
+		ent(0, doc),
+		ent(1, node(a11y.RoleParagraph)),
+	), noOpHandler)
+
+	sameDoc := node(a11y.RoleDocument, 1)
+	sameDoc.SetLabel("doc")
+	tree.UpdateAndProcessChanges(
+		treeUpdate(subtreeID(), noTree(), 0, ent(0, sameDoc)),
+		strictHandler("unexpected callback on no-op grafted subtree root update"),
+	)
+
+	wantParent := gpuiutil.Some(parentAndIndex{parent: nodeID(1), index: 0})
+	eq(t, wantParent, tree.state.nodes[subtreeNodeID(0)].parentAndIndex)
+	eq(t, wantParent, tree.nextState.nodes[subtreeNodeID(0)].parentAndIndex)
+	check(t, tree.state.nodes[subtreeNodeID(0)].data.Equal(&tree.nextState.nodes[subtreeNodeID(0)].data))
+}
+
+func buildSteadyStateTreeUpdate(nodeCount int) a11y.TreeUpdate {
+	childCount := max(nodeCount-1, 0)
+	children := make([]a11y.NodeID, childCount)
+	entries := make([]a11y.NodeEntry, 0, nodeCount)
+	for i := range childCount {
+		id := a11y.NodeID(i + 1)
+		children[i] = id
+		n := a11y.NewNode(a11y.RoleButton)
+		n.SetLabel(fmt.Sprintf("item-%d", i+1))
+		entries = append(entries, ent(id, n))
+	}
+	root := node(a11y.RoleWindow, children...)
+	root.SetLabel("benchmark-window")
+	entries = append(entries, ent(0, root))
+
+	focus := a11y.NodeID(0)
+	if childCount > 0 {
+		focus = a11y.NodeID(1)
+	}
+	return rootUpdate(focus, entries...)
+}
+
+func BenchmarkTreeUpdateAndProcessChanges(b *testing.B) {
+	for _, nodeCount := range []int{100, 1000} {
+		b.Run(fmt.Sprintf("nodes=%d", nodeCount), func(b *testing.B) {
+			update := buildSteadyStateTreeUpdate(nodeCount)
+			tree := NewTree(update.Clone(), true)
+			tree.UpdateAndProcessChanges(update, noOpHandler)
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				tree.UpdateAndProcessChanges(update, noOpHandler)
+			}
+		})
+	}
+}
+
+func TestTree_SteadyStateUpdateZeroMapAllocs(t *testing.T) {
+	t.Run("single node tree zero total allocs", func(t *testing.T) {
+		update := buildSteadyStateTreeUpdate(1)
+		tree := NewTree(update.Clone(), true)
+		h := strictHandler("unexpected callback on steady-state update")
+		tree.UpdateAndProcessChanges(update, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateAndProcessChanges(update, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("steady-state single-node UpdateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+
+	t.Run("leaf-only steady-state update zero total allocs", func(t *testing.T) {
+		initial := buildSteadyStateTreeUpdate(100)
+		tree := NewTree(initial.Clone(), true)
+		leafUpdate := a11y.TreeUpdate{
+			Nodes:  initial.Nodes[:len(initial.Nodes)-1],
+			TreeID: a11y.TreeIDRoot(),
+			Focus:  initial.Focus,
+		}
+		h := strictHandler("unexpected callback on steady-state leaf update")
+		tree.UpdateAndProcessChanges(leafUpdate, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateAndProcessChanges(leafUpdate, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("steady-state leaf UpdateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+
+	t.Run("host focus no-op zero total allocs", func(t *testing.T) {
+		update := buildSteadyStateTreeUpdate(100)
+		tree := NewTree(update.Clone(), true)
+		h := strictHandler("unexpected callback on no-op host focus")
+		tree.UpdateHostFocusStateAndProcessChanges(true, h)
+
+		allocs := testing.AllocsPerRun(100, func() {
+			tree.UpdateHostFocusStateAndProcessChanges(true, h)
+		})
+		if allocs != 0 {
+			t.Fatalf("no-op UpdateHostFocusStateAndProcessChanges allocated %.1f times/op, want 0", allocs)
+		}
+	})
+}
+
+func TestTree_ScratchResetAfterInvalidUpdatePanic(t *testing.T) {
+	initial := rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1)),
+		ent(1, node(a11y.RoleButton)),
+	)
+	tree := NewTree(initial, true)
+
+	invalid := a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			ent(99, node(a11y.RoleButton)),
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		tree.UpdateAndProcessChanges(invalid, noOpHandler)
+	}()
+	if !panicked {
+		t.Fatal("expected invalid TreeUpdate to panic")
+	}
+
+	sc := &tree.scratch
+	if len(sc.changes.addedNodeIDs) != 0 ||
+		len(sc.changes.updatedNodeIDs) != 0 ||
+		len(sc.changes.removedNodeIDs) != 0 ||
+		len(sc.unreachable) != 0 ||
+		len(sc.seenChildIDs) != 0 ||
+		len(sc.pendingNodes) != 0 ||
+		len(sc.pendingChildren) != 0 ||
+		len(sc.pendingGrafts) != 0 ||
+		len(sc.graftsToRemove) != 0 {
+		t.Fatalf("scratch maps were not cleared after panic: %+v", sc)
+	}
+}
+
+func TestTree_MetadataDirtySyncOnSubtreeAndGraftChanges(t *testing.T) {
+	subID := treeIDFromU128(42)
+	tree := NewTree(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow, 1)),
+		ent(1, graftNode(subID)),
+	), true)
+
+	tree.UpdateAndProcessChanges(treeUpdate(subID, someTree(0), 0,
+		ent(0, node(a11y.RoleDocument, 1)),
+		ent(1, node(a11y.RoleButton)),
+	), noOpHandler)
+
+	if _, ok := tree.State().SubtreeRoot(subID); !ok {
+		t.Fatal("expected state.subtrees to contain pushed subtree")
+	}
+	if _, ok := tree.State().NodeByTreeLocalID(1, subID); !ok {
+		t.Fatal("expected state.treeIndexMap to resolve pushed subtree node")
+	}
+
+	tree.UpdateAndProcessChanges(treeUpdate(subID, noTree(), 1), noOpHandler)
+	if tree.State().subtrees[subID].focus != tree.nextState.subtrees[subID].focus {
+		t.Fatalf("state.subtrees focus mismatch: got %v, want %v",
+			tree.State().subtrees[subID].focus, tree.nextState.subtrees[subID].focus)
+	}
+
+	tree.UpdateAndProcessChanges(rootUpdate(0,
+		ent(0, node(a11y.RoleWindow)),
+	), noOpHandler)
+	if _, ok := tree.State().SubtreeRoot(subID); ok {
+		t.Fatal("expected removed subtree to be cleared from state.subtrees")
+	}
+	if len(tree.State().graftParents) != 0 {
+		t.Fatalf("expected state.graftParents to be empty, got %d", len(tree.State().graftParents))
+	}
+}

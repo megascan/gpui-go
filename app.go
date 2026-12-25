@@ -224,6 +224,7 @@ func (a *Application) WithAssets(assetSource AssetSource) *Application {
 	contextLock := a.app.BorrowMut()
 	contextLock.assetSource = assetSource
 	contextLock.svgRenderer = NewSvgRenderer(assetSource)
+	contextLock.svgRenderer.prewarmFonts(contextLock.bgExecutor)
 	contextLock.Release()
 	return a
 }
@@ -261,6 +262,8 @@ func (a *Application) WithWindowing(request WindowingRequest) *Application {
 }
 
 // Run starts the application. onFinishLaunching is called once the app is fully launched.
+// On js/wasm, Run retains the application and blocks so the WebAssembly instance stays alive
+// for asynchronous browser callbacks; use RunEmbedded for a non-blocking launch.
 func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	this := a.app
 	borrow := a.app.Borrow()
@@ -274,6 +277,7 @@ func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	})
 	if runtime.GOOS == "js" {
 		retainedApplications = append(retainedApplications, a)
+		select {}
 	}
 	runtime.KeepAlive(a)
 }
@@ -1108,6 +1112,9 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 
 	refCounts := entities.refCountsDropHandle()
 
+	svgRenderer := NewSvgRenderer(assetSource)
+	svgRenderer.prewarmFonts(backgroundExecutor)
+
 	textRenderingMode := TextRenderingModePlatformDefault
 	app := &AppCell{borrowOrigin: None[appBorrowOrigin]()}
 	app.app = App{
@@ -1124,7 +1131,7 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		foregroundExecutor:         foregroundExecutor,
 		foregroundJournal:          foregroundJournal,
 		hangMonitor:                nil,
-		svgRenderer:                NewSvgRenderer(assetSource),
+		svgRenderer:                svgRenderer,
 		loadingAssets:              newAssetCache(),
 		assetSource:                assetSource,
 		httpClient:                 httpClient,
@@ -1372,6 +1379,15 @@ func (cx *App) Shutdown() {
 	}
 
 	cx.dropWindows()
+	releaseActiveDrag(cx.activeDrag.Take())
+	if drag, ok := cx.platformOwnedDrag.Take().Get(); ok {
+		if suspended, ok := drag.state.(platformOwnedDragStateSuspended); ok {
+			suspended.drag.View.Release()
+		}
+	}
+	if cx.loadingAssets != nil {
+		cx.loadingAssets.clear(cx)
+	}
 	clear(cx.windowHandles)
 	cx.flushEffects()
 	cx.quitting = true
@@ -1580,6 +1596,9 @@ func (cx *App) recordEntitiesAccessed(windowHandle AnyWindowHandle, invalidator 
 	for entity := range trackedEntities {
 		if windows, ok := cx.windowInvalidatorsByEntity[entity]; ok {
 			delete(windows, windowHandle.id)
+			if len(windows) == 0 {
+				delete(cx.windowInvalidatorsByEntity, entity)
+			}
 		}
 	}
 	for entity := range entities {
@@ -2422,13 +2441,29 @@ func (cx *App) releaseDroppedFocusHandles() {
 		return
 	}
 
+	var droppedSet map[FocusID]struct{}
+	if len(focusHandles.droppedHandles) > 16 {
+		droppedSet = make(map[FocusID]struct{}, len(focusHandles.droppedHandles))
+		for _, id := range focusHandles.droppedHandles {
+			droppedSet[id] = struct{}{}
+		}
+	}
 	var windows []AnyWindowHandle
 	for _, window := range cx.windows.all() {
 		if window == nil {
 			continue
 		}
 		focus, ok := window.focus.Get()
-		if ok && slices.Contains(focusHandles.droppedHandles, focus) {
+		if !ok {
+			continue
+		}
+		var dropped bool
+		if droppedSet != nil {
+			_, dropped = droppedSet[focus]
+		} else {
+			dropped = slices.Contains(focusHandles.droppedHandles, focus)
+		}
+		if dropped {
 			windows = append(windows, window.handle)
 		}
 	}
@@ -3288,6 +3323,9 @@ func updateWindowTrail(windowID WindowID, window *Window, cx *App) bool {
 			for entityID := range tracked {
 				if windows, ok := cx.windowInvalidatorsByEntity[entityID]; ok {
 					delete(windows, windowID)
+					if len(windows) == 0 {
+						delete(cx.windowInvalidatorsByEntity, entityID)
+					}
 				}
 				if current, ok := cx.currentWindowByEntity[entityID]; ok && current == windowID {
 					delete(cx.currentWindowByEntity, entityID)

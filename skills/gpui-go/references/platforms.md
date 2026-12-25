@@ -12,8 +12,8 @@
 
 ## Status
 
-- Verified on Linux only. Every Linux example builds, runs and has a checked screenshot.
-- macOS, iOS, Windows and web (GOOS=js) are checked only by cross `go vet` and `go test -c` (plus Wine for some Windows tests). No real-OS run has happened yet. Treat behaviour there as unverified and say so when it matters, for example `Show` handling, menus or native views.
+- Verified on Linux (every Linux example builds, runs and has a checked screenshot) and tested on Windows 11 (the full test suite passes and the examples run; per-monitor DPI scaling, IME composition and toast banners are unconfirmed).
+- macOS, iOS and web (GOOS=js) are checked only by cross `go vet` and `go test -c`. No real-OS run has happened yet. Treat behaviour there as unverified and say so when it matters, for example `Show` handling, menus or native views.
 - On any other GOOS, `platform.Application()` panics with "gpui: the current platform is not ported yet". It does not return an error.
 
 ## Toolchain and module
@@ -57,7 +57,7 @@ func main() {
 ## Windows
 
 - No cgo: x/sys/windows plus hand-written COM, with D3D11, DirectComposition and DirectWrite. HLSL is compiled at startup with `d3dcompiler_47`.
-- There is no headless renderer, so screenshots go through a real window.
+- Headless rendering is supported via `platform.CurrentHeadlessRenderer`, which returns `DirectXHeadlessRenderer` (offscreen Direct3D 11 with WARP fallback).
 - `GPUI_DISABLE_DIRECT_COMPOSITION=1` (or `true`) disables DirectComposition. Other values are ignored.
 
 ## Web (wasm)
@@ -99,7 +99,8 @@ func main() {
 
 | Name | Effect |
 |---|---|
-| `-tags gpui_release` | Turns debug assertions off. `DebugSelector` becomes a no-op and double-`Hover` no longer panics |
+| `-tags gpui_release` | Turns debug assertions off. `DebugSelector` becomes a no-op, `debugCallerSourceLocation` returns `nil`, and double-`Hover` no longer panics |
+| `-tags release` or `-tags quiet` | Excludes embedded `styled.go`/`styled_gen.go` inspector reflection docs (`inspector_reflection_docs.go` vs `inspector_reflection_docs_release.go`, where `styledMethodDocs()` returns `nil`) |
 | `-tags gpui_profiler` | Enables the profiler (replaces the cargo feature) |
 | `ZED_HEADLESS` | Forces the headless platform on Linux |
 | `WAYLAND_DISPLAY`, `DISPLAY` | Backend selection |
