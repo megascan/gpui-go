@@ -1208,3 +1208,102 @@ func TestKeystroke_ShiftF10AndMenuParse(t *testing.T) {
 		}
 	}
 }
+
+type ariaDescribedByView struct {
+	showFirst  bool
+	showSecond bool
+}
+
+func (v *ariaDescribedByView) Render(_ *Window, _ *Context[ariaDescribedByView]) IntoElement {
+	root := NewDiv().
+		SizeFull().
+		Child(
+			NewDiv().
+				ID("trigger").
+				Role(a11y.RoleButton).
+				AriaLabel("Trigger").
+				AriaDescribedBy("desc-1", "desc-missing", "desc-2", "desc-1"),
+		)
+	if v.showFirst {
+		root = root.Child(
+			NewDiv().
+				ID("desc-node-1").
+				Role(a11y.RoleLabel).
+				AccessibilityID("desc-1").
+				AriaLabel("First description"),
+		)
+	}
+	if v.showSecond {
+		root = root.Child(
+			NewDiv().
+				ID("desc-node-2").
+				Role(a11y.RoleLabel).
+				AccessibilityID("desc-2").
+				AriaLabel("Second description"),
+		)
+	}
+	return root
+}
+
+func TestDiv_AriaDescribedByResolution(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[ariaDescribedByView]) *ariaDescribedByView {
+			return &ariaDescribedByView{showFirst: true, showSecond: true}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		findByLabel := func(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
+			for _, entry := range update.Nodes {
+				if l, ok := entry.Node.Label(); ok && l == label {
+					return entry.ID, entry.Node, true
+				}
+			}
+			return 0, a11y.Node{}, false
+		}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		_, trigger, ok := findByLabel(update, "Trigger")
+		if !ok {
+			t.Fatal("missing Trigger node")
+		}
+		desc1ID, _, ok := findByLabel(update, "First description")
+		if !ok {
+			t.Fatal("missing First description node")
+		}
+		desc2ID, _, ok := findByLabel(update, "Second description")
+		if !ok {
+			t.Fatal("missing Second description node")
+		}
+		if got, want := trigger.DescribedBy(), []a11y.NodeID{desc1ID, desc2ID}; !slices.Equal(got, want) {
+			t.Fatalf("DescribedBy = %v, want %v", got, want)
+		}
+
+		view.Update(cx.TestAppContext, func(v *ariaDescribedByView, cx *Context[ariaDescribedByView]) {
+			v.showSecond = false
+			cx.Notify()
+		})
+		cx.RunUntilParked()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, trigger, _ = findByLabel(update, "Trigger")
+		desc1ID, _, _ = findByLabel(update, "First description")
+		if got, want := trigger.DescribedBy(), []a11y.NodeID{desc1ID}; !slices.Equal(got, want) {
+			t.Fatalf("DescribedBy after hiding second = %v, want %v", got, want)
+		}
+
+		view.Update(cx.TestAppContext, func(v *ariaDescribedByView, cx *Context[ariaDescribedByView]) {
+			v.showFirst = false
+			cx.Notify()
+		})
+		cx.RunUntilParked()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, trigger, _ = findByLabel(update, "Trigger")
+		if got := trigger.DescribedBy(); len(got) != 0 {
+			t.Fatalf("DescribedBy with all targets hidden = %v, want empty", got)
+		}
+	})
+}
