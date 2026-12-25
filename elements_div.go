@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -593,6 +594,36 @@ func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.ensureAria().readOnly = Some(readOnly)
 }
 
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
+	i.ensureAria().describedBy = slices.Clone(ids)
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (i *Interactivity) AriaLabelledBy(ids ...SharedString) {
+	i.ensureAria().labelledBy = slices.Clone(ids)
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (i *Interactivity) AriaControls(ids ...SharedString) {
+	i.ensureAria().controls = slices.Clone(ids)
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (i *Interactivity) AriaOwns(ids ...SharedString) {
+	i.ensureAria().owns = slices.Clone(ids)
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (i *Interactivity) AriaErrorMessage(id SharedString) {
+	i.ensureAria().errorMessage = Some(id)
+}
+
+// HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
+func (i *Interactivity) HasAriaKeyshortcuts() bool {
+	return i.extra != nil && i.extra.aria != nil && i.extra.aria.keyshortcuts.IsSome()
+}
+
 func (i *Interactivity) hasPinchListeners() bool {
 	return i.extra != nil && len(i.extra.pinchListeners) != 0
 }
@@ -626,8 +657,13 @@ func newStateful[E any](element E) *Stateful[E] {
 // TrackFocus tracks handle's focus state for the element and makes it focusable.
 func (m *Interactive[S]) TrackFocus(handle FocusHandle) S {
 	ex := m.self.Interactivity().ensureExtra()
+	if prev, ok := ex.trackedFocusHandle.Get(); ok {
+		prev.Release()
+	}
+	cloned := handle.Clone()
 	ex.focusable = true
-	ex.trackedFocusHandle = Some(handle.Clone())
+	ex.trackedFocusHandle = Some(cloned)
+	ex.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
 	return m.self
 }
 
@@ -1143,6 +1179,36 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaDescribedBy(ids...)
+	return m.self
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaLabelledBy(ids...)
+	return m.self
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().AriaControls(ids...)
+	return m.self
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (m *StatefulInteractive[S]) AriaOwns(ids ...SharedString) S {
+	m.self.Interactivity().AriaOwns(ids...)
+	return m.self
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().AriaErrorMessage(id)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1481,6 +1547,30 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	describedBy      []SharedString
+	labelledBy       []SharedString
+	controls         []SharedString
+	owns             []SharedString
+	errorMessage     Option[SharedString]
+}
+
+func (a *ariaProperties) hasRelations() bool {
+	return len(a.describedBy) > 0 ||
+		len(a.labelledBy) > 0 ||
+		len(a.controls) > 0 ||
+		len(a.owns) > 0 ||
+		a.errorMessage.IsSome()
+}
+
+func (a *ariaProperties) pendingRelations(nodeID a11y.NodeID) a11yPendingRelations {
+	return a11yPendingRelations{
+		nodeID:       nodeID,
+		describedBy:  a.describedBy,
+		labelledBy:   a.labelledBy,
+		controls:     a.controls,
+		owns:         a.owns,
+		errorMessage: a.errorMessage,
+	}
 }
 
 type interactivityExtra struct {
@@ -1488,6 +1578,7 @@ type interactivityExtra struct {
 	keyContext                  Option[KeyContext]
 	focusable                   bool
 	trackedFocusHandle          Option[FocusHandle]
+	trackedFocusDropRegistered  bool
 	trackedScrollHandle         Option[ScrollHandle]
 	scrollAnchor                Option[ScrollAnchor]
 	scrollOffset                *Point[Pixels]
