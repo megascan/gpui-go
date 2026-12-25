@@ -461,7 +461,7 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 		}
 		inner.orderScratch = append(inner.orderScratch[:0], inner.order...)
 		for _, id := range inner.orderScratch {
-			if entry, ok := inner.sources[id]; ok {
+			if entry, ok := inner.sources[id]; ok && entry.enabled {
 				if lifecycle, ok := entry.source.(LifecycleEventSource); ok {
 					lifecycle.BeforeHandleEvents(Readiness{}, false)
 				}
