@@ -1,6 +1,9 @@
 package gpui
 
-const boundsTreeMaxChildren = 12
+const (
+	boundsTreeMaxChildren = 12
+	boundsTreeMinChildren = boundsTreeMaxChildren / 2
+)
 
 type boundsTree[U Number] struct {
 	nodes       []boundsTreeNode[U]
@@ -250,79 +253,69 @@ func (t *boundsTree[U]) insertLeaf(bounds nodeBounds[U], key boundsTreeKey) int3
 			panic("internal error: entered unreachable code: Should only traverse internal nodes")
 		}
 		children := t.children[current.children].asSlice()
+		if t.nodes[children[0]].leaf() {
+			break
+		}
 
 		t.insertPath = append(t.insertPath, currentIdx)
 
 		bestChildIdx := children[0]
-		bestChildPos := 0
-		bestCost := bounds.union(&t.nodes[bestChildIdx].bounds).halfPerimeter()
+		bestHP := t.nodes[bestChildIdx].bounds.halfPerimeter()
+		bestEnlargement := bounds.union(&t.nodes[bestChildIdx].bounds).halfPerimeter() - bestHP
 
 		for pos := 1; pos < len(children); pos++ {
 			childIdx := children[pos]
-			cost := bounds.union(&t.nodes[childIdx].bounds).halfPerimeter()
-			if cost < bestCost {
-				bestCost = cost
+			childHP := t.nodes[childIdx].bounds.halfPerimeter()
+			enlargement := bounds.union(&t.nodes[childIdx].bounds).halfPerimeter() - childHP
+			if enlargement < bestEnlargement || (enlargement == bestEnlargement && childHP < bestHP) {
+				bestEnlargement = enlargement
+				bestHP = childHP
 				bestChildIdx = childIdx
-				bestChildPos = pos
 			}
 		}
 
-		if t.nodes[bestChildIdx].leaf() {
-			if t.children[current.children].length() < boundsTreeMaxChildren {
-				node := &t.nodes[currentIdx]
-				c := &t.children[node.children]
-				c.push(newLeafIdx)
-				if key.cmp(node.maxKey) <= 0 {
-					last := c.length() - 1
-					c.indices[last-1], c.indices[last] = c.indices[last], c.indices[last-1]
-				}
-
-				node.bounds = node.bounds.union(&bounds)
-				node.maxKey = maxBoundsTreeKey(node.maxKey, key)
-				break
-			}
-			siblingBounds := t.nodes[bestChildIdx].bounds
-			siblingKey := t.nodes[bestChildIdx].maxKey
-
-			var newChildren boundsTreeNodeChildren
-			if key.cmp(siblingKey) > 0 {
-				newChildren.push(bestChildIdx)
-				newChildren.push(newLeafIdx)
-			} else {
-				newChildren.push(newLeafIdx)
-				newChildren.push(bestChildIdx)
-			}
-
-			newInternalMaxKey := maxBoundsTreeKey(siblingKey, key)
-			newInternalIdx := t.pushInternal(siblingBounds.union(&bounds), newInternalMaxKey, newChildren)
-
-			parent := &t.nodes[currentIdx]
-			c := &t.children[parent.children]
-			childrenLen := c.length()
-
-			c.indices[bestChildPos] = newInternalIdx
-
-			if newInternalMaxKey.cmp(parent.maxKey) > 0 {
-				c.indices[bestChildPos], c.indices[childrenLen-1] = c.indices[childrenLen-1], c.indices[bestChildPos]
-			}
-			break
-		}
 		currentIdx = bestChildIdx
 	}
 
-	updatedChildIdx := None[int32]()
-	for i := len(t.insertPath) - 1; i >= 0; i-- {
-		nodeIdx := t.insertPath[i]
-		node := &t.nodes[nodeIdx]
+	splitSibling := None[int32]()
+	updatedChildIdx := currentIdx
+
+	if t.children[t.nodes[currentIdx].children].length() < boundsTreeMaxChildren {
+		node := &t.nodes[currentIdx]
+		c := &t.children[node.children]
+		c.push(newLeafIdx)
+		if key.cmp(node.maxKey) <= 0 {
+			last := c.length() - 1
+			c.indices[last-1], c.indices[last] = c.indices[last], c.indices[last-1]
+		}
 		node.bounds = node.bounds.union(&bounds)
+		node.maxKey = maxBoundsTreeKey(node.maxKey, key)
+	} else {
+		splitSibling = Some(t.splitNode(currentIdx, newLeafIdx))
+	}
 
-		if node.maxKey.less(key) {
-			node.maxKey = key
-
-			if childIdx, ok := updatedChildIdx.Get(); ok && !node.leaf() {
-				c := &t.children[node.children]
+	for i := len(t.insertPath) - 1; i >= 0; i-- {
+		parentIdx := t.insertPath[i]
+		if siblingIdx, hasSplit := splitSibling.Get(); hasSplit {
+			if t.children[t.nodes[parentIdx].children].length() < boundsTreeMaxChildren {
+				parent := &t.nodes[parentIdx]
+				c := &t.children[parent.children]
+				c.push(siblingIdx)
+				parent.bounds = parent.bounds.union(&bounds)
+				t.placeMaxKeyChildLast(parentIdx)
+				splitSibling = None[int32]()
+				updatedChildIdx = parentIdx
+			} else {
+				splitSibling = Some(t.splitNode(parentIdx, siblingIdx))
+			}
+		} else {
+			parent := &t.nodes[parentIdx]
+			parent.bounds = parent.bounds.union(&bounds)
+			if parent.maxKey.less(key) {
+				parent.maxKey = key
+				c := &t.children[parent.children]
 				for pos, ch := range c.asSlice() {
-					if ch == childIdx {
+					if ch == updatedChildIdx {
 						last := c.length() - 1
 						if pos != last {
 							c.indices[pos], c.indices[last] = c.indices[last], c.indices[pos]
@@ -331,10 +324,152 @@ func (t *boundsTree[U]) insertLeaf(bounds nodeBounds[U], key boundsTreeKey) int3
 					}
 				}
 			}
+			updatedChildIdx = parentIdx
+		}
+	}
+
+	if siblingIdx, hasSplit := splitSibling.Get(); hasSplit {
+		leftBounds := t.nodes[rootIdx].bounds
+		leftKey := t.nodes[rootIdx].maxKey
+		rightBounds := t.nodes[siblingIdx].bounds
+		rightKey := t.nodes[siblingIdx].maxKey
+
+		var rootChildren boundsTreeNodeChildren
+		if rightKey.cmp(leftKey) > 0 {
+			rootChildren.push(rootIdx)
+			rootChildren.push(siblingIdx)
+		} else {
+			rootChildren.push(siblingIdx)
+			rootChildren.push(rootIdx)
 		}
 
-		updatedChildIdx = Some(nodeIdx)
+		newRootIdx := t.pushInternal(
+			leftBounds.union(&rightBounds),
+			maxBoundsTreeKey(leftKey, rightKey),
+			rootChildren,
+		)
+		t.root = Some(newRootIdx)
 	}
 
 	return newLeafIdx
+}
+
+func (t *boundsTree[U]) splitNodeLess(a, b int32, splitX bool) bool {
+	ba := &t.nodes[a].bounds
+	bb := &t.nodes[b].bounds
+	if splitX {
+		if ba.minX != bb.minX {
+			return ba.minX < bb.minX
+		}
+		if ba.maxX != bb.maxX {
+			return ba.maxX < bb.maxX
+		}
+		if ba.minY != bb.minY {
+			return ba.minY < bb.minY
+		}
+		return ba.maxY < bb.maxY
+	}
+	if ba.minY != bb.minY {
+		return ba.minY < bb.minY
+	}
+	if ba.maxY != bb.maxY {
+		return ba.maxY < bb.maxY
+	}
+	if ba.minX != bb.minX {
+		return ba.minX < bb.minX
+	}
+	return ba.maxX < bb.maxX
+}
+
+func (t *boundsTree[U]) splitNode(nodeIdx int32, extraChildIdx int32) int32 {
+	var all [boundsTreeMaxChildren + 1]int32
+	c := &t.children[t.nodes[nodeIdx].children]
+	copy(all[:boundsTreeMaxChildren], c.indices[:boundsTreeMaxChildren])
+	all[boundsTreeMaxChildren] = extraChildIdx
+
+	totalBounds := t.nodes[all[0]].bounds
+	for i := 1; i < len(all); i++ {
+		totalBounds = totalBounds.union(&t.nodes[all[i]].bounds)
+	}
+	splitX := (totalBounds.maxX - totalBounds.minX) >= (totalBounds.maxY - totalBounds.minY)
+
+	for i := 1; i < len(all); i++ {
+		keyIdx := all[i]
+		j := i
+		for j > 0 && t.splitNodeLess(keyIdx, all[j-1], splitX) {
+			all[j] = all[j-1]
+			j--
+		}
+		all[j] = keyIdx
+	}
+
+	left6 := t.nodes[all[0]].bounds
+	for i := 1; i < boundsTreeMinChildren; i++ {
+		left6 = left6.union(&t.nodes[all[i]].bounds)
+	}
+	left7 := left6.union(&t.nodes[all[boundsTreeMinChildren]].bounds)
+
+	right6 := t.nodes[all[boundsTreeMinChildren+1]].bounds
+	for i := boundsTreeMinChildren + 2; i < len(all); i++ {
+		right6 = right6.union(&t.nodes[all[i]].bounds)
+	}
+	right7 := right6.union(&t.nodes[all[boundsTreeMinChildren]].bounds)
+
+	splitPos := boundsTreeMinChildren
+	leftBounds := left6
+	rightBounds := right7
+	if left7.halfPerimeter()+right6.halfPerimeter() < left6.halfPerimeter()+right7.halfPerimeter() {
+		splitPos = boundsTreeMinChildren + 1
+		leftBounds = left7
+		rightBounds = right6
+	}
+
+	leftChildren, leftMaxKey := t.buildChildrenGroup(all[:splitPos])
+	rightChildren, rightMaxKey := t.buildChildrenGroup(all[splitPos:])
+
+	node := &t.nodes[nodeIdx]
+	t.children[node.children] = leftChildren
+	node.bounds = leftBounds
+	node.maxKey = leftMaxKey
+
+	return t.pushInternal(rightBounds, rightMaxKey, rightChildren)
+}
+
+func (t *boundsTree[U]) buildChildrenGroup(indices []int32) (boundsTreeNodeChildren, boundsTreeKey) {
+	var children boundsTreeNodeChildren
+	maxPos := 0
+	maxKey := t.nodes[indices[0]].maxKey
+	children.push(indices[0])
+	for i := 1; i < len(indices); i++ {
+		idx := indices[i]
+		children.push(idx)
+		if k := t.nodes[idx].maxKey; k.cmp(maxKey) > 0 {
+			maxKey = k
+			maxPos = i
+		}
+	}
+	last := children.length() - 1
+	if maxPos != last {
+		children.indices[maxPos], children.indices[last] = children.indices[last], children.indices[maxPos]
+	}
+	return children, maxKey
+}
+
+func (t *boundsTree[U]) placeMaxKeyChildLast(nodeIdx int32) {
+	node := &t.nodes[nodeIdx]
+	c := &t.children[node.children]
+	slice := c.asSlice()
+	maxPos := 0
+	maxKey := t.nodes[slice[0]].maxKey
+	for i := 1; i < len(slice); i++ {
+		if k := t.nodes[slice[i]].maxKey; k.cmp(maxKey) > 0 {
+			maxKey = k
+			maxPos = i
+		}
+	}
+	last := len(slice) - 1
+	if maxPos != last {
+		c.indices[maxPos], c.indices[last] = c.indices[last], c.indices[maxPos]
+	}
+	node.maxKey = maxKey
 }
