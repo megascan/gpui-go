@@ -323,7 +323,7 @@ func (t *DataTable) renderScrollbar(_ *gpui.Window, cx *gpui.Context[DataTable])
 		gpui.Px(4.),
 		max(tableHeight-scrollbarThumbHeight-gpui.Px(4.), gpui.Px(4.)),
 	)
-	entity := cx.Entity()
+	entity := cx.WeakEntity()
 	scrollHandle := t.scrollHandle.State.BaseHandle
 
 	return gpui.NewDiv().
@@ -340,50 +340,46 @@ func (t *DataTable) renderScrollbar(_ *gpui.Window, cx *gpui.Context[DataTable])
 			gpui.NewCanvas(
 				func(gpui.Bounds[gpui.Pixels], *gpui.Window, *gpui.App) struct{} { return struct{}{} },
 				func(thumbBounds gpui.Bounds[gpui.Pixels], _ struct{}, window *gpui.Window, _ *gpui.App) {
-					{
-						entity := entity.Clone()
-						window.OnMouseEvent(func(ev *gpui.MouseDownEvent, _ gpui.DispatchPhase, _ *gpui.Window, cx *gpui.App) {
-							if !thumbBounds.Contains(ev.Position) {
-								return
-							}
+					window.OnMouseEvent(func(ev *gpui.MouseDownEvent, _ gpui.DispatchPhase, _ *gpui.Window, cx *gpui.App) {
+						if !thumbBounds.Contains(ev.Position) {
+							return
+						}
 
-							entity.Update(cx, func(this *DataTable, _ *gpui.Context[DataTable]) {
-								this.dragPosition = gpui.Some(
-									ev.Position.Sub(thumbBounds.Origin).Sub(tableBounds.Origin),
-								)
-							})
+						_ = entity.Update(cx, func(this *DataTable, _ *gpui.Context[DataTable]) {
+							this.dragPosition = gpui.Some(
+								ev.Position.Sub(thumbBounds.Origin).Sub(tableBounds.Origin),
+							)
 						})
-					}
-					{
-						entity := entity.Clone()
-						window.OnMouseEvent(func(_ *gpui.MouseUpEvent, _ gpui.DispatchPhase, _ *gpui.Window, cx *gpui.App) {
-							entity.Update(cx, func(this *DataTable, _ *gpui.Context[DataTable]) {
-								this.dragPosition = gpui.None[gpui.Point[gpui.Pixels]]()
-							})
+					})
+					window.OnMouseEvent(func(_ *gpui.MouseUpEvent, _ gpui.DispatchPhase, _ *gpui.Window, cx *gpui.App) {
+						_ = entity.Update(cx, func(this *DataTable, _ *gpui.Context[DataTable]) {
+							this.dragPosition = gpui.None[gpui.Point[gpui.Pixels]]()
 						})
-					}
+					})
 
 					window.OnMouseEvent(func(ev *gpui.MouseMoveEvent, _ gpui.DispatchPhase, _ *gpui.Window, cx *gpui.App) {
 						if !ev.Dragging() {
 							return
 						}
 
-						dragPos, ok := entity.Read(cx).dragPosition.Get()
-						if !ok {
-							return
-						}
+						_ = entity.Update(cx, func(this *DataTable, cx *gpui.Context[DataTable]) {
+							dragPos, ok := this.dragPosition.Get()
+							if !ok {
+								return
+							}
 
-						insideOffset := dragPos.Y
-						percentage := min(max(float32((ev.Position.Y-tableBounds.Origin.Y+insideOffset)/
-							tableBounds.Size.Height), 0.), 1.)
+							insideOffset := dragPos.Y
+							percentage := min(max(float32((ev.Position.Y-tableBounds.Origin.Y+insideOffset)/
+								tableBounds.Size.Height), 0.), 1.)
 
-						offsetY := clampPx(
-							(scrollHeight-tableBounds.Size.Height)*gpui.Pixels(percentage),
-							gpui.Px(0.),
-							scrollHeight-scrollbarThumbHeight,
-						)
-						scrollHandle.SetOffset(gpui.NewPoint(gpui.Px(0.), -offsetY))
-						cx.Notify(entity.EntityID())
+							offsetY := clampPx(
+								(scrollHeight-tableBounds.Size.Height)*gpui.Pixels(percentage),
+								gpui.Px(0.),
+								scrollHeight-scrollbarThumbHeight,
+							)
+							scrollHandle.SetOffset(gpui.NewPoint(gpui.Px(0.), -offsetY))
+							cx.Notify()
+						})
 					})
 				},
 			).SizeFull(),
@@ -394,6 +390,16 @@ func styled(style *gpui.StyleRefinement) *gpui.Styled[*gpui.StyleRefinement] {
 	var s gpui.Styled[*gpui.StyleRefinement]
 	gpui.BindStyled(&s, style)
 	return &s
+}
+
+func weakProcessor[T, E, R any](cx *gpui.Context[T], f func(this *T, event E, window *gpui.Window, cx *gpui.Context[T]) R) func(event E, window *gpui.Window, cx *gpui.App) R {
+	view := cx.WeakEntity()
+	return func(event E, window *gpui.Window, cx *gpui.App) R {
+		result, _ := view.UpdateR(cx, func(this *T, cx *gpui.Context[T]) R {
+			return f(this, event, window, cx)
+		})
+		return result
+	}
 }
 
 // Render renders the view.
@@ -455,7 +461,7 @@ func (t *DataTable) Render(window *gpui.Window, cx *gpui.Context[DataTable]) gpu
 							gpui.NewUniformList(
 								"items",
 								len(t.quotes),
-								cx.Processor(func(this *DataTable, visibleRange gpui.Range, _ *gpui.Window, _ *gpui.Context[DataTable]) []TableRow {
+								weakProcessor(cx, func(this *DataTable, visibleRange gpui.Range, _ *gpui.Window, _ *gpui.Context[DataTable]) []TableRow {
 									this.visibleRange = visibleRange
 									items := make([]TableRow, 0, visibleRange.End-visibleRange.Start)
 									for i := visibleRange.Start; i < visibleRange.End; i++ {
