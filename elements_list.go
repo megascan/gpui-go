@@ -74,6 +74,11 @@ func (s ListState) Release() {
 	}
 }
 
+// DropElementState releases all focus handles held by this list state when evicted from element state.
+func (s ListState) DropElementState() {
+	s.Release()
+}
+
 type listStateInner struct {
 	lastLayoutBounds         Option[Bounds[Pixels]]
 	lastPadding              Option[Edges[Pixels]]
@@ -725,11 +730,7 @@ func (s ListState) SyncCount(count int) {
 // Splice informs the list state that the items in oldRange have been replaced by count new items
 // that must be recalculated.
 func (s ListState) Splice(oldRange Range, count int) {
-	focusHandles := make([]Option[FocusHandle], count)
-	for i := range focusHandles {
-		focusHandles[i] = None[FocusHandle]()
-	}
-	s.SpliceFocusable(oldRange, focusHandles...)
+	s.spliceInternal(oldRange, count, nil)
 }
 
 // SpliceFocusable registers with the list state that the items in oldRange have been replaced by
@@ -738,17 +739,27 @@ func (s ListState) Splice(oldRange Range, count int) {
 // out of view, the list will continue to render it to allow keyboard interaction. The list takes
 // over the handles and releases them when their items are removed.
 func (s ListState) SpliceFocusable(oldRange Range, focusHandles ...Option[FocusHandle]) {
+	s.spliceInternal(oldRange, len(focusHandles), focusHandles)
+}
+
+func (s ListState) spliceInternal(oldRange Range, count int, focusHandles []Option[FocusHandle]) {
 	state := s.inner
 
 	oldItems := state.countCursor()
 	newItems := oldItems.Slice(listCount(oldRange.Start), sumtree.BiasRight)
 	removed := oldItems.Slice(listCount(oldRange.End), sumtree.BiasRight)
 
-	splicedCount := 0
-	spliced := make([]listItem, 0, len(focusHandles))
-	for i, focusHandle := range focusHandles {
-		splicedCount++
-		spliced = append(spliced, listItemUnmeasured(state.estimatedSizeHint(oldRange.Start+i), focusHandle))
+	splicedCount := count
+	var spliced []listItem
+	if count > 0 {
+		spliced = make([]listItem, count)
+		for i := range count {
+			fh := None[FocusHandle]()
+			if focusHandles != nil {
+				fh = focusHandles[i]
+			}
+			spliced[i] = listItemUnmeasured(state.estimatedSizeHint(oldRange.Start+i), fh)
+		}
 	}
 	newItems.Extend(spliced, listUnit{})
 	newItems.Append(oldItems.Suffix(), listUnit{})

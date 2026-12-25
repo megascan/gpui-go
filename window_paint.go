@@ -13,6 +13,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/collections"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
@@ -244,6 +245,7 @@ func (w *Window) ReplaceRoot[V any](cx *App, buildView func(window *Window, cx *
 		old.Release()
 	}
 	w.root = Some(AnyViewFromEntity(view.Clone()))
+	w.keyDispatchDirty = true
 	w.Refresh()
 	return view
 }
@@ -497,26 +499,64 @@ func (w *Window) DisableFocus(cx *App) {
 
 // FocusNext moves focus to the next tab stop.
 func (w *Window) FocusNext(cx *App) {
+	w.focusNext(cx)
+}
+
+func (w *Window) focusNext(cx *App) bool {
 	if !w.focusEnabled {
-		return
+		return false
+	}
+
+	if cx.PlatformInfo().Target == PlatformTargetWeb {
+		handle, ok, exited := w.renderedFrame.tabStops.nextBounded(w.focus)
+		if ok {
+			defer handle.Release()
+			w.Focus(handle, cx)
+			return true
+		}
+		if exited {
+			w.Blur(cx)
+		}
+		return false
 	}
 
 	if handle, ok := w.renderedFrame.tabStops.next(w.focus); ok {
 		defer handle.Release()
 		w.Focus(handle, cx)
+		return true
 	}
+	return false
 }
 
 // FocusPrev moves focus to the previous tab stop.
 func (w *Window) FocusPrev(cx *App) {
+	w.focusPrev(cx)
+}
+
+func (w *Window) focusPrev(cx *App) bool {
 	if !w.focusEnabled {
-		return
+		return false
+	}
+
+	if cx.PlatformInfo().Target == PlatformTargetWeb {
+		handle, ok, exited := w.renderedFrame.tabStops.prevBounded(w.focus)
+		if ok {
+			defer handle.Release()
+			w.Focus(handle, cx)
+			return true
+		}
+		if exited {
+			w.Blur(cx)
+		}
+		return false
 	}
 
 	if handle, ok := w.renderedFrame.tabStops.prev(w.focus); ok {
 		defer handle.Release()
 		w.Focus(handle, cx)
+		return true
 	}
+	return false
 }
 
 // TextSystem returns the window's text system.
@@ -879,6 +919,18 @@ func (w *Window) PaintedUnderlines() []Underline {
 // Resize sets the content size of the window.
 func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
+}
+
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) SetWindowBounds(bounds Bounds[Pixels]) {
+	w.platformWindow.SetWindowBounds(bounds)
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) MoveWindow(origin Point[Pixels]) {
+	w.platformWindow.MoveWindow(origin)
 }
 
 type popupPlatformWindow interface {
@@ -1260,7 +1312,8 @@ func (w *Window) PaintUnderlineWithExclusions(origin Point[Pixels], width Pixels
 		return
 	}
 
-	spans := make([]ScaledPixelsRange, 0, 4)
+	var spanBuf [4]ScaledPixelsRange
+	spans := spanBuf[:0]
 	for _, span := range exclusions {
 		start := max(span.Start, bounds.Left())
 		end := min(span.End, bounds.Right())
@@ -1460,6 +1513,9 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 			w.renderedFrame.inputHandlers = append(w.renderedFrame.inputHandlers, inputHandler)
 		}
 	}
+	focusGeneration := w.focusGeneration
+	hadPrompt := w.prompt.IsSome()
+	w.keyDispatchDirty = false
 	if !cx.mode.shouldSkipDrawing() {
 		w.layoutEngine.clearIfScaleFactorChanged(w.scaleFactor)
 		w.drawRoots(cx)
@@ -1502,12 +1558,16 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	w.nextFrame.finish(w.renderedFrame)
 
 	w.invalidator.setPhase(drawPhaseFocus)
-	previousFocusPath := w.renderedFrame.focusPath()
+	w.prevFocusPathScratch = w.renderedFrame.focusPathInto(w.prevFocusPathScratch)
+	previousFocusPath := w.prevFocusPathScratch
 	previousWindowActive := w.renderedFrame.windowActive
 	w.renderedFrame, w.nextFrame = w.nextFrame, w.renderedFrame
+	w.renderedFocusGeneration = focusGeneration
+	w.renderedHadPrompt = hadPrompt
 	*w.sceneAnimationInterval = OptionFrom(w.renderedFrame.scene.animationFrameInterval())
 	w.nextFrame.clear()
-	currentFocusPath := w.renderedFrame.focusPath()
+	w.currFocusPathScratch = w.renderedFrame.focusPathInto(w.currFocusPathScratch)
+	currentFocusPath := w.currFocusPathScratch
 	currentWindowActive := w.renderedFrame.windowActive
 	focusBeforeListeners := w.focus
 
@@ -1520,11 +1580,11 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 		}
 
 		var event windowFocusEvent
-		if previousWindowActive {
-			event.previousFocusPath = previousFocusPath
+		if previousWindowActive && len(previousFocusPath) > 0 {
+			event.previousFocusPath = slices.Clone(previousFocusPath)
 		}
-		if currentWindowActive {
-			event.currentFocusPath = currentFocusPath
+		if currentWindowActive && len(currentFocusPath) > 0 {
+			event.currentFocusPath = slices.Clone(currentFocusPath)
 		}
 		w.focusListeners.retain(func(listener *anyWindowFocusListener) bool { return (*listener)(&event, w, cx) })
 	}
@@ -1764,10 +1824,24 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 			continue
 		}
 
+		startNodeCount := 0
+		if w.a11y.isActive() {
+			startNodeCount = len(w.a11y.nodes.allNodes)
+		}
 		w.WithAbsoluteElementOffset(bounds.Origin, func(window *Window) struct{} {
 			element.Prepaint(window, cx)
 			return struct{}{}
 		})
+		if w.a11y.isActive() {
+			if triggerNodeID, ok := tooltipRequest.triggerNodeID.Get(); ok {
+				for i := len(w.a11y.nodes.allNodes) - 1; i >= startNodeCount; i-- {
+					if w.a11y.nodes.allNodes[i].Node.Role() == a11y.RoleTooltip {
+						w.a11y.nodes.recordTooltipLink(triggerNodeID, w.a11y.nodes.allNodes[i].ID)
+						break
+					}
+				}
+			}
+		}
 
 		w.tooltipBounds = Some(tooltipBounds{id: tooltipRequest.id, bounds: bounds})
 		w.noteTooltipShown(cx)
@@ -1777,7 +1851,7 @@ func (w *Window) prepaintTooltip(cx *App) Option[AnyElement] {
 }
 
 func assertElementIDStackEmpty(stack *elementIDStack) {
-	if n := len(stack.ids); n != 0 {
+	if n := stack.len(); n != 0 {
 		panic(fmt.Sprintf("assertion `left == right` failed\n  left: %d\n right: 0", n))
 	}
 }
@@ -1797,9 +1871,13 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 		}
 		depth++
 
-		traversalOrder := make([]int, 0, roundEnd-roundStart)
-		for ix := roundStart; ix < roundEnd; ix++ {
-			traversalOrder = append(traversalOrder, ix)
+		roundLen := roundEnd - roundStart
+		if cap(w.deferredDrawOrderScratch) < roundLen {
+			w.deferredDrawOrderScratch = make([]int, roundLen)
+		}
+		traversalOrder := w.deferredDrawOrderScratch[:roundLen]
+		for i := range roundLen {
+			traversalOrder[i] = roundStart + i
 		}
 		slices.SortStableFunc(traversalOrder, func(a, b int) int {
 			return cmp.Compare(w.nextFrame.deferredDraws[a].priority, w.nextFrame.deferredDraws[b].priority)
@@ -1824,8 +1902,10 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
 							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
 								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-									element.Prepaint(window, cx)
-									return struct{}{}
+									return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+										element.Prepaint(window, cx)
+										return struct{}{}
+									})
 								})
 							})
 						})
@@ -1834,7 +1914,14 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 				w.nextFrame.deferredDraws[deferredDrawIx].accessedEntities = accessedEntities
 				w.nextFrame.deferredDraws[deferredDrawIx].element = Some(element)
 			} else {
-				cx.entities.extendAccessed(slices.Collect(maps.Keys(w.nextFrame.deferredDraws[deferredDrawIx].accessedEntities)))
+				accessed := w.nextFrame.deferredDraws[deferredDrawIx].accessedEntities
+				if len(accessed) > 0 {
+					w.accessedEntitiesScratch = w.accessedEntitiesScratch[:0]
+					for id := range accessed {
+						w.accessedEntitiesScratch = append(w.accessedEntitiesScratch, id)
+					}
+					cx.entities.extendAccessed(w.accessedEntitiesScratch)
+				}
 				w.reusePrepaint(prepaintRange.start, prepaintRange.end)
 			}
 			prepaintEnd := w.prepaintIndex()
@@ -1864,7 +1951,7 @@ func (w *Window) paintDeferredDraws(cx *App) {
 
 		paintStart := w.paintIndex()
 		var resumedTraps []int
-		if !deferredDraw.inert {
+		if !deferredDraw.inert && !deferredDraw.presentationOnly {
 			resumedTraps = w.nextFrame.enclosingFocusTraps(deferredDraw.parentNode)
 			for _, trapID := range resumedTraps {
 				w.nextFrame.tabStops.resumeTrap(trapID)
@@ -1877,8 +1964,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
 						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
 							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-								element.Paint(window, cx)
-								return struct{}{}
+								return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+									element.Paint(window, cx)
+									return struct{}{}
+								})
 							})
 						})
 					})
@@ -1903,7 +1992,10 @@ func (w *Window) paintDeferredDraws(cx *App) {
 
 func (w *Window) deferredDrawTraversalOrder() []int {
 	deferredCount := len(w.nextFrame.deferredDraws)
-	sortedIndices := make([]int, deferredCount)
+	if cap(w.deferredDrawOrderScratch) < deferredCount {
+		w.deferredDrawOrderScratch = make([]int, deferredCount)
+	}
+	sortedIndices := w.deferredDrawOrderScratch[:deferredCount]
 	for ix := range sortedIndices {
 		sortedIndices[ix] = ix
 	}
@@ -1962,15 +2054,20 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			paintRange:       draw.paintRange,
 			accessedEntities: maps.Clone(draw.accessedEntities),
 			inert:            draw.inert,
+			presentationOnly: draw.presentationOnly,
 		})
 	}
 }
 
 func (w *Window) paintIndex() paintIndex {
+	var mouseListenersIndex [mouseListenerKindCount]int
+	for k := range mouseListenersIndex {
+		mouseListenersIndex[k] = len(w.nextFrame.mouseListeners[k])
+	}
 	return paintIndex{
 		sceneIndex:                 w.nextFrame.scene.Len(),
 		debugBoundsIndex:           len(w.nextFrame.debugBoundsRecords),
-		mouseListenersIndex:        len(w.nextFrame.mouseListeners),
+		mouseListenersIndex:        mouseListenersIndex,
 		inputHandlersIndex:         len(w.nextFrame.inputHandlers),
 		cursorStylesIndex:          len(w.nextFrame.cursorStyles),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
@@ -1990,9 +2087,11 @@ func (w *Window) reusePaint(start, end paintIndex) {
 		w.nextFrame.inputHandlers = append(w.nextFrame.inputHandlers, w.renderedFrame.inputHandlers[i])
 		w.renderedFrame.inputHandlers[i] = nil
 	}
-	for i := start.mouseListenersIndex; i < end.mouseListenersIndex; i++ {
-		w.nextFrame.mouseListeners = append(w.nextFrame.mouseListeners, w.renderedFrame.mouseListeners[i])
-		w.renderedFrame.mouseListeners[i] = nil
+	for k := range start.mouseListenersIndex {
+		for i := start.mouseListenersIndex[k]; i < end.mouseListenersIndex[k]; i++ {
+			w.nextFrame.mouseListeners[k] = append(w.nextFrame.mouseListeners[k], w.renderedFrame.mouseListeners[k][i])
+			w.renderedFrame.mouseListeners[k][i] = nil
+		}
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
@@ -2097,10 +2196,23 @@ func (w *Window) drop() {
 	w.pendingFocusRestore = nil
 	w.pendingTrapAutoFocus = nil
 	w.dismissibleTooltips = nil
-	if w.closeA11yChannels != nil {
-		w.closeA11yChannels()
-		w.closeA11yChannels = nil
+	if w.windowProfiler != nil {
+		w.windowProfiler.Close()
+		w.windowProfiler = nil
 	}
+	if inspector, ok := w.inspector.Take().Get(); ok {
+		inspector.Release()
+	}
+	releasePendingInput(w.pendingInput)
+	w.pendingInput = nil
+	w.takeLongPressTimer()
+	for _, waiter := range w.resizeWaiters {
+		waiter.done = true
+		if waiter.timeout != nil {
+			waiter.timeout.Cancel()
+		}
+	}
+	w.resizeWaiters = nil
 	if root, ok := w.root.Take().Get(); ok {
 		root.Release()
 	}
@@ -2113,6 +2225,10 @@ func (w *Window) drop() {
 		inputHandler.release()
 	}
 	w.platformWindow.Close()
+	if w.closeA11yChannels != nil {
+		w.closeA11yChannels()
+		w.closeA11yChannels = nil
+	}
 }
 
 // SetTooltip sets a tooltip to be rendered for the upcoming frame; call it only during prepaint.
@@ -2120,7 +2236,15 @@ func (w *Window) SetTooltip(tooltip AnyTooltip) TooltipID {
 	w.invalidator.debugAssertPrepaint()
 	id := w.nextTooltipID
 	w.nextTooltipID++
-	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{id: id, tooltip: tooltip})
+	var triggerNodeID Option[a11y.NodeID]
+	if w.a11y.isActive() && w.a11y.activeElement.hasNode {
+		triggerNodeID = Some(w.a11y.activeElement.nodeID)
+	}
+	w.nextFrame.tooltipRequests = append(w.nextFrame.tooltipRequests, &tooltipRequest{
+		id:            id,
+		tooltip:       tooltip,
+		triggerNodeID: triggerNodeID,
+	})
 	return id
 }
 
@@ -2258,7 +2382,7 @@ func (w *Window) elementAliased() PaddedBool32 {
 	return PaddedBool32FromBool(w.currentElementAliased)
 }
 
-func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
+func (w *Window) reachesBorder(from sceneMark, subtreeBounds Bounds[ScaledPixels], bounds Bounds[Pixels], cornerRadii Corners[Pixels], borderWidths Edges[Pixels]) bool {
 	probe := Quad{
 		Bounds:       w.snapBounds(bounds),
 		CornerRadii:  cornerRadii.Scale(w.ScaleFactor()),
@@ -2280,16 +2404,23 @@ func (w *Window) reachesBorder(from sceneMark, bounds Bounds[Pixels], cornerRadi
 		BottomRight: radius(probe.CornerRadii.BottomRight, widths.Bottom, widths.Right),
 		BottomLeft:  radius(probe.CornerRadii.BottomLeft, widths.Bottom, widths.Left),
 	}
+	if !boundsReachesBorder(subtreeBounds, probe.Bounds, inner, innerRadii) {
+		return false
+	}
 	return w.nextFrame.scene.anyPrimitiveSince(from, func(primitive Bounds[ScaledPixels]) bool {
-		touched := primitive.Intersect(probe.Bounds)
-		if touched.IsEmpty() {
-			return false
-		}
-		return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
-			!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
-			!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
+		return boundsReachesBorder(primitive, probe.Bounds, inner, innerRadii)
 	})
+}
+
+func boundsReachesBorder(rect, probeBounds, inner Bounds[ScaledPixels], innerRadii Corners[ScaledPixels]) bool {
+	touched := rect.Intersect(probeBounds)
+	if touched.IsEmpty() {
+		return false
+	}
+	return !insideRoundedRect(touched.Origin, inner, innerRadii) ||
+		!insideRoundedRect(touched.TopRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomRight(), inner, innerRadii) ||
+		!insideRoundedRect(touched.BottomLeft(), inner, innerRadii)
 }
 
 func insideRoundedRect(p Point[ScaledPixels], rect Bounds[ScaledPixels], radii Corners[ScaledPixels]) bool {
@@ -2373,7 +2504,7 @@ func (w *Window) WithElementState[S, R any](globalID *GlobalElementID, f func(st
 		state := stateBox.Take().Expect("reentrant call to with_element_state for the same state type and element id")
 		result, state := f(Some(state), w)
 		stateBox.Replace(state)
-		w.insertElementState(key, newElementStateBox(stateBox, box.typeName))
+		w.insertElementState(key, box)
 		return result
 	}
 	result, state := f(None[S](), w)
@@ -2413,7 +2544,7 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 
 // WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
 func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
-	if active && !w.IsInert() {
+	if active && !w.IsInert() && !w.IsPresentationOnly() {
 		trapID := w.nextFrame.tabStops.beginTrap()
 		if nodeID, ok := w.nextFrame.dispatchTree.activeNodeID(); ok {
 			w.nextFrame.recordFocusTrap(nodeID, trapID)
@@ -2422,6 +2553,26 @@ func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
 		w.nextFrame.tabStops.endTrap()
 		return result
 	}
+	return f(w)
+}
+
+// IsPresentationOnly reports whether the element being drawn is inside a presentation-only scope.
+func (w *Window) IsPresentationOnly() bool {
+	return w.presentationOnlyDepth > 0
+}
+
+// WithPresentationOnly calls f in a presentation-only scope that keeps pointer interactions active
+// while skipping accessibility nodes, focus tracking, tab stops, keyboard listeners, and a11y actions.
+func (w *Window) WithPresentationOnly[R any](f func(window *Window) R) R {
+	return w.withPresentationOnly(true, f)
+}
+
+func (w *Window) withPresentationOnly[R any](presentationOnly bool, f func(window *Window) R) R {
+	if !presentationOnly {
+		return f(w)
+	}
+	w.presentationOnlyDepth++
+	defer func() { w.presentationOnlyDepth-- }()
 	return f(w)
 }
 
@@ -2447,6 +2598,7 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 		paintRange:       paintRange{},
 		accessedEntities: collections.HashSet[EntityID]{},
 		inert:            w.IsInert(),
+		presentationOnly: w.IsPresentationOnly(),
 	})
 }
 
