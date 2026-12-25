@@ -304,7 +304,7 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 		})
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
+	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() && !window.IsPresentationOnly() {
 		window.SetFocusHandle(focusHandle, cx)
 
 		if window.a11y.isActive() {
@@ -320,7 +320,7 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 		}
 	}
 
-	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && len(window.revealScrollers) != 0 {
+	if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsPresentationOnly() && len(window.revealScrollers) != 0 {
 		window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
 			id:        focusHandle.id,
 			bounds:    bounds,
@@ -328,7 +328,7 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 		})
 	}
 
-	if i.reportActiveDescendantFocus && window.a11y.isActive() {
+	if i.reportActiveDescendantFocus && window.a11y.isActive() && !window.IsPresentationOnly() {
 		if globalID != nil {
 			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
 		}
@@ -543,7 +543,7 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 		if elementState.IsSome() {
 			es := elementState.AsMut()
 			cfg, hasCfg := i.focusTrapOptions.Get()
-			optsActive := hasCfg && cfg.active && !window.IsInert() && style.Visibility != VisibilityHidden
+			optsActive := hasCfg && cfg.active && !window.IsInert() && !window.IsPresentationOnly() && style.Visibility != VisibilityHidden
 			if optsActive {
 				if es.focusTrap == nil || !es.focusTrap.active {
 					if es.focusTrap == nil {
@@ -598,11 +598,11 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 							return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) struct{} {
 								return window.WithTabGroup(tabGroup, func(window *Window) struct{} {
 									trapID := -1
-									if i.focusTrap && !window.IsInert() {
+									if i.focusTrap && !window.IsInert() && !window.IsPresentationOnly() {
 										trapID = window.nextFrame.tabStops.trapCount()
 									}
 									window.WithFocusTrap(i.focusTrap, func(window *Window) struct{} {
-										if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() {
+										if focusHandle, ok := i.trackedFocusHandle.Get(); ok && !window.IsInert() && !window.IsPresentationOnly() {
 											window.nextFrame.tabStops.insert(&focusHandle)
 										}
 										if hitbox != nil {
@@ -630,11 +630,11 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 											i.paintScrollListener(hitbox, style, window, cx)
 										}
 
-										if !window.IsInert() {
+										if !window.IsInert() && !window.IsPresentationOnly() {
 											i.paintKeyboardListeners(window, cx)
 										}
 
-										if window.a11y.isActive() && !window.IsInert() {
+										if window.a11y.isActive() && !window.IsInert() && !window.IsPresentationOnly() {
 											if globalID != nil {
 												if len(i.a11yActionListeners) != 0 {
 													nodeID := globalID.accesskitNodeID()
