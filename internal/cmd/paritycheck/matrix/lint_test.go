@@ -93,6 +93,15 @@ func TestLint_Imports(t *testing.T) {
 			name:  "runtime.LockOSThread in platform",
 			files: map[string]string{"platform/p.go": "package platform\n\nimport \"runtime\"\n\nfunc init() { runtime.LockOSThread() }\n"},
 		},
+		{
+			name:  "declaration-free gen.go allowed in constrained dir",
+			files: map[string]string{"platform/apple/gen.go": "package apple\n\n//go:generate echo ok\n"},
+		},
+		{
+			name:    "gen.go with decls rejected in constrained dir",
+			files:   map[string]string{"platform/apple/gen.go": "package apple\n\nvar x int\n"},
+			wantMsg: "platform/apple/** must build only for",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
