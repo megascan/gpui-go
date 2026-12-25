@@ -73,7 +73,23 @@ type imeMirror struct {
 	selectionImportRejected bool
 }
 
-func newImeMirror(document js.Value, body js.Value, touchInput bool) (*imeMirror, error) {
+func insertMirrorElement(canvas, body, element js.Value) error {
+	if !jsIsNullish(canvas) {
+		if parent := jsGet(canvas, "parentNode"); !jsIsNullish(parent) {
+			nextSibling := jsGet(canvas, "nextSibling")
+			if _, err := jsCall(parent, "insertBefore", element, nextSibling); err != nil {
+				return fmt.Errorf("Failed to insert input adjacent to canvas: %s", jsErrorDebug(err))
+			}
+			return nil
+		}
+	}
+	if _, err := jsCall(body, "appendChild", element); err != nil {
+		return fmt.Errorf("Failed to append input to body: %s", jsErrorDebug(err))
+	}
+	return nil
+}
+
+func newImeMirror(document js.Value, canvas js.Value, body js.Value, touchInput bool) (*imeMirror, error) {
 	element, err := jsCall(document, "createElement", "textarea")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to create textarea element: %s", jsErrorDebug(err))
@@ -93,10 +109,9 @@ func newImeMirror(document js.Value, body js.Value, touchInput bool) (*imeMirror
 	} {
 		_, _ = jsCall(style, "setProperty", pv[0], pv[1])
 	}
-	if _, err := jsCall(body, "appendChild", element); err != nil {
-		return nil, fmt.Errorf("Failed to append input to body: %s", jsErrorDebug(err))
+	if err := insertMirrorElement(canvas, body, element); err != nil {
+		return nil, err
 	}
-	focusMirrorElement(element)
 	if touchInput {
 		if _, err := jsCall(element, "setAttribute", "inputmode", "none"); err != nil {
 			return nil, fmt.Errorf("Failed to configure input mode: %s", jsErrorDebug(err))

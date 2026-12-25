@@ -3,7 +3,6 @@ package gpui
 import (
 	"bytes"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +20,7 @@ type frameDebugInfo struct {
 }
 
 type capturedFrame struct {
-	renderedAt   string
+	renderedAt   time.Time
 	frameNumber  uint64
 	windowTitle  Option[SharedString]
 	nodeCount    int
@@ -52,18 +51,17 @@ type a11yDebug struct {
 	lastNodeInfo         map[a11y.NodeID]nodeDebugInfo
 }
 
-func (d *a11yDebug) capture(update *a11y.TreeUpdate, gpuiFocus Option[a11y.NodeID], activeDescendant Option[a11y.NodeID], windowTitle Option[SharedString], frame frameDebugInfo) {
-	d.lastTreeUpdate = Some(a11y.TreeUpdate{
-		Nodes:  slices.Clone(update.Nodes),
-		Tree:   update.Tree,
-		TreeID: update.TreeID,
-		Focus:  update.Focus,
-	})
+func (d *a11yDebug) capture(update a11y.TreeUpdate, gpuiFocus Option[a11y.NodeID], activeDescendant Option[a11y.NodeID], windowTitle Option[SharedString], frame frameDebugInfo) []a11y.NodeEntry {
+	var prevNodes []a11y.NodeEntry
+	if prev, ok := d.lastTreeUpdate.Get(); ok {
+		prevNodes = prev.Nodes
+	}
+	d.lastTreeUpdate = Some(update)
 	d.lastGpuiFocus = gpuiFocus
 	d.lastActiveDescendant = activeDescendant
 	d.frameNumber++
 	d.lastFrame = Some(capturedFrame{
-		renderedAt:   time.Now().Format("2006-01-02T15:04:05.000-07:00"),
+		renderedAt:   time.Now(),
 		frameNumber:  d.frameNumber,
 		windowTitle:  windowTitle,
 		nodeCount:    len(update.Nodes),
@@ -71,17 +69,13 @@ func (d *a11yDebug) capture(update *a11y.TreeUpdate, gpuiFocus Option[a11y.NodeI
 		viewportSize: frame.viewportSize,
 		scaleFactor:  frame.scaleFactor,
 	})
+	return prevNodes
 }
 
-func (d *a11yDebug) captureNodeInfo(nodeInfo map[a11y.NodeID]nodeDebugInfo) {
-	if d.lastNodeInfo == nil {
-		d.lastNodeInfo = make(map[a11y.NodeID]nodeDebugInfo, len(nodeInfo))
-	} else {
-		clear(d.lastNodeInfo)
-	}
-	for id, info := range nodeInfo {
-		d.lastNodeInfo[id] = info
-	}
+func (d *a11yDebug) captureNodeInfo(nodeInfo map[a11y.NodeID]nodeDebugInfo) map[a11y.NodeID]nodeDebugInfo {
+	prev := d.lastNodeInfo
+	d.lastNodeInfo = nodeInfo
+	return prev
 }
 
 type debugJSONEntry struct {
@@ -158,7 +152,7 @@ func (d *a11yDebug) toJSON() (string, bool) {
 			title = string(t)
 		}
 		frame = debugJSONObject{
-			{"rendered_at", f.renderedAt},
+			{"rendered_at", f.renderedAt.Format("2006-01-02T15:04:05.000-07:00")},
 			{"frame_number", f.frameNumber},
 			{"window_title", title},
 			{"node_count", f.nodeCount},

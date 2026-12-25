@@ -90,6 +90,11 @@ func (s VirtualGridState) Release() {
 	s.inner.list.Release()
 }
 
+// DropElementState forwards cleanup to the backing gpui.ListState when evicted from element state.
+func (s VirtualGridState) DropElementState() {
+	s.Release()
+}
+
 // ListState returns the backing gpui.ListState, for example to attach a Scrollbar via ScrollableList.
 func (s VirtualGridState) ListState() gpui.ListState {
 	if s.inner == nil {
