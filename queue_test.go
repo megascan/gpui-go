@@ -1,6 +1,7 @@
 package gpui
 
 import (
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -160,5 +161,202 @@ func TestQueue_CloseIsIdempotentAndEndsReceivers(t *testing.T) {
 	rx2.Close()
 	if err := tx2.Send(scheduler.PriorityLow, 1); err == nil {
 		t.Fatal("Send without receivers must fail")
+	}
+}
+
+func TestQueue_SteadyStateZeroAllocs(t *testing.T) {
+	tx, rx := NewPriorityQueueReceiver[int]()
+	defer tx.Close()
+	defer rx.Close()
+
+	for i := range 64 {
+		if err := tx.Send(scheduler.PriorityMedium, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 64 {
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop[%d] failed: ok=%v err=%v", i, ok, err)
+		}
+		if got != i {
+			t.Fatalf("TryPop[%d] = %d, want %d", i, got, i)
+		}
+	}
+
+	i := 0
+	allocs := testing.AllocsPerRun(1000, func() {
+		if err := tx.Send(scheduler.PriorityMedium, i); err != nil {
+			t.Fatal(err)
+		}
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+		if got != i {
+			t.Fatalf("got %d, want %d", got, i)
+		}
+		i++
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state Send+TryPop allocated %.2f allocs/op, want 0", allocs)
+	}
+}
+
+func TestQueue_BacklogFIFOAndZeroAllocs(t *testing.T) {
+	tx, rx := NewPriorityQueueReceiver[int]()
+	defer tx.Close()
+	defer rx.Close()
+
+	nextSend := 0
+	nextPop := 0
+	for range 5 {
+		if err := tx.Send(scheduler.PriorityHigh, nextSend); err != nil {
+			t.Fatal(err)
+		}
+		nextSend++
+	}
+	for range 3 {
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+		if got != nextPop {
+			t.Fatalf("got %d, want %d", got, nextPop)
+		}
+		nextPop++
+	}
+	for range 30 {
+		if err := tx.Send(scheduler.PriorityHigh, nextSend); err != nil {
+			t.Fatal(err)
+		}
+		nextSend++
+	}
+	for nextPop < nextSend {
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+		if got != nextPop {
+			t.Fatalf("got %d, want %d", got, nextPop)
+		}
+		nextPop++
+	}
+	if !rx.IsEmpty() {
+		t.Fatal("queue should be empty after draining wraparound growth test")
+	}
+
+	const backlog = 16
+	for range backlog {
+		if err := tx.Send(scheduler.PriorityHigh, nextSend); err != nil {
+			t.Fatal(err)
+		}
+		nextSend++
+	}
+
+	allocs := testing.AllocsPerRun(1000, func() {
+		if err := tx.Send(scheduler.PriorityHigh, nextSend); err != nil {
+			t.Fatal(err)
+		}
+		nextSend++
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+		if got != nextPop {
+			t.Fatalf("got %d, want %d", got, nextPop)
+		}
+		nextPop++
+	})
+	if allocs != 0 {
+		t.Fatalf("backlog Send+TryPop allocated %.2f allocs/op, want 0", allocs)
+	}
+
+	for range backlog {
+		got, ok, err := rx.TryPop()
+		if err != nil || !ok {
+			t.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+		if got != nextPop {
+			t.Fatalf("got %d, want %d", got, nextPop)
+		}
+		nextPop++
+	}
+	if !rx.IsEmpty() {
+		t.Fatal("queue should be empty after draining backlog")
+	}
+}
+
+func TestQueue_PopReleasesReferences(t *testing.T) {
+	type payload struct {
+		data [1024]byte
+	}
+	tx, rx := NewPriorityQueueReceiver[*payload]()
+	defer tx.Close()
+	defer rx.Close()
+
+	cleaned := make(chan struct{})
+	func() {
+		first := &payload{}
+		runtime.AddCleanup(first, func(ch chan struct{}) {
+			close(ch)
+		}, cleaned)
+		if err := tx.Send(scheduler.PriorityMedium, first); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Send(scheduler.PriorityMedium, &payload{}); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	func() {
+		item, ok, err := rx.TryPop()
+		if err != nil || !ok || item == nil {
+			t.Fatalf("TryPop failed: item=%v ok=%v err=%v", item, ok, err)
+		}
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		runtime.GC()
+		select {
+		case <-cleaned:
+			runtime.KeepAlive(tx)
+			runtime.KeepAlive(rx)
+			return
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("popped element was not garbage collected; ring buffer retained reference")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func BenchmarkPriorityQueueSteadyState(b *testing.B) {
+	tx, rx := NewPriorityQueueReceiver[int]()
+	defer tx.Close()
+	defer rx.Close()
+
+	for i := range 64 {
+		if err := tx.Send(scheduler.PriorityMedium, i); err != nil {
+			b.Fatal(err)
+		}
+	}
+	for range 64 {
+		if _, ok, err := rx.TryPop(); err != nil || !ok {
+			b.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := range b.N {
+		if err := tx.Send(scheduler.PriorityMedium, i); err != nil {
+			b.Fatal(err)
+		}
+		if _, ok, err := rx.TryPop(); err != nil || !ok {
+			b.Fatalf("TryPop failed: ok=%v err=%v", ok, err)
+		}
 	}
 }

@@ -148,12 +148,25 @@ func (q *eventQueue) poll() (xgb.Event, bool, error) {
 		ev := q.items[0]
 		q.items[0] = nil
 		q.items = q.items[1:]
+		if len(q.items) == 0 {
+			if cap(q.items) > 256 {
+				q.items = nil
+			} else {
+				q.items = q.items[:0]
+			}
+		}
 		return ev, true, nil
 	}
 	if q.closed {
 		return nil, false, errConnectionClosed
 	}
 	return nil, false, nil
+}
+
+func (q *eventQueue) hasPending() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items) > 0 || q.closed
 }
 
 // X11ClientState is the state of one X server connection.
@@ -169,6 +182,7 @@ type X11ClientState struct {
 	lastLocation    gpui.Point[gpui.Pixels]
 	currentCount    int
 	pinchScale      float32
+	pinchRotated    bool
 
 	gpuContext    *wgpu.GPUContext
 	compositorGPU gpui.Option[wgpu.CompositorGPUHint]
@@ -604,8 +618,10 @@ func (c X11Client) registerSources(handle *common.LoopHandle, pingSource *common
 		if !ok {
 			return
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 	})
 	if err != nil {
@@ -738,7 +754,7 @@ func (c X11Client) processX11Events() error {
 					events = append(events, lastKeyRelease)
 					lastKeyRelease = nil
 				}
-				events = append(events, event)
+				events = appendCoalescedX11Event(events, event)
 			}
 		}
 
@@ -1085,6 +1101,7 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
@@ -1103,6 +1120,14 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		zoomDelta := newAbsoluteScale - previousScale
 		state.pinchScale = newAbsoluteScale
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: zoomDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		if ev.DeltaAngle != 0 {
+			angleDelta := float32(ev.DeltaAngle) / 65536.0
+			if !state.pinchRotated {
+				state.pinchRotated = true
+				window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseStarted})
+			}
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: angleDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		}
 	case xext.XinputGesturePinchEndEvent:
 		window, ok := c.getWindow(ev.Event)
 		if !ok {
@@ -1110,10 +1135,15 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		wasRotated := state.pinchRotated
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		if wasRotated {
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		}
 	}
 }
 
@@ -1441,12 +1471,18 @@ func (c X11Client) handleXinputMotion(ev xext.XinputMotionEvent) {
 		buttonMask = ev.ButtonMask[0]
 	}
 	pressedButton := pressedButtonFromMask(buttonMask)
+	pressedButtons := pressedButtonsFromMask(buttonMask)
 	position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 	modifiers := modifiersFromXinputInfo(ev.Mods)
 	state.Modifiers = modifiers
 
 	if len(ev.ValuatorMask) > 0 && ev.ValuatorMask[0]&3 != 0 {
-		window.HandleInput(gpui.MouseMoveEvent{Position: position, PressedButton: pressedButton, Modifiers: modifiers})
+		window.HandleInput(gpui.MouseMoveEvent{
+			Position:       position,
+			PressedButton:  pressedButton,
+			PressedButtons: pressedButtons,
+			Modifiers:      modifiers,
+		})
 	}
 
 	if pointer, ok := state.pointerDeviceStates[ev.Sourceid]; ok {
@@ -1985,8 +2021,10 @@ func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate tim
 				SignalSource:        gpui.FrameRequestSourceLocalSchedule,
 			})
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 		now := time.Now()
 		for instant.Before(now) {
@@ -2028,7 +2066,7 @@ func (s *X11ClientState) getCursorIcon(style gpui.CursorStyle) gpui.Option[xprot
 		}
 	}
 	if !found {
-		if errs.Len() == 0 {
+		if errs.Len() != 0 {
 			resultErr = fmt.Errorf("errors while loading cursor icons %q:\n%s", cursorIconNames, errs.String())
 		} else {
 			resultErr = fmt.Errorf("did not find cursor icons %q", cursorIconNames)
