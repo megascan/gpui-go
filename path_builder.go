@@ -543,7 +543,7 @@ func fillOutline(path *skiapath.Path) ([]PathCurve, error) {
 }
 
 func outlineFromSkia(path *skiapath.Path) ([]PathCurve, error) {
-	var output outline
+	output := outline{curves: make([]PathCurve, 0, len(path.Verbs()))}
 	segments := path.Segments()
 	for {
 		segment, ok := segments.Next()
@@ -610,7 +610,8 @@ func (p Path) evenOdd() bool {
 func (p Path) bin(scale float32) *pathTiles {
 	cache := p.tileCache
 	if cache == nil {
-		return bin(p.curves, p.evenOddFill, scale)
+		tiles := bin(p.curves, p.evenOddFill, scale)
+		return &tiles
 	}
 	if entry := cache.fast.Load(); entry != nil && entry.scale == scale {
 		return entry.tiles
@@ -620,7 +621,8 @@ func (p Path) bin(scale float32) *pathTiles {
 	if tiles, ok := cache.byScale[scale]; ok {
 		return tiles
 	}
-	tiles := bin(p.curves, p.evenOddFill, scale)
+	binned := bin(p.curves, p.evenOddFill, scale)
+	tiles := &binned
 	if cache.byScale == nil {
 		cache.byScale = make(map[float32]*pathTiles, 1)
 	}
@@ -629,6 +631,10 @@ func (p Path) bin(scale float32) *pathTiles {
 		cache.fast.Store(&pathTileCacheEntry{scale: scale, tiles: tiles})
 	}
 	return tiles
+}
+
+func (p Path) binInto(scale float32, dstTiles *[]PathTile, dstCurves *[]PathCurve) pathTiles {
+	return binInto(p.curves, p.evenOddFill, scale, dstTiles, dstCurves)
 }
 
 type outline struct {

@@ -2,7 +2,6 @@ package gpui
 
 import (
 	"fmt"
-	"iter"
 	"log/slog"
 	"math"
 	"slices"
@@ -57,22 +56,22 @@ type pathTiles struct {
 	curveList  []PathCurve
 }
 
-func (t *pathTiles) bounds() Bounds[ScaledPixels] {
+func (t pathTiles) bounds() Bounds[ScaledPixels] {
 	return t.tileBounds
 }
 
-func (t *pathTiles) paintedBounds() Bounds[ScaledPixels] {
+func (t pathTiles) paintedBounds() Bounds[ScaledPixels] {
 	if len(t.tileList) == 0 {
 		return t.tileBounds
 	}
 	return t.tileBounds.Dilate(ScaledPixels(pathWindingMargin))
 }
 
-func (t *pathTiles) tiles() []PathTile {
+func (t pathTiles) tiles() []PathTile {
 	return t.tileList
 }
 
-func (t *pathTiles) curves() []PathCurve {
+func (t pathTiles) curves() []PathCurve {
 	return t.curveList
 }
 
@@ -85,9 +84,9 @@ func (t *pathTiles) retainVisible(mask Bounds[ScaledPixels]) {
 	})
 }
 
-func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) *pathTiles {
+func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) pathTiles {
 	if len(t.tileList) == 0 {
-		return t
+		return *t
 	}
 	maskLeft := float32(mask.Origin.X)
 	maskTop := float32(mask.Origin.Y)
@@ -105,7 +104,7 @@ func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) *pathTiles {
 		}
 	}
 	if allVisible {
-		return t
+		return *t
 	}
 
 	filtered := make([]PathTile, 0, len(t.tileList))
@@ -117,7 +116,7 @@ func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) *pathTiles {
 			filtered = append(filtered, tile)
 		}
 	}
-	return &pathTiles{
+	return pathTiles{
 		tileBounds: t.tileBounds,
 		tileList:   filtered,
 		curveList:  t.curveList,
@@ -126,12 +125,18 @@ func (t *pathTiles) clipped(mask Bounds[ScaledPixels]) *pathTiles {
 
 var pathBinnerPool = sync.Pool{New: func() any { return &pathBinner{} }}
 
-func bin(curves []PathCurve, evenOdd bool, scale float32) *pathTiles {
+func bin(curves []PathCurve, evenOdd bool, scale float32) pathTiles {
+	var tiles []PathTile
+	var binned []PathCurve
+	return binInto(curves, evenOdd, scale, &tiles, &binned)
+}
+
+func binInto(curves []PathCurve, evenOdd bool, scale float32, dstTiles *[]PathTile, dstCurves *[]PathCurve) pathTiles {
 	if gpuiutil.DebugAssertions && !(scale > 0.0 && isFiniteF32(scale)) {
 		panic(fmt.Sprintf("invalid scale %s", rustDisplayF32(scale)))
 	}
 	if len(curves) == 0 {
-		return &pathTiles{}
+		return pathTiles{}
 	}
 	binner := pathBinnerPool.Get().(*pathBinner)
 	defer pathBinnerPool.Put(binner)
@@ -139,18 +144,22 @@ func bin(curves []PathCurve, evenOdd bool, scale float32) *pathTiles {
 	grid, ok := pathGridCovering(minPoint, maxPoint, len(curves), length)
 	if !ok {
 		slog.Warn(fmt.Sprintf("path spanning %s to %s device pixels overflows; skipping", minPoint.GoString(), maxPoint.GoString()))
-		return &pathTiles{}
+		return pathTiles{}
 	}
 	binner.findSpans(&grid)
 	binner.fillCells()
-	tiles, binned := binner.mergeCells(&grid, evenOdd)
+	tileBase := len(*dstTiles)
+	curveBase := len(*dstCurves)
+	binner.mergeCellsInto(&grid, evenOdd, dstTiles, dstCurves)
+	tileEnd := len(*dstTiles)
+	curveEnd := len(*dstCurves)
 	device := func(p Point[float32]) Point[ScaledPixels] {
 		return Point[ScaledPixels]{X: ScaledPixels(p.X), Y: ScaledPixels(p.Y)}
 	}
-	return &pathTiles{
+	return pathTiles{
 		tileBounds: BoundsFromCorners(device(minPoint), device(maxPoint)),
-		tileList:   tiles,
-		curveList:  binned,
+		tileList:   (*dstTiles)[tileBase:tileEnd:tileEnd],
+		curveList:  (*dstCurves)[curveBase:curveEnd:curveEnd],
 	}
 }
 
@@ -299,13 +308,14 @@ func (b *pathBinner) fillCells() {
 	}
 }
 
-func (b *pathBinner) mergeCells(grid *pathGrid, evenOdd bool) ([]PathTile, []PathCurve) {
+func (b *pathBinner) mergeCellsInto(grid *pathGrid, evenOdd bool, dstTiles *[]PathTile, dstCurves *[]PathCurve) {
 	input := b.input
 	steps := b.steps
 	cellEnds := b.cellEnds
 	keys := b.keys
-	var tiles []PathTile
-	curves := make([]PathCurve, 0, len(keys))
+	curveBase := len(*dstCurves)
+	tiles := slices.Grow(*dstTiles, min(grid.rows*grid.columns, 64))
+	curves := slices.Grow(*dstCurves, len(keys))
 	b.above = b.above[:0]
 	cellStart := 0
 	for row := 0; row < grid.rows; row++ {
@@ -332,8 +342,12 @@ func (b *pathBinner) mergeCells(grid *pathGrid, evenOdd bool) ([]PathTile, []Pat
 				}
 			} else {
 				measure := newPathMeasure(cell, backdrop)
-				for curve := range listed(keys, input, list) {
-					measure.add(curve)
+				if selected, ok := subslice(keys, list[0], list[1]); ok {
+					for _, key := range selected {
+						if idx := int(uint32(key)); idx < len(input) {
+							measure.add(&input[idx])
+						}
+					}
 				}
 				topLeft, bottomRight, ok = measure.quad(evenOdd)
 			}
@@ -378,22 +392,26 @@ func (b *pathBinner) mergeCells(grid *pathGrid, evenOdd bool) ([]PathTile, []Pat
 				}
 			}
 			if !matched {
-				curveStart := len(curves)
+				tileCurveStart := len(curves)
 				curvesTopLeft := Point[float32]{X: float32(math.Inf(1)), Y: float32(math.Inf(1))}
 				curvesBottomRight := Point[float32]{X: float32(math.Inf(-1)), Y: float32(math.Inf(-1))}
-				for curve := range listed(keys, input, run.list) {
-					const boxMargin float32 = pathWindingMargin + 1.0/16.0
-
-					curvesTopLeft.X = fastMin(curvesTopLeft.X, curve.minX()-boxMargin)
-					curvesTopLeft.Y = fastMin(curvesTopLeft.Y, curve.P0.Y-boxMargin)
-					curvesBottomRight.X = fastMax(curvesBottomRight.X, curve.maxX()+boxMargin)
-					curvesBottomRight.Y = fastMax(curvesBottomRight.Y, curve.P1.Y+boxMargin)
-					curves = append(curves, *curve)
+				const boxMargin float32 = pathWindingMargin + 1.0/16.0
+				if selected, ok := subslice(keys, run.list[0], run.list[1]); ok {
+					for _, key := range selected {
+						if idx := int(uint32(key)); idx < len(input) {
+							curve := &input[idx]
+							curvesTopLeft.X = fastMin(curvesTopLeft.X, curve.minX()-boxMargin)
+							curvesTopLeft.Y = fastMin(curvesTopLeft.Y, curve.P0.Y-boxMargin)
+							curvesBottomRight.X = fastMax(curvesBottomRight.X, curve.maxX()+boxMargin)
+							curvesBottomRight.Y = fastMax(curvesBottomRight.Y, curve.P1.Y+boxMargin)
+							curves = append(curves, *curve)
+						}
+					}
 				}
 				tiles = append(tiles, PathTile{
 					Paint:             0,
-					CurveStart:        uint32(curveStart),
-					CurveCount:        uint32(len(curves) - curveStart),
+					CurveStart:        uint32(tileCurveStart - curveBase),
+					CurveCount:        uint32(len(curves) - tileCurveStart),
 					TopLeft:           run.topLeft,
 					BottomRight:       run.bottomRight,
 					Reference:         grid.cell(run.start, row).topLeft(),
@@ -406,7 +424,8 @@ func (b *pathBinner) mergeCells(grid *pathGrid, evenOdd bool) ([]PathTile, []Pat
 		}
 		b.above, b.runs = b.runs, b.above
 	}
-	return tiles, curves
+	*dstTiles = tiles
+	*dstCurves = curves
 }
 
 func orderedBits(x float32) uint32 {
@@ -444,19 +463,6 @@ func extendQuad(topLeft *Point[float32], bottomRight *Point[float32], run *pathR
 	topLeft.Y = fastMin(topLeft.Y, run.topLeft.Y)
 	bottomRight.X = fastMax(bottomRight.X, run.bottomRight.X)
 	bottomRight.Y = fastMax(bottomRight.Y, run.bottomRight.Y)
-}
-
-func listed(keys []uint64, input []PathCurve, list [2]int) iter.Seq[*PathCurve] {
-	return func(yield func(*PathCurve) bool) {
-		selected, _ := subslice(keys, list[0], list[1])
-		for _, key := range selected {
-			if index := int(uint32(key)); index < len(input) {
-				if !yield(&input[index]) {
-					return
-				}
-			}
-		}
-	}
 }
 
 type pathGrid struct {
