@@ -839,12 +839,15 @@ func isASCIIPunctuation(c rune) bool {
 }
 
 func (fs *fontSystem) hasPunctuationLigature(f *cosmicFont, list *attrsList, c1, c2 rune) bool {
+	useCache := len(list.getSpan(0).features) == 0
 	key := punctLigKey{fontID: f.id, c1: c1, c2: c2}
-	if fs.punctLigatureCache == nil {
-		fs.punctLigatureCache = map[punctLigKey]bool{}
-	}
-	if lig, ok := fs.punctLigatureCache[key]; ok {
-		return lig
+	if useCache {
+		if fs.punctLigatureCache == nil {
+			fs.punctLigatureCache = map[punctLigKey]bool{}
+		}
+		if lig, ok := fs.punctLigatureCache[key]; ok {
+			return lig
+		}
 	}
 	var pair [2]byte
 	pair[0] = byte(c1)
@@ -856,10 +859,12 @@ func (fs *fontSystem) hasPunctuationLigature(f *cosmicFont, list *attrsList, c1,
 		return false
 	}
 	lig := len(probeGlyphs) < 2 || (len(probeGlyphs) == 2 && (f.charmap(c1) != probeGlyphs[0].glyphID || f.charmap(c2) != probeGlyphs[1].glyphID))
-	if len(fs.punctLigatureCache) >= maxPunctLigCacheEntries {
-		clear(fs.punctLigatureCache)
+	if useCache {
+		if len(fs.punctLigatureCache) >= maxPunctLigCacheEntries {
+			clear(fs.punctLigatureCache)
+		}
+		fs.punctLigatureCache[key] = lig
 	}
-	fs.punctLigatureCache[key] = lig
 	return lig
 }
 

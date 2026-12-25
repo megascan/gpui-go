@@ -926,13 +926,18 @@ func (w *MacWindow) Close() {
 	w.dropped = true
 	this := w.state
 	this.Lock()
-	defer this.Unlock()
+	if this.closed != nil {
+		this.closed.Store(true)
+	}
 	if adapter := this.a11yAdapter; adapter != nil {
 		this.a11yAdapter = nil
 		adapter.Close()
 	}
-	this.renderer.Destroy()
+	if this.renderer != nil {
+		this.renderer.Destroy()
+	}
 	window := this.nativeWindow
+	gpuiView := this.nativeView
 	sheetParent := this.sheetParent
 	this.sheetParent = objc.Nil
 	if this.frameSource.metal != nil {
@@ -941,16 +946,53 @@ func (w *MacWindow) Close() {
 		this.frameSource.displayLink = nil
 		frameSource.Close()
 	}
-	objc.SendVoid(this.nativeWindow, objc.Sel("setDelegate:"), objc.Nil)
+	if window != objc.Nil {
+		objc.SendVoid(window, objc.Sel("setDelegate:"), objc.Nil)
+	}
 	this.inputHandler = nil
 	this.visibilityCallback = nil
-	detachOnForeground(this.foregroundExecutor, func() {
-		if sheetParent != objc.Nil {
-			objc.SendVoid(sheetParent, objc.Sel("endSheet:"), window)
+	lastLeftMouseDownEvent := this.lastLeftMouseDownEvent
+	this.lastLeftMouseDownEvent = nil
+	passedUpKeyEquivalent := this.nativeViews.passedUpKeyEquivalent
+	this.nativeViews.passedUpKeyEquivalent = nil
+	attachedViews := this.nativeViews.views
+	this.nativeViews.views = nil
+	this.nativeViews.focused = gpui.None[gpui.NativeViewID]()
+	foregroundExecutor := this.foregroundExecutor
+	this.Unlock()
+
+	if lastLeftMouseDownEvent != nil {
+		lastLeftMouseDownEvent.Release()
+	}
+	if passedUpKeyEquivalent != nil {
+		passedUpKeyEquivalent.Release()
+	}
+	for _, attached := range attachedViews {
+		if window != objc.Nil && gpuiView != objc.Nil && attached.view != nil {
+			giveUpFirstResponder(window, gpuiView, attached.view.ID())
 		}
-		objc.SendVoid(window, objc.Sel("close"))
-		objc.Autorelease(window)
-	})
+		if window != objc.Nil && attached.container != nil && attached.container.ID() != objc.Nil {
+			appkit.NSView(attached.container.ID()).RemoveFromSuperview()
+		}
+		if window != objc.Nil && attached.view != nil && attached.view.ID() != objc.Nil {
+			appkit.NSView(attached.view.ID()).RemoveFromSuperview()
+		}
+		if attached.container != nil {
+			attached.container.Release()
+		}
+		if attached.view != nil {
+			attached.view.Release()
+		}
+	}
+	if window != objc.Nil {
+		detachOnForeground(foregroundExecutor, func() {
+			if sheetParent != objc.Nil {
+				objc.SendVoid(sheetParent, objc.Sel("endSheet:"), window)
+			}
+			objc.SendVoid(window, objc.Sel("close"))
+			objc.Autorelease(window)
+		})
+	}
 }
 
 func ifWindowNotClosed(closed *atomic.Bool, f func()) {
@@ -3130,8 +3172,12 @@ func metalFrame(windowState *lockedWindowState, update objc.ID) {
 		return
 	}
 	windowState.requestFrameCallback = nil
-	windowState.renderer.SetFrameDrawable(mtl.Drawable(objc.Send[objc.ID](update, objc.Sel("drawable"))))
+	drawable := mtl.Retain(mtl.Drawable(objc.Send[objc.ID](update, objc.Sel("drawable"))))
+	previousDrawable := windowState.renderer.SetFrameDrawable(drawable)
 	windowState.Unlock()
+	if previousDrawable != 0 {
+		mtl.Release(previousDrawable)
+	}
 	metalFrames.BeginFrame()
 	callback(gpui.RequestFrameOptions{
 		SignalAt:     signalAt,
@@ -3139,9 +3185,13 @@ func metalFrame(windowState *lockedWindowState, update objc.ID) {
 	})
 	windowState.Lock()
 	windowState.requestFrameCallback = callback
-	usedDrawable := windowState.renderer.SetFrameDrawable(0) == 0
+	unusedDrawable := windowState.renderer.SetFrameDrawable(0)
+	usedDrawable := unusedDrawable == 0
 	metalFrames.EndFrame(usedDrawable)
 	windowState.Unlock()
+	if unusedDrawable != 0 {
+		mtl.Release(unusedDrawable)
+	}
 	checkPointerAfterFrame(windowState)
 }
 

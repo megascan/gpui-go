@@ -4,8 +4,11 @@ package windows
 
 import (
 	"slices"
+	"sync"
 	"testing"
+	"time"
 	"unsafe"
+	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/a11y/consumer"
@@ -644,4 +647,236 @@ func TestAdapter_LiveRegionEventsAndNameFallback(t *testing.T) {
 			t.Fatalf("missing updated live-region event for node %d", local)
 		}
 	}
+}
+
+func TestPlatformRange_CompareConcurrentNoDeadlock(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetLabel("Window")
+	window.SetChildren([]a11y.NodeID{1})
+
+	input := a11y.NewNode(a11y.RoleTextInput)
+	input.SetChildren([]a11y.NodeID{2})
+
+	run := a11y.NewNode(a11y.RoleTextRun)
+	run.SetValue("hello world")
+	run.SetCharacterLengths([]uint8{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1})
+	run.SetWordStarts([]uint8{0, 6})
+
+	tree := a11y.NewTree(0)
+	update := a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: input},
+			{ID: 2, Node: run},
+		},
+		Tree:   gpuiutil.Some(tree),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}
+
+	context := newContext(WindowHandle{}, consumer.NewTree(update, true), &recordingHandler{}, false)
+	defer context.Release()
+
+	inputNode := nodeByLocalID(t, context, 1)
+	docRange := inputNode.DocumentRange()
+
+	rangeAObj := newPlatformRange(weak.Make(context), docRange)
+	defer rangeAObj.Release()
+	rangeBObj := newPlatformRange(weak.Make(context), docRange)
+	defer rangeBObj.Release()
+
+	ifaceA := rangeAObj.Interface(0)
+	ifaceB := rangeBObj.Interface(0)
+	rangeA, err := platformRangeOf(ifaceA)
+	if err != nil {
+		t.Fatalf("platformRangeOf(A): %v", err)
+	}
+	rangeB, err := platformRangeOf(ifaceB)
+	if err != nil {
+		t.Fatalf("platformRangeOf(B): %v", err)
+	}
+
+	same, err := rangeA.compare(ifaceA)
+	if err != nil || !same {
+		t.Fatalf("rangeA.compare(rangeA) = (%v, %v), want (true, nil)", same, err)
+	}
+
+	const iterations = 500
+	start := make(chan struct{})
+	errCh := make(chan error, 4)
+	var wg sync.WaitGroup
+	wg.Add(4)
+
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			if _, err := rangeA.compare(ifaceB); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			if _, err := rangeB.compare(ifaceA); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			if _, err := rangeA.move(textUnitCharacter, 1); err != nil {
+				errCh <- err
+				return
+			}
+			if err := rangeA.expandToEnclosingUnit(textUnitWord); err != nil {
+				errCh <- err
+				return
+			}
+			if err := rangeA.expandToEnclosingUnit(textUnitDocument); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		for range iterations {
+			if _, err := rangeB.move(textUnitCharacter, 1); err != nil {
+				errCh <- err
+				return
+			}
+			if err := rangeB.expandToEnclosingUnit(textUnitWord); err != nil {
+				errCh <- err
+				return
+			}
+			if err := rangeB.expandToEnclosingUnit(textUnitDocument); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	close(start)
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("concurrent platformRange.compare and range mutations deadlocked")
+	}
+
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("unexpected error during concurrent range operations: %v", err)
+	}
+}
+
+func TestContext_GetOrCreatePlatformNodeAfterAndConcurrentRelease(t *testing.T) {
+	t.Run("after_release", func(t *testing.T) {
+		context := testContext(&recordingHandler{})
+		id := nodeByLocalID(t, context, 1).ID()
+
+		cached := context.getOrCreatePlatformNode(id)
+		cachedIface := cached.Interface(platformNodeSimple)
+		cached.Release()
+		if cached.RefCount() != 1 {
+			t.Fatalf("cached refcount = %d, want 1", cached.RefCount())
+		}
+
+		context.Release()
+		if com.ObjectOf(cachedIface) != nil {
+			t.Fatal("Release left cached platform node alive")
+		}
+
+		context.platformNodesLock.Lock()
+		nodesNil := context.platformNodes == nil
+		context.platformNodesLock.Unlock()
+		if !nodesNil {
+			t.Fatal("Release did not set platformNodes to nil")
+		}
+
+		uncached := context.getOrCreatePlatformNode(id)
+		if uncached.RefCount() != 1 {
+			t.Fatalf("uncached refcount after Release = %d, want 1", uncached.RefCount())
+		}
+		context.platformNodesLock.Lock()
+		nodesNil = context.platformNodes == nil
+		context.platformNodesLock.Unlock()
+		if !nodesNil {
+			t.Fatal("getOrCreatePlatformNode inserted into released context")
+		}
+
+		uncachedIface := uncached.Interface(platformNodeSimple)
+		uncached.Release()
+		if com.ObjectOf(uncachedIface) != nil {
+			t.Fatal("releasing uncached platform node did not remove it from com.objects")
+		}
+	})
+
+	t.Run("concurrent_release", func(t *testing.T) {
+		const rounds = 64
+		const workers = 8
+		for round := range rounds {
+			context := testContext(&recordingHandler{})
+			ids := []consumer.NodeID{
+				nodeByLocalID(t, context, 0).ID(),
+				nodeByLocalID(t, context, 1).ID(),
+				nodeByLocalID(t, context, 2).ID(),
+			}
+
+			type result struct {
+				obj   *com.Object
+				iface *com.IUnknown
+			}
+			results := make([]result, workers)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			wg.Add(workers + 1)
+
+			for i := range workers {
+				go func(idx int) {
+					defer wg.Done()
+					<-start
+					obj := context.getOrCreatePlatformNode(ids[idx%len(ids)])
+					results[idx] = result{obj: obj, iface: obj.Interface(platformNodeSimple)}
+				}(i)
+			}
+			go func() {
+				defer wg.Done()
+				<-start
+				context.Release()
+			}()
+
+			close(start)
+			wg.Wait()
+
+			context.platformNodesLock.Lock()
+			nodesNil := context.platformNodes == nil
+			context.platformNodesLock.Unlock()
+			if !nodesNil {
+				t.Fatalf("round %d: platformNodes is non-nil after Release", round)
+			}
+
+			for _, r := range results {
+				r.obj.Release()
+			}
+			for i, r := range results {
+				if com.ObjectOf(r.iface) != nil {
+					t.Fatalf("round %d worker %d: COM object leaked in com.objects after Release", round, i)
+				}
+			}
+		}
+	})
 }
