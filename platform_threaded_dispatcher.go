@@ -1,13 +1,13 @@
 package gpui
 
 import (
-	"bytes"
 	"container/heap"
 	"fmt"
 	"runtime"
-	"strconv"
 	"sync"
 	"time"
+
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 const minThreads = 2
@@ -459,62 +459,9 @@ func (d *ThreadedDispatcher) AsThreaded() *ThreadedDispatcher {
 }
 
 func goroutineID() int64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	b := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
-	if i := bytes.IndexByte(b, ' '); i >= 0 {
-		b = b[:i]
-	}
-	id, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
-		return -1
-	}
-	return id
+	return scheduler.CurrentGoroutineID()
 }
 
 func currentThreadGoroutineID() int64 {
-	return coroutineCreator(goroutineID())
-}
-
-var coroutineStackBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 8<<10)
-		return &b
-	},
-}
-
-func coroutineCreator(id int64) int64 {
-	bp := coroutineStackBufPool.Get().(*[]byte)
-	buf := *bp
-	defer func() {
-		*bp = buf
-		coroutineStackBufPool.Put(bp)
-	}()
-	var stack []byte
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			stack = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	marker := []byte("\ncreated by iter.Pull")
-	i := bytes.Index(stack, marker)
-	if i < 0 {
-		return id
-	}
-	rest := stack[i+len(marker):]
-	if j := bytes.IndexByte(rest, '\n'); j >= 0 {
-		rest = rest[:j]
-	}
-	k := bytes.LastIndex(rest, []byte(" in goroutine "))
-	if k < 0 {
-		return id
-	}
-	creator, err := strconv.ParseInt(string(bytes.TrimSpace(rest[k+len(" in goroutine "):])), 10, 64)
-	if err != nil {
-		return id
-	}
-	return creator
+	return scheduler.CurrentOwnerGoroutineID()
 }

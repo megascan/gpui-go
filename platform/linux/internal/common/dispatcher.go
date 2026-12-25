@@ -3,16 +3,14 @@
 package common
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"runtime"
-	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 type timerAfter struct {
@@ -287,58 +285,9 @@ func (r *PriorityQueueCalloopReceiver[T]) Close() {
 }
 
 func goroutineID() int64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	b := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
-	if i := bytes.IndexByte(b, ' '); i >= 0 {
-		b = b[:i]
-	}
-	id, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
-		return -1
-	}
-	return id
-}
-
-var stackBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 8<<10)
-		return &b
-	},
+	return scheduler.CurrentGoroutineID()
 }
 
 func currentThreadGoroutineID() int64 {
-	id := goroutineID()
-	bufPtr := stackBufPool.Get().(*[]byte)
-	buf := *bufPtr
-	defer func() {
-		*bufPtr = buf
-		stackBufPool.Put(bufPtr)
-	}()
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	marker := []byte("\ncreated by iter.Pull")
-	i := bytes.Index(buf, marker)
-	if i < 0 {
-		return id
-	}
-	rest := buf[i+len(marker):]
-	if j := bytes.IndexByte(rest, '\n'); j >= 0 {
-		rest = rest[:j]
-	}
-	k := bytes.LastIndex(rest, []byte(" in goroutine "))
-	if k < 0 {
-		return id
-	}
-	creator, err := strconv.ParseInt(string(bytes.TrimSpace(rest[k+len(" in goroutine "):])), 10, 64)
-	if err != nil {
-		return id
-	}
-	return creator
+	return scheduler.CurrentOwnerGoroutineID()
 }
