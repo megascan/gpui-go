@@ -293,6 +293,7 @@ func lintDirConstraint(root, dir string, files []*goFile) []Problem {
 }
 
 var lockThreadAllowed = map[string]bool{
+	"internal/apple/objc/objc.go":            true,
 	"internal/linux/wl/display.go":           true,
 	"platform/macos/system_notifications.go": true,
 }

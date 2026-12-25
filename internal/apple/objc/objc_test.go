@@ -3,7 +3,10 @@
 package objc
 
 import (
+	"fmt"
 	"reflect"
+	"runtime"
+	"sync"
 	"testing"
 	"unsafe"
 )
@@ -202,6 +205,29 @@ func TestObjc_RetainedAndPool(t *testing.T) {
 		}
 	}()
 	_ = r.ID()
+}
+
+func TestObjc_AutoreleasePoolConcurrent(t *testing.T) {
+	const goroutines = 8
+	const iterations = 64
+	var wg sync.WaitGroup
+	wg.Add(goroutines)
+	for g := range goroutines {
+		go func(id int) {
+			defer wg.Done()
+			for i := range iterations {
+				want := fmt.Sprintf("pool-%d-%d", id, i)
+				AutoreleasePool(func() {
+					s := Autorelease(NSStringFromGo(want))
+					runtime.Gosched()
+					if got := GoString(s); got != want {
+						t.Errorf("GoString = %q, want %q", got, want)
+					}
+				})
+			}
+		}(g)
+	}
+	wg.Wait()
 }
 
 func TestObjc_RegisterClassAndBlock(t *testing.T) {
