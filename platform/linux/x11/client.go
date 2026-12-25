@@ -148,6 +148,13 @@ func (q *eventQueue) poll() (xgb.Event, bool, error) {
 		ev := q.items[0]
 		q.items[0] = nil
 		q.items = q.items[1:]
+		if len(q.items) == 0 {
+			if cap(q.items) > 256 {
+				q.items = nil
+			} else {
+				q.items = q.items[:0]
+			}
+		}
 		return ev, true, nil
 	}
 	if q.closed {
@@ -156,12 +163,19 @@ func (q *eventQueue) poll() (xgb.Event, bool, error) {
 	return nil, false, nil
 }
 
+func (q *eventQueue) hasPending() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items) > 0 || q.closed
+}
+
 // X11ClientState is the state of one X server connection.
 type X11ClientState struct {
 	this                 X11ClientStatePtr
 	loopHandle           *common.LoopHandle
 	registrations        []common.RegistrationToken
 	xdpSource            *dbus.XDPEventSource
+	xdpSender            *common.ChannelSender[dbus.Event]
 	graphicalEnvironment gpui.GraphicalEnvironment
 
 	lastClick       time.Time
@@ -169,6 +183,7 @@ type X11ClientState struct {
 	lastLocation    gpui.Point[gpui.Pixels]
 	currentCount    int
 	pinchScale      float32
+	pinchRotated    bool
 
 	gpuContext    *wgpu.GPUContext
 	compositorGPU gpui.Option[wgpu.CompositorGPUHint]
@@ -319,12 +334,14 @@ type X11Connection struct {
 
 // Close is the connection's drop.
 func (c *X11Connection) Close() {
-	if c.closed {
+	if c.closed || c.s == nil {
 		return
 	}
 	c.closed = true
 	state := c.s
-	state.common.AfterRunnable = nil
+	if state.common != nil {
+		state.common.AfterRunnable = nil
+	}
 	for _, token := range state.registrations {
 		state.loopHandle.Remove(token)
 	}
@@ -332,6 +349,10 @@ func (c *X11Connection) Close() {
 	if state.xdpSource != nil {
 		state.xdpSource.Close()
 		state.xdpSource = nil
+	}
+	if state.xdpSender != nil {
+		state.xdpSender.Close()
+		state.xdpSender = nil
 	}
 	for _, window := range state.windows {
 		if ws := window.window.state; ws != nil && ws.renderer != nil {
@@ -347,16 +368,24 @@ func (c *X11Connection) Close() {
 		}
 	}
 	state.windows = map[xproto.Window]*windowRef{}
-	state.this.cell.state = nil
+	if state.this.cell != nil {
+		state.this.cell.state = nil
+	}
 	if state.composeState != nil {
 		state.composeState.Close()
 	}
 	if state.xkb != nil {
 		state.xkb.Close()
 	}
-	state.xkbContext.Close()
-	state.clipboard.Close()
-	state.conn.X.Close()
+	if state.xkbContext != nil {
+		state.xkbContext.Close()
+	}
+	if state.clipboard != nil {
+		state.clipboard.Close()
+	}
+	if state.conn != nil && state.conn.X != nil {
+		state.conn.X.Close()
+	}
 	if state.xcb != nil {
 		state.xcb.Close()
 	}
@@ -467,16 +496,30 @@ func X11ConnectionAttach(handle *common.LoopHandle, linuxCommon *common.LinuxCom
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if !ok {
+			xkbContext.Close()
+		}
+	}()
 	xkbDeviceID := xkb.X11GetCoreKeyboardDeviceID(xcb.Raw())
 	xkbState, err := stateFromDevice(xkbContext, xcb, xkbDeviceID)
 	if err != nil {
-		xkbContext.Close()
 		return nil, err
 	}
+	defer func() {
+		if !ok {
+			xkbState.Close()
+		}
+	}()
 	composeState, hasCompose := common.GetXkbComposeState(xkbContext)
 	if !hasCompose {
 		composeState = nil
 	}
+	defer func() {
+		if !ok && composeState != nil {
+			composeState.Close()
+		}
+	}()
 	layoutIdx := xkbState.SerializeLayout(xkb.StateLayoutEffective)
 	keymap := xkbState.GetKeymap()
 	layoutName := keymap.LayoutGetName(layoutIdx)
@@ -498,6 +541,11 @@ func X11ConnectionAttach(handle *common.LoopHandle, linuxCommon *common.LinuxCom
 	if err != nil {
 		return nil, fmt.Errorf("Failed to initialize clipboard: %w", err)
 	}
+	defer func() {
+		if !ok {
+			clipboard.Close()
+		}
+	}()
 
 	compositorGPU := gpui.None[wgpu.CompositorGPUHint]()
 	if dri3Err == nil {
@@ -516,6 +564,11 @@ func X11ConnectionAttach(handle *common.LoopHandle, linuxCommon *common.LinuxCom
 	if err != nil {
 		return nil, fmt.Errorf("Failed to initialize X11 event source: %w", err)
 	}
+	defer func() {
+		if !ok {
+			pingSource.Close()
+		}
+	}()
 
 	cell := &clientCell{}
 	state := &X11ClientState{
@@ -604,11 +657,14 @@ func (c X11Client) registerSources(handle *common.LoopHandle, pingSource *common
 		if !ok {
 			return
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 	})
 	if err != nil {
+		pingSource.Close()
 		return fmt.Errorf("Failed to initialize X11 event source: %w", err)
 	}
 	c.s.registrations = append(c.s.registrations, token)
@@ -630,9 +686,11 @@ func (c X11Client) registerSources(handle *common.LoopHandle, pingSource *common
 		})
 		if err != nil {
 			sender.Close()
+			channel.Close()
 			return fmt.Errorf("Failed to initialize XDP event source: %w", err)
 		}
 		c.s.registrations = append(c.s.registrations, token)
+		c.s.xdpSender = sender
 		c.s.xdpSource = dbus.NewXDPEventSource(bus, func(ev dbus.Event) { _ = sender.Send(ev) })
 	}
 
@@ -738,7 +796,7 @@ func (c X11Client) processX11Events() error {
 					events = append(events, lastKeyRelease)
 					lastKeyRelease = nil
 				}
-				events = append(events, event)
+				events = appendCoalescedX11Event(events, event)
 			}
 		}
 
@@ -1085,6 +1143,7 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
@@ -1103,6 +1162,14 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		zoomDelta := newAbsoluteScale - previousScale
 		state.pinchScale = newAbsoluteScale
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: zoomDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		if ev.DeltaAngle != 0 {
+			angleDelta := float32(ev.DeltaAngle) / 65536.0
+			if !state.pinchRotated {
+				state.pinchRotated = true
+				window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseStarted})
+			}
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: angleDelta, Modifiers: modifiers, Phase: gpui.TouchPhaseMoved})
+		}
 	case xext.XinputGesturePinchEndEvent:
 		window, ok := c.getWindow(ev.Event)
 		if !ok {
@@ -1110,10 +1177,15 @@ func (c X11Client) handleEvent(event xgb.Event) {
 		}
 		state := c.s
 		state.pinchScale = 1.0
+		wasRotated := state.pinchRotated
+		state.pinchRotated = false
 		modifiers := modifiersFromXinputInfo(ev.Mods)
 		state.Modifiers = modifiers
 		position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 		window.HandleInput(gpui.PinchEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		if wasRotated {
+			window.HandleInput(gpui.RotateEvent{Position: position, Delta: 0, Modifiers: modifiers, Phase: gpui.TouchPhaseEnded})
+		}
 	}
 }
 
@@ -1441,12 +1513,18 @@ func (c X11Client) handleXinputMotion(ev xext.XinputMotionEvent) {
 		buttonMask = ev.ButtonMask[0]
 	}
 	pressedButton := pressedButtonFromMask(buttonMask)
+	pressedButtons := pressedButtonsFromMask(buttonMask)
 	position := eventPosition(ev.EventX, ev.EventY, state.scaleFactor)
 	modifiers := modifiersFromXinputInfo(ev.Mods)
 	state.Modifiers = modifiers
 
 	if len(ev.ValuatorMask) > 0 && ev.ValuatorMask[0]&3 != 0 {
-		window.HandleInput(gpui.MouseMoveEvent{Position: position, PressedButton: pressedButton, Modifiers: modifiers})
+		window.HandleInput(gpui.MouseMoveEvent{
+			Position:       position,
+			PressedButton:  pressedButton,
+			PressedButtons: pressedButtons,
+			Modifiers:      modifiers,
+		})
 	}
 
 	if pointer, ok := state.pointerDeviceStates[ev.Sourceid]; ok {
@@ -1985,8 +2063,10 @@ func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate tim
 				SignalSource:        gpui.FrameRequestSourceLocalSchedule,
 			})
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 		now := time.Now()
 		for instant.Before(now) {
@@ -2028,7 +2108,7 @@ func (s *X11ClientState) getCursorIcon(style gpui.CursorStyle) gpui.Option[xprot
 		}
 	}
 	if !found {
-		if errs.Len() == 0 {
+		if errs.Len() != 0 {
 			resultErr = fmt.Errorf("errors while loading cursor icons %q:\n%s", cursorIconNames, errs.String())
 		} else {
 			resultErr = fmt.Errorf("did not find cursor icons %q", cursorIconNames)

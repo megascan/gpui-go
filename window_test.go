@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -2672,6 +2673,182 @@ func TestWindow_TabBindingWinsOverDefault(t *testing.T) {
 	})
 }
 
+func TestWindow_ReplayedTabChordTimeoutMovesFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		focused := func() string {
+			return cx.UpdateR(func(window *Window, cx *App) string {
+				return focusNavFocusedKey(view.Read(cx), window)
+			})
+		}
+
+		for _, step := range []struct {
+			key  string
+			want string
+		}{
+			{"tab", "a"},
+			{"tab", "b"},
+			{"shift-tab", "a"},
+			{"shift-tab", "c"},
+		} {
+			cx.SimulateKeystrokes(step.key)
+			if !cx.UpdateR(func(window *Window, _ *App) bool { return window.HasPendingKeystrokes() }) {
+				t.Fatalf("%s: expected pending keystroke", step.key)
+			}
+			cx.Update(func(window *Window, _ *App) { window.PreventDefault() })
+			cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+			cx.RunUntilParked()
+			if got := focused(); got != step.want {
+				t.Fatalf("after %s timeout replay: focus = %q, want %q", step.key, got, step.want)
+			}
+		}
+	})
+}
+
+func TestWindow_ReplayedTabMismatchedSecondKeyMovesFocus(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+			return newFocusNavView(cx, []string{"a", "b", "c"}, []string{"a", "b", "c"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab tab x", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("shift-tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		focused := func() string {
+			return cx.UpdateR(func(window *Window, cx *App) string {
+				return focusNavFocusedKey(view.Read(cx), window)
+			})
+		}
+
+		cx.SimulateKeystrokes("tab")
+		if got := focused(); got != "" {
+			t.Fatalf("while tab pending: focus = %q, want none", got)
+		}
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "a" {
+			t.Fatalf("after tab+y replay: focus = %q, want a", got)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "c" {
+			t.Fatalf("after tab+tab+y replay: focus = %q, want c", got)
+		}
+
+		cx.SimulateKeystrokes("shift-tab")
+		if got := focused(); got != "c" {
+			t.Fatalf("while shift-tab pending: focus = %q, want c", got)
+		}
+		cx.SimulateKeystrokes("y")
+		if got := focused(); got != "b" {
+			t.Fatalf("after shift-tab+y replay: focus = %q, want b", got)
+		}
+	})
+}
+
+func TestWindow_ReplayedTabRespectsDisabledTabNavigation(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(window *Window, cx *Context[focusNavView]) *focusNavView {
+			window.SetTabNavigation(false)
+			return newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+		})
+		defer view.Release()
+		cx.Update(func(_ *Window, cx *App) {
+			cx.BindKeys([]KeyBinding{
+				NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+				NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+			})
+		})
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+		cx.RunUntilParked()
+		if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "" {
+			t.Fatalf("timeout replay with tab navigation disabled: focus = %q, want none", got)
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.SimulateKeystrokes("y")
+		if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "" {
+			t.Fatalf("mismatched-key replay with tab navigation disabled: focus = %q, want none", got)
+		}
+	})
+}
+
+func TestWindow_ReplayedTabSuppressedByOnKeyDown(t *testing.T) {
+	for _, tcCase := range []struct {
+		name           string
+		preventDefault bool
+	}{
+		{"StopPropagation", false},
+		{"PreventDefault", true},
+	} {
+		t.Run(tcCase.name, func(t *testing.T) {
+			RunTest(t, func(tc *TestRun) {
+				tabs := 0
+				view, cx := tc.Cx().AddWindowView(func(_ *Window, cx *Context[focusNavView]) *focusNavView {
+					v := newFocusNavView(cx, []string{"a", "b"}, []string{"a", "b"})
+					v.onKey = func(event *KeyDownEvent, window *Window, cx *App) {
+						if event.Keystroke.Key == "tab" {
+							tabs++
+							if tcCase.preventDefault {
+								window.PreventDefault()
+							} else {
+								cx.StopPropagation()
+							}
+						}
+					}
+					return v
+				})
+				defer view.Release()
+				cx.Update(func(_ *Window, cx *App) {
+					cx.BindKeys([]KeyBinding{
+						NewKeyBinding("tab", interactiveTestAction{}, None[string]()),
+						NewKeyBinding("tab x", interactiveTestAction{}, None[string]()),
+					})
+				})
+				cx.RunUntilParked()
+				cx.Update(func(window *Window, cx *App) { window.Focus(view.Read(cx).handles["a"], cx) })
+				cx.RunUntilParked()
+
+				cx.SimulateKeystrokes("tab")
+				cx.Executor().AdvanceClock(pendingInputTimeoutDuration + time.Millisecond)
+				cx.RunUntilParked()
+				if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "a" || tabs != 1 {
+					t.Fatalf("timeout replay: focus = %q, tabs = %d; want a, 1", got, tabs)
+				}
+
+				cx.SimulateKeystrokes("tab")
+				cx.SimulateKeystrokes("y")
+				if got := cx.UpdateR(func(window *Window, cx *App) string { return focusNavFocusedKey(view.Read(cx), window) }); got != "a" || tabs != 2 {
+					t.Fatalf("mismatched-key replay: focus = %q, tabs = %d; want a, 2", got, tabs)
+				}
+			})
+		})
+	}
+}
+
 type revealView struct {
 	renders int
 	handles []FocusHandle
@@ -3277,5 +3454,134 @@ func TestWindow_UpdateImageAndAppUpdateImage(t *testing.T) {
 				t.Fatalf("currentWindow frame 0 tile after App.UpdateImage = %v, old = %v", got0Resized, tile0)
 			}
 		}))
+	})
+}
+
+func TestElementIDInterner_WeakCleanup(t *testing.T) {
+	id := ElementIDName("weak-cleanup-live-id")
+	a := internElementID(id)
+	b := internElementID(id)
+	if a != b {
+		t.Fatal("internElementID returned different pointers for live ElementID")
+	}
+	runtime.KeepAlive(a)
+
+	ephemeralKey := ElementIDName("weak-cleanup-ephemeral-id-98765")
+	func() {
+		p := internElementID(ephemeralKey)
+		if p == nil {
+			t.Fatal("internElementID returned nil")
+		}
+	}()
+	for range 10 {
+		runtime.GC()
+		elementIDInterner.mu.Lock()
+		_, exists := elementIDInterner.ids[ephemeralKey]
+		elementIDInterner.mu.Unlock()
+		if !exists {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("ephemeral elementIDInterner entry was not reclaimed after GC")
+}
+
+func TestWindow_DropReleasesInspectorPendingInputLongPressAndResizeWaiters(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := windowTestAddEmpty(cx)
+		platformWindow := cx.testWindow(window.AnyWindowHandle)
+
+		var (
+			winPtr        *Window
+			weakInspector WeakEntity[Inspector]
+			waiter        *resizeWaiter
+			resizeCalled  bool
+		)
+		windowTestMust(window.Update(cx, func(_ *windowTestEmptyView, w *Window, cx *Context[windowTestEmptyView]) {
+			winPtr = w
+			w.ToggleInspector(cx.App)
+			inspector, ok := w.inspector.Get()
+			if !ok {
+				t.Fatal("inspector not created")
+			}
+			weakInspector = inspector.Downgrade()
+
+			timeout := w.newPendingInputTimeout(time.Second, cx.App)
+			w.pendingInput = &pendingInput{timeout: &timeout}
+
+			w.ResizeThen(NewSize(Px(10), Px(10)), cx.App, func(_ Size[Pixels], _ *Window, _ *App) {
+				resizeCalled = true
+			})
+			if len(w.resizeWaiters) != 1 {
+				t.Fatalf("resizeWaiters = %d, want 1", len(w.resizeWaiters))
+			}
+			waiter = w.resizeWaiters[0]
+		}))
+
+		windowTestDispatchTouch(window, cx, TouchID(1), TouchPhaseStarted, 0.)
+		windowTestMust(window.Update(cx, func(_ *windowTestEmptyView, w *Window, _ *Context[windowTestEmptyView]) {
+			if w.longPressTimer == nil {
+				t.Fatal("expected active longPressTimer")
+			}
+		}))
+
+		platformWindow.SimulateClose()
+		cx.RunUntilParked()
+
+		if winPtr.inspector.IsSome() {
+			t.Fatal("expected inspector to be cleared on drop")
+		}
+		if _, ok := weakInspector.Upgrade(); ok {
+			t.Fatal("expected inspector entity to be released on drop")
+		}
+		if winPtr.pendingInput != nil {
+			t.Fatal("expected pendingInput to be cleared on drop")
+		}
+		if winPtr.longPressTimer != nil {
+			t.Fatal("expected longPressTimer to be cleared on drop")
+		}
+		if len(winPtr.resizeWaiters) != 0 {
+			t.Fatalf("expected resizeWaiters to be cleared, got %d", len(winPtr.resizeWaiters))
+		}
+		if !waiter.done {
+			t.Fatal("expected resizeWaiter.done to be true after drop")
+		}
+
+		tc.Cx().Executor().AdvanceClock(ResizeTimeout + time.Second)
+		cx.RunUntilParked()
+		if resizeCalled {
+			t.Fatal("resize waiter callback ran after window drop")
+		}
+
+		pausedWindow := windowTestAddEmpty(cx)
+		pausedPlatform := cx.testWindow(pausedWindow.AnyWindowHandle)
+		var (
+			pausedWinPtr *Window
+			owner        Entity[struct{}]
+		)
+		windowTestMust(pausedWindow.Update(cx, func(_ *windowTestEmptyView, w *Window, cx *Context[windowTestEmptyView]) {
+			pausedWinPtr = w
+			owner = cx.App.New(func(*Context[struct{}]) *struct{} { return &struct{}{} })
+			sub := cx.App.ObserveRelease(owner, func(*struct{}, *App) {})
+			timeout := &pendingInputTimeout{
+				duration:  time.Second,
+				remaining: time.Second,
+				state: pendingInputTimeoutPaused{
+					pause: pendingInputTimeoutPause{
+						ownerID:             owner.EntityID(),
+						releaseSubscription: sub,
+					},
+				},
+			}
+			w.pendingInput = &pendingInput{timeout: timeout}
+		}))
+		defer owner.Release()
+
+		pausedPlatform.SimulateClose()
+		cx.RunUntilParked()
+		if pausedWinPtr.pendingInput != nil {
+			t.Fatal("expected paused pendingInput to be cleared on drop")
+		}
 	})
 }

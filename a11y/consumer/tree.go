@@ -31,6 +31,23 @@ func (m *treeIndexMap) getOrCreateIndex(id a11y.TreeID) treeIndex {
 	return index
 }
 
+func (m *treeIndexMap) syncFrom(src *treeIndexMap) {
+	if src.idToIndex == nil {
+		return
+	}
+	if m.idToIndex == nil {
+		m.idToIndex = make(map[a11y.TreeID]treeIndex, len(src.idToIndex))
+		m.indexToID = make(map[treeIndex]a11y.TreeID, len(src.indexToID))
+	}
+	for i := m.next; i < src.next; i++ {
+		idx := treeIndex(i)
+		id := src.indexToID[idx]
+		m.indexToID[idx] = id
+		m.idToIndex[id] = idx
+	}
+	m.next = src.next
+}
+
 func (m *treeIndexMap) getIndex(id a11y.TreeID) (treeIndex, bool) {
 	index, ok := m.idToIndex[id]
 	return index, ok
@@ -94,8 +111,48 @@ type internalChanges struct {
 	removedNodeIDs set[NodeID]
 }
 
-func newInternalChanges() *internalChanges {
-	return &internalChanges{addedNodeIDs: set[NodeID]{}, updatedNodeIDs: set[NodeID]{}, removedNodeIDs: set[NodeID]{}}
+type updateScratch struct {
+	changes         internalChanges
+	unreachable     set[NodeID]
+	seenChildIDs    set[NodeID]
+	pendingNodes    map[NodeID]a11y.Node
+	pendingChildren map[NodeID]parentAndIndex
+	pendingGrafts   map[a11y.TreeID]NodeID
+	graftsToRemove  set[a11y.TreeID]
+}
+
+func newUpdateScratch() updateScratch {
+	return updateScratch{
+		changes: internalChanges{
+			addedNodeIDs:   set[NodeID]{},
+			updatedNodeIDs: set[NodeID]{},
+			removedNodeIDs: set[NodeID]{},
+		},
+		unreachable:     set[NodeID]{},
+		seenChildIDs:    set[NodeID]{},
+		pendingNodes:    map[NodeID]a11y.Node{},
+		pendingChildren: map[NodeID]parentAndIndex{},
+		pendingGrafts:   map[a11y.TreeID]NodeID{},
+		graftsToRemove:  set[a11y.TreeID]{},
+	}
+}
+
+func (sc *updateScratch) reset() {
+	clear(sc.changes.addedNodeIDs)
+	clear(sc.changes.updatedNodeIDs)
+	clear(sc.changes.removedNodeIDs)
+	clear(sc.unreachable)
+	clear(sc.seenChildIDs)
+	clear(sc.pendingNodes)
+	clear(sc.pendingChildren)
+	clear(sc.pendingGrafts)
+	clear(sc.graftsToRemove)
+}
+
+type stateDirtyFlags struct {
+	subtrees     bool
+	graftParents bool
+	treeIndexMap bool
 }
 
 func (s *State) clone() State {
@@ -116,6 +173,17 @@ func cloneMap[K comparable, V any](m map[K]V) map[K]V {
 		c[k] = v
 	}
 	return c
+}
+
+func syncMap[K comparable, V any](dst *map[K]V, src map[K]V) {
+	if *dst == nil {
+		*dst = make(map[K]V, len(src))
+	} else {
+		clear(*dst)
+	}
+	for k, v := range src {
+		(*dst)[k] = v
+	}
 }
 
 func (s *State) validateGlobal() {
@@ -232,12 +300,17 @@ func traverseSubtree(nodes map[NodeID]*nodeState, subtreesToRemove *[]a11y.TreeI
 	}
 }
 
-func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *internalChanges) {
+func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *internalChanges, scratch *updateScratch) stateDirtyFlags {
+	var dirty stateDirtyFlags
+	prevTreeIndexNext := s.treeIndexMap.next
 	ti := s.treeIndexMap.getOrCreateIndex(update.TreeID)
+	if s.treeIndexMap.next != prevTreeIndexNext {
+		dirty.treeIndexMap = true
+	}
 	mapID := func(id a11y.NodeID) NodeID { return newNodeID(id, ti) }
 
-	unreachable := set[NodeID]{}
-	seenChildIDs := set[NodeID]{}
+	unreachable := scratch.unreachable
+	seenChildIDs := scratch.seenChildIDs
 
 	treeID := update.TreeID
 	if treeID != a11y.TreeIDRoot() {
@@ -285,10 +358,10 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 		}
 	}
 
-	pendingNodes := map[NodeID]a11y.Node{}
-	pendingChildren := map[NodeID]parentAndIndex{}
-	pendingGrafts := map[a11y.TreeID]NodeID{}
-	graftsToRemove := set[a11y.TreeID]{}
+	pendingNodes := scratch.pendingNodes
+	pendingChildren := scratch.pendingChildren
+	pendingGrafts := scratch.pendingGrafts
+	graftsToRemove := scratch.graftsToRemove
 
 	for _, entry := range update.Nodes {
 		localNodeID, nodeData := entry.ID, entry.Node
@@ -372,12 +445,20 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 
 	treeFocus := mapID(update.Focus)
 	if newRoot, ok := newTreeRoot.Get(); ok {
-		s.subtrees[treeID] = subtreeState{root: newRoot, focus: treeFocus}
+		nextSubtree := subtreeState{root: newRoot, focus: treeFocus}
+		if existing, ok := s.subtrees[treeID]; !ok || existing != nextSubtree {
+			s.subtrees[treeID] = nextSubtree
+			dirty.subtrees = true
+		}
 	} else if subtree, ok := s.subtrees[treeID]; ok {
-		subtree.focus = treeFocus
-		s.subtrees[treeID] = subtree
+		if subtree.focus != treeFocus {
+			subtree.focus = treeFocus
+			s.subtrees[treeID] = subtree
+			dirty.subtrees = true
+		}
 	} else if treeID == a11y.TreeIDRoot() {
 		s.subtrees[treeID] = subtreeState{root: s.root, focus: treeFocus}
+		dirty.subtrees = true
 	}
 
 	s.isHostFocused = isHostFocused
@@ -387,23 +468,27 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 	}
 
 	subtreesQueued := graftsToRemove
-	subtreesToRemove := make([]a11y.TreeID, 0, len(subtreesQueued))
-	for id := range subtreesQueued {
-		subtreesToRemove = append(subtreesToRemove, id)
-	}
-	for i := 0; i < len(subtreesToRemove); {
-		subtreeID := subtreesToRemove[i]
-		i++
-		if _, ok := s.graftParents[subtreeID]; !ok {
-			continue
+	if len(subtreesQueued) > 0 {
+		subtreesToRemove := make([]a11y.TreeID, 0, len(subtreesQueued))
+		for id := range subtreesQueued {
+			subtreesToRemove = append(subtreesToRemove, id)
 		}
-		delete(s.graftParents, subtreeID)
-		if _, ok := pendingGrafts[subtreeID]; ok {
-			continue
-		}
-		if subtree, ok := s.subtrees[subtreeID]; ok {
-			delete(s.subtrees, subtreeID)
-			traverseSubtree(s.nodes, &subtreesToRemove, subtreesQueued, changes, subtree.root)
+		for i := 0; i < len(subtreesToRemove); {
+			subtreeID := subtreesToRemove[i]
+			i++
+			if _, ok := s.graftParents[subtreeID]; !ok {
+				continue
+			}
+			delete(s.graftParents, subtreeID)
+			dirty.graftParents = true
+			if _, ok := pendingGrafts[subtreeID]; ok {
+				continue
+			}
+			if subtree, ok := s.subtrees[subtreeID]; ok {
+				delete(s.subtrees, subtreeID)
+				dirty.subtrees = true
+				traverseSubtree(s.nodes, &subtreesToRemove, subtreesQueued, changes, subtree.root)
+			}
 		}
 	}
 
@@ -414,6 +499,7 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 			panic(fmt.Sprintf("Subtree %v already has a graft parent %v, cannot assign to %v", subtreeID, e, g))
 		}
 		s.graftParents[subtreeID] = nodeID
+		dirty.graftParents = true
 		if subtree, ok := s.subtrees[subtreeID]; ok {
 			subtreeRootID := subtree.root
 			if rootState, ok := s.nodes[subtreeRootID]; ok {
@@ -446,6 +532,7 @@ func (s *State) update(update a11y.TreeUpdate, isHostFocused bool, changes *inte
 	s.focus = s.computeEffectiveFocus()
 
 	s.validateGlobal()
+	return dirty
 }
 
 func (s *State) updateHostFocusState(isHostFocused bool) {
@@ -585,6 +672,7 @@ type ChangeHandler interface {
 type Tree struct {
 	state     State
 	nextState State
+	scratch   updateScratch
 }
 
 // NewTree builds a tree from its initial update, which must carry root tree data.
@@ -609,34 +697,29 @@ func NewTree(initialState a11y.TreeUpdate, isHostFocused bool) *Tree {
 		graftParents:  map[a11y.TreeID]NodeID{},
 		treeIndexMap:  tim,
 	}
-	state.update(initialState, isHostFocused, nil)
-	t := &Tree{nextState: state.clone()}
+	scratch := newUpdateScratch()
+	state.update(initialState, isHostFocused, nil, &scratch)
+	scratch.reset()
+	t := &Tree{nextState: state.clone(), scratch: scratch}
 	t.state = state
 	return t
 }
 
 // UpdateAndProcessChanges applies update and reports the changes to handler.
 func (t *Tree) UpdateAndProcessChanges(update a11y.TreeUpdate, handler ChangeHandler) {
-	changes := newInternalChanges()
-	t.nextState.update(update, t.state.isHostFocused, changes)
-	t.processChanges(changes, handler)
+	defer t.scratch.reset()
+	dirty := t.nextState.update(update, t.state.isHostFocused, &t.scratch.changes, &t.scratch)
+	t.processChanges(&t.scratch.changes, dirty, handler)
 }
 
 // UpdateHostFocusStateAndProcessChanges sets host focus and reports the changes to handler.
 func (t *Tree) UpdateHostFocusStateAndProcessChanges(isHostFocused bool, handler ChangeHandler) {
-	changes := newInternalChanges()
+	defer t.scratch.reset()
 	t.nextState.updateHostFocusState(isHostFocused)
-	t.processChanges(changes, handler)
+	t.processChanges(&t.scratch.changes, stateDirtyFlags{}, handler)
 }
 
-func optionalNode(n Node, ok bool) *Node {
-	if !ok {
-		return nil
-	}
-	return &n
-}
-
-func (t *Tree) processChanges(changes *internalChanges, handler ChangeHandler) {
+func (t *Tree) processChanges(changes *internalChanges, dirty stateDirtyFlags, handler ChangeHandler) {
 	for id := range changes.addedNodeIDs {
 		node := t.nextState.mustNode(id)
 		handler.NodeAdded(&node)
@@ -646,9 +729,18 @@ func (t *Tree) processChanges(changes *internalChanges, handler ChangeHandler) {
 		newNode := t.nextState.mustNode(id)
 		handler.NodeUpdated(&oldNode, &newNode)
 	}
-	oldFocus := optionalNode(t.state.Focus())
-	newFocus := optionalNode(t.nextState.Focus())
-	if focusIDOf(oldFocus) != focusIDOf(newFocus) {
+	oldFocusVal, hasOldFocus := t.state.Focus()
+	newFocusVal, hasNewFocus := t.nextState.Focus()
+	if hasOldFocus != hasNewFocus || (hasOldFocus && oldFocusVal.ID() != newFocusVal.ID()) {
+		var oldFocus, newFocus *Node
+		if hasOldFocus {
+			old := oldFocusVal
+			oldFocus = &old
+		}
+		if hasNewFocus {
+			cur := newFocusVal
+			newFocus = &cur
+		}
 		if oldFocus != nil {
 			id := oldFocus.ID()
 			if !changes.updatedNodeIDs.contains(id) && !changes.removedNodeIDs.contains(id) {
@@ -689,9 +781,15 @@ func (t *Tree) processChanges(changes *internalChanges, handler ChangeHandler) {
 	t.state.root = t.nextState.root
 	t.state.focus = t.nextState.focus
 	t.state.isHostFocused = t.nextState.isHostFocused
-	t.state.subtrees = cloneMap(t.nextState.subtrees)
-	t.state.graftParents = cloneMap(t.nextState.graftParents)
-	t.state.treeIndexMap = t.nextState.treeIndexMap.clone()
+	if dirty.subtrees {
+		syncMap(&t.state.subtrees, t.nextState.subtrees)
+	}
+	if dirty.graftParents {
+		syncMap(&t.state.graftParents, t.nextState.graftParents)
+	}
+	if dirty.treeIndexMap {
+		t.state.treeIndexMap.syncFrom(&t.nextState.treeIndexMap)
+	}
 }
 
 func focusIDOf(n *Node) gpuiutil.Option[NodeID] {
