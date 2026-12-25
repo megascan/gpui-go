@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"runtime"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -268,9 +269,21 @@ func goroutineID() int64 {
 	return id
 }
 
+var stackBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 8<<10)
+		return &b
+	},
+}
+
 func currentThreadGoroutineID() int64 {
 	id := goroutineID()
-	buf := make([]byte, 8<<10)
+	bufPtr := stackBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer func() {
+		*bufPtr = buf
+		stackBufPool.Put(bufPtr)
+	}()
 	for {
 		n := runtime.Stack(buf, false)
 		if n < len(buf) {
