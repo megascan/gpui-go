@@ -689,7 +689,7 @@ func (i *Interactivity) paintDebugInfo(globalID *GlobalElementID, hitbox *Hitbox
 	if globalID == nil || !(style.Debug || style.DebugBelow || cx.HasGlobal[DebugBelow]()) || !hitbox.IsHovered(window) {
 		return
 	}
-	elementID := fmt.Sprintf("%#v", globalID.ids)
+	elementID := fmt.Sprintf("%#v", globalID.IDs())
 	strLen := len(elementID)
 
 	renderDebugText := func(window *Window) struct{} {
