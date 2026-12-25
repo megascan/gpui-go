@@ -81,7 +81,7 @@ func Lint(root string) ([]Problem, error) {
 		probs = append(probs, lintDirConstraint(root, d, byDir[d])...)
 		probs = append(probs, lintMixins(d, byDir[d], mixinMethods)...)
 	}
-	contractProbs, err := lintAPIContracts(root, byDir)
+	contractProbs, err := lintAPIContractsAST(root, byDir)
 	if err != nil {
 		return nil, err
 	}

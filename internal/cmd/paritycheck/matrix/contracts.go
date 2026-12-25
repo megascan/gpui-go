@@ -222,7 +222,7 @@ var rustOrNonGoBareWords = map[string]bool{
 
 var coreCompanionDirs = []string{"scheduler", "gpuiutil", "a11y", "internal/etagere"}
 
-func lintAPIContracts(root string, byDir map[string][]*goFile) ([]Problem, error) {
+func lintAPIContractsAST(root string, byDir map[string][]*goFile) ([]Problem, error) {
 	docAbs := filepath.Join(root, filepath.FromSlash(apiContractsPath))
 	raw, err := os.ReadFile(docAbs)
 	if os.IsNotExist(err) {
