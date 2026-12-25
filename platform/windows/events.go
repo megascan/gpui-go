@@ -411,6 +411,26 @@ func (w *WindowsWindowInner) handleDestroyMsg(handle HWND) msgResult {
 	return handled(0)
 }
 
+func pressedButtonsFromWin32Flags(flags uint32) gpui.MouseButtons {
+	var buttons gpui.MouseButtons
+	if flags&win32.MK_LBUTTON != 0 {
+		buttons |= gpui.MouseButtonsLeft
+	}
+	if flags&win32.MK_RBUTTON != 0 {
+		buttons |= gpui.MouseButtonsRight
+	}
+	if flags&win32.MK_MBUTTON != 0 {
+		buttons |= gpui.MouseButtonsMiddle
+	}
+	if flags&win32.MK_XBUTTON1 != 0 {
+		buttons |= gpui.MouseButtonsNavigateBack
+	}
+	if flags&win32.MK_XBUTTON2 != 0 {
+		buttons |= gpui.MouseButtonsNavigateForward
+	}
+	return buttons
+}
+
 func (w *WindowsWindowInner) handleMouseMoveMsg(handle HWND, lparam win32.LPARAM, wparam win32.WPARAM) msgResult {
 	w.startTrackingMouse(handle, win32.TME_LEAVE)
 	w.restoreCursorAfterHide()
@@ -420,20 +440,9 @@ func (w *WindowsWindowInner) handleMouseMoveMsg(handle HWND, lparam win32.LPARAM
 	scaleFactor := w.state.scaleFactor
 	newPosition := logicalPoint(x, y, scaleFactor)
 
-	var pressedButton gpui.Option[gpui.MouseButton]
 	flags := uint32(loword(wparam))
-	switch {
-	case flags&win32.MK_LBUTTON != 0:
-		pressedButton = gpui.Some(gpui.MouseButtonLeft)
-	case flags&win32.MK_RBUTTON != 0:
-		pressedButton = gpui.Some(gpui.MouseButtonRight)
-	case flags&win32.MK_MBUTTON != 0:
-		pressedButton = gpui.Some(gpui.MouseButtonMiddle)
-	case flags&win32.MK_XBUTTON1 != 0:
-		pressedButton = gpui.Some(gpui.MouseButtonNavigate(gpui.NavigationDirectionBack))
-	case flags&win32.MK_XBUTTON2 != 0:
-		pressedButton = gpui.Some(gpui.MouseButtonNavigate(gpui.NavigationDirectionForward))
-	}
+	pressedButtons := pressedButtonsFromWin32Flags(flags)
+	pressedButton := pressedButtons.Primary()
 
 	if pressedButton.IsNone() && newPosition == w.state.mousePosition {
 		return handled(1)
@@ -447,9 +456,10 @@ func (w *WindowsWindowInner) handleMouseMoveMsg(handle HWND, lparam win32.LPARAM
 	w.state.callbacks.input = nil
 
 	input := gpui.MouseMoveEvent{
-		Position:      newPosition,
-		PressedButton: pressedButton,
-		Modifiers:     currentModifiers(),
+		Position:       newPosition,
+		PressedButton:  pressedButton,
+		PressedButtons: pressedButtons,
+		Modifiers:      currentModifiers(),
 	}
 	isHandled := !fn(input).Propagate
 	w.state.callbacks.input = fn
@@ -1261,12 +1271,18 @@ func (w *WindowsWindowInner) handleDeviceLost(lparam win32.LPARAM) msgResult {
 	if lparam == 0 {
 		return unhandled
 	}
-	devices := lparamPtr[DirectXDevices](lparam)
+	w.handleDeviceLostDevices(lparamPtr[DirectXDevices](lparam))
+	return handled(0)
+}
+
+func (w *WindowsWindowInner) handleDeviceLostDevices(devices *DirectXDevices) {
+	if w == nil || w.state.rendererDestroyed || w.state.renderer == nil {
+		return
+	}
 	if err := w.state.renderer.HandleDeviceLost(devices); err != nil {
 		panic(fmt.Sprintf("Device lost: %v", err))
 	}
 	w.state.forceRenderPending = true
-	return handled(0)
 }
 
 func (w *WindowsWindowInner) handleDmPointerHitTest(wparam win32.WPARAM) msgResult {
@@ -1505,6 +1521,9 @@ func parseImmutable(vkey VIRTUAL_KEY) (string, bool) {
 		return "delete", true
 	case win32.VK_APPS:
 		return "menu", true
+	}
+	if key, ok := mediaKeyFromVkey(vkey); ok {
+		return key, true
 	}
 	if vkey >= win32.VK_F1 && vkey <= win32.VK_F24 {
 		return fmt.Sprintf("f%d", vkey-win32.VK_F1+1), true
