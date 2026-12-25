@@ -111,6 +111,11 @@ func (s VirtualGridState) Release() {
 	s.inner.list.Release()
 }
 
+// DropElementState forwards cleanup to the backing gpui.ListState when evicted from element state.
+func (s VirtualGridState) DropElementState() {
+	s.Release()
+}
+
 // ListState returns the backing gpui.ListState, for example to attach a Scrollbar via ScrollableList.
 func (s VirtualGridState) ListState() gpui.ListState {
 	if s.inner == nil {
@@ -422,7 +427,7 @@ func VirtualGridWithOptions(
 	}
 
 	var focused, focusVisible bool
-	el, focused, focusVisible = applyFocus(el, activeHandle, opts.TabIndex, false, window)
+	el, focused, focusVisible = applyFocus(el, id, activeHandle, opts.TabIndex, false, window, cx)
 
 	stateCopy := *state
 	el = el.
