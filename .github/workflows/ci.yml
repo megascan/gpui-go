@@ -123,15 +123,43 @@ jobs:
         if: runner.os == 'Linux'
         run: go run ./internal/cmd/paritycheck -lint
 
-      - name: govulncheck (advisory)
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-        env:
-          GOFLAGS: -mod=readonly
+  vuln:
+    name: vuln
+    runs-on: ubuntu-latest
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-input: '1.27.x'
-          check-latest: false
-          cache: false
-          repo-checkout: false
-          go-package: './...'
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: Install govulncheck
+        run: |
+          (cd /tmp && go install golang.org/x/vuln/cmd/govulncheck@v1.11.0)
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: govulncheck
+        run: |
+          status=0
+          echo "== linux/amd64"
+          if ! GOOS=linux GOARCH=amd64 govulncheck ./...; then
+            status=1
+          fi
+          for t in darwin/arm64 windows/amd64 js/wasm; do
+            echo "== $t"
+            if ! GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 govulncheck ./...; then
+              status=1
+            fi
+          done
+          exit "$status"
