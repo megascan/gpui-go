@@ -206,6 +206,15 @@ func (e NSEvent) DeltaY() objc.CGFloat { return send[objc.CGFloat](e.ID(), "delt
 // Magnification returns the magnification of a magnify event.
 func (e NSEvent) Magnification() objc.CGFloat { return send[objc.CGFloat](e.ID(), "magnification") }
 
+// Rotation returns the rotation of a rotate gesture event in degrees counter-clockwise.
+func (e NSEvent) Rotation() float32 { return send[float32](e.ID(), "rotation") }
+
+// Subtype returns the subtype of an application-defined or system-defined event.
+func (e NSEvent) Subtype() int16 { return send[int16](e.ID(), "subtype") }
+
+// Data1 returns the first data field of an application-defined or system-defined event.
+func (e NSEvent) Data1() int { return send[int](e.ID(), "data1") }
+
 // ScrollingDeltaX returns the horizontal scroll delta.
 func (e NSEvent) ScrollingDeltaX() objc.CGFloat {
 	return send[objc.CGFloat](e.ID(), "scrollingDeltaX")

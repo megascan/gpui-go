@@ -244,6 +244,7 @@ func (w *Window) ReplaceRoot[V any](cx *App, buildView func(window *Window, cx *
 		old.Release()
 	}
 	w.root = Some(AnyViewFromEntity(view.Clone()))
+	w.keyDispatchDirty = true
 	w.Refresh()
 	return view
 }
@@ -881,6 +882,18 @@ func (w *Window) Resize(size Size[Pixels]) {
 	w.platformWindow.Resize(size)
 }
 
+// SetWindowBounds moves and resizes the window to bounds in global logical pixels.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) SetWindowBounds(bounds Bounds[Pixels]) {
+	w.platformWindow.SetWindowBounds(bounds)
+}
+
+// MoveWindow moves the window origin to origin in global logical pixels without changing its size.
+// On platforms that forbid programmatic positioning (such as Wayland), this is a safe no-op.
+func (w *Window) MoveWindow(origin Point[Pixels]) {
+	w.platformWindow.MoveWindow(origin)
+}
+
 type popupPlatformWindow interface {
 	RepositionPopup()
 	PopupPlacement() (Bounds[Pixels], bool)
@@ -1460,6 +1473,9 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 			w.renderedFrame.inputHandlers = append(w.renderedFrame.inputHandlers, inputHandler)
 		}
 	}
+	focusGeneration := w.focusGeneration
+	hadPrompt := w.prompt.IsSome()
+	w.keyDispatchDirty = false
 	if !cx.mode.shouldSkipDrawing() {
 		w.layoutEngine.clearIfScaleFactorChanged(w.scaleFactor)
 		w.drawRoots(cx)
@@ -1505,6 +1521,8 @@ func (w *Window) Draw(cx *App) ArenaClearNeeded {
 	previousFocusPath := w.renderedFrame.focusPath()
 	previousWindowActive := w.renderedFrame.windowActive
 	w.renderedFrame, w.nextFrame = w.nextFrame, w.renderedFrame
+	w.renderedFocusGeneration = focusGeneration
+	w.renderedHadPrompt = hadPrompt
 	*w.sceneAnimationInterval = OptionFrom(w.renderedFrame.scene.animationFrameInterval())
 	w.nextFrame.clear()
 	currentFocusPath := w.renderedFrame.focusPath()
@@ -1863,6 +1881,13 @@ func (w *Window) paintDeferredDraws(cx *App) {
 		w.nextFrame.dispatchTree.setActiveNode(deferredDraw.parentNode)
 
 		paintStart := w.paintIndex()
+		var resumedTraps []int
+		if !deferredDraw.inert {
+			resumedTraps = w.nextFrame.enclosingFocusTraps(deferredDraw.parentNode)
+			for _, trapID := range resumedTraps {
+				w.nextFrame.tabStops.resumeTrap(trapID)
+			}
+		}
 		contentMask := deferredDraw.contentMask
 		if element := deferredDraw.element.AsMut(); element != nil {
 			_, accessedEntities := cx.detectAccessedEntities(func(cx *App) struct{} {
@@ -1883,6 +1908,9 @@ func (w *Window) paintDeferredDraws(cx *App) {
 			maps.Copy(deferredDraw.accessedEntities, accessedEntities)
 		} else {
 			w.reusePaint(deferredDraw.paintRange.start, deferredDraw.paintRange.end)
+		}
+		for i := len(resumedTraps) - 1; i >= 0; i-- {
+			w.nextFrame.tabStops.pauseTrap()
 		}
 		paintEnd := w.paintIndex()
 		deferredDraw.paintRange = paintRange{start: paintStart, end: paintEnd}
@@ -1931,6 +1959,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 		w.renderedFrame.dispatchTree,
 		w.focus,
 	)
+	w.nextFrame.reusedDispatchSubtrees = append(w.nextFrame.reusedDispatchSubtrees, reusedSubtree)
 
 	if reusedSubtree.containsFocus() {
 		w.nextFrame.focus = w.focus
@@ -1950,19 +1979,26 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			prepaintRange:    draw.prepaintRange,
 			paintRange:       draw.paintRange,
 			accessedEntities: maps.Clone(draw.accessedEntities),
+			inert:            draw.inert,
 		})
 	}
 }
 
 func (w *Window) paintIndex() paintIndex {
+	var mouseListenersIndex [mouseListenerKindCount]int
+	for k := range mouseListenersIndex {
+		mouseListenersIndex[k] = len(w.nextFrame.mouseListeners[k])
+	}
 	return paintIndex{
 		sceneIndex:                 w.nextFrame.scene.Len(),
 		debugBoundsIndex:           len(w.nextFrame.debugBoundsRecords),
-		mouseListenersIndex:        len(w.nextFrame.mouseListeners),
+		mouseListenersIndex:        mouseListenersIndex,
 		inputHandlersIndex:         len(w.nextFrame.inputHandlers),
 		cursorStylesIndex:          len(w.nextFrame.cursorStyles),
 		accessedElementStatesIndex: len(w.nextFrame.accessedElementStates),
 		tabHandleIndex:             w.nextFrame.tabStops.paintIndex(),
+		focusTrapBindingsIndex:     len(w.nextFrame.focusTrapBindings),
+		trapIndex:                  w.nextFrame.tabStops.trapCount(),
 		lineLayoutIndex:            w.textSystem.layoutIndex(),
 	}
 }
@@ -1976,13 +2012,21 @@ func (w *Window) reusePaint(start, end paintIndex) {
 		w.nextFrame.inputHandlers = append(w.nextFrame.inputHandlers, w.renderedFrame.inputHandlers[i])
 		w.renderedFrame.inputHandlers[i] = nil
 	}
-	for i := start.mouseListenersIndex; i < end.mouseListenersIndex; i++ {
-		w.nextFrame.mouseListeners = append(w.nextFrame.mouseListeners, w.renderedFrame.mouseListeners[i])
-		w.renderedFrame.mouseListeners[i] = nil
+	for k := range start.mouseListenersIndex {
+		for i := start.mouseListenersIndex[k]; i < end.mouseListenersIndex[k]; i++ {
+			w.nextFrame.mouseListeners[k] = append(w.nextFrame.mouseListeners[k], w.renderedFrame.mouseListeners[k][i])
+			w.renderedFrame.mouseListeners[k][i] = nil
+		}
 	}
 	w.nextFrame.accessedElementStates = append(w.nextFrame.accessedElementStates,
 		w.renderedFrame.accessedElementStates[start.accessedElementStatesIndex:end.accessedElementStatesIndex]...)
+	newTrapBase := w.nextFrame.tabStops.trapCount()
 	w.nextFrame.tabStops.replay(w.renderedFrame.tabStops.insertionHistory[start.tabHandleIndex:end.tabHandleIndex])
+	for _, binding := range w.renderedFrame.focusTrapBindings[start.focusTrapBindingsIndex:end.focusTrapBindingsIndex] {
+		if newNodeID, ok := w.nextFrame.refreshReusedNodeID(binding.nodeID); ok {
+			w.nextFrame.recordFocusTrap(newNodeID, newTrapBase+(binding.trapID-start.trapIndex))
+		}
+	}
 
 	w.textSystem.reuseLayouts(start.lineLayoutIndex, end.lineLayoutIndex)
 	w.nextFrame.scene.Replay(Range{Start: start.sceneIndex, End: end.sceneIndex}, &w.renderedFrame.scene)
@@ -2054,7 +2098,7 @@ func (w *Window) drainFocusTrapEffects(cx *App) {
 		entries := w.pendingTrapAutoFocus
 		w.pendingTrapAutoFocus = nil
 		for _, entry := range entries {
-			if focusedID, ok := w.focus.Get(); ok && w.renderedFrame.tabStops.containsInRange(focusedID, entry.startOp, entry.endOp) {
+			if focusedID, ok := w.focus.Get(); ok && w.renderedFrame.tabStops.containsInTrap(focusedID, entry.trapID) {
 				continue
 			}
 			if initial, ok := entry.initialFocus.Get(); ok {
@@ -2064,7 +2108,7 @@ func (w *Window) drainFocusTrapEffects(cx *App) {
 					continue
 				}
 			}
-			if handle, ok := w.renderedFrame.tabStops.firstInRange(entry.startOp, entry.endOp); ok {
+			if handle, ok := w.renderedFrame.tabStops.firstInTrap(entry.trapID); ok {
 				w.Focus(handle, cx)
 				handle.Release()
 			}
@@ -2394,7 +2438,10 @@ func (w *Window) WithTabGroup[R any](index Option[int], f func(window *Window) R
 // WithFocusTrap calls f within a focus trap scope when active is true and the window is not inert.
 func (w *Window) WithFocusTrap[R any](active bool, f func(window *Window) R) R {
 	if active && !w.IsInert() {
-		w.nextFrame.tabStops.beginTrap()
+		trapID := w.nextFrame.tabStops.beginTrap()
+		if nodeID, ok := w.nextFrame.dispatchTree.activeNodeID(); ok {
+			w.nextFrame.recordFocusTrap(nodeID, trapID)
+		}
 		result := f(w)
 		w.nextFrame.tabStops.endTrap()
 		return result
