@@ -115,10 +115,11 @@ type sourceEntry struct {
 }
 
 type loopTimer struct {
-	deadline time.Time
-	seq      uint64
-	id       uint64
-	callback func(deadline time.Time) TimeoutAction
+	deadline  time.Time
+	seq       uint64
+	id        uint64
+	heapIndex int
+	callback  func(deadline time.Time) TimeoutAction
 }
 
 type loopTimerHeap []*loopTimer
@@ -130,11 +131,20 @@ func (h loopTimerHeap) Less(i, j int) bool {
 	}
 	return h[i].seq < h[j].seq
 }
-func (h loopTimerHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *loopTimerHeap) Push(x any)   { *h = append(*h, x.(*loopTimer)) }
+func (h loopTimerHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].heapIndex = i
+	h[j].heapIndex = j
+}
+func (h *loopTimerHeap) Push(x any) {
+	t := x.(*loopTimer)
+	t.heapIndex = len(*h)
+	*h = append(*h, t)
+}
 func (h *loopTimerHeap) Pop() any {
 	old := *h
 	t := old[len(old)-1]
+	t.heapIndex = -1
 	old[len(old)-1] = nil
 	*h = old[:len(old)-1]
 	return t
@@ -152,19 +162,25 @@ type Idle struct{ entry *idleEntry }
 func (i Idle) Cancel() { i.entry.cancelled = true }
 
 type loopInner struct {
-	sources   map[uint64]*sourceEntry
-	order     []uint64
-	timers    loopTimerHeap
-	timerIDs  map[uint64]*loopTimer
-	idles     []*idleEntry
-	nextID    uint64
-	nextSeq   uint64
-	closed    bool
-	wake      *PingSource
-	stop      *atomic.Bool
-	wakePing  *Ping
-	pollFds   []unix.PollFd
-	pollOwner []uint64
+	sources          map[uint64]*sourceEntry
+	order            []uint64
+	orderScratch     []uint64
+	orderScratch2    []uint64
+	syntheticScratch []pendingEvent
+	preparedScratch  []LifecycleEventSource
+	polledScratch    map[uint64]Readiness
+	dueScratch       []*loopTimer
+	timers           loopTimerHeap
+	timerIDs         map[uint64]*loopTimer
+	idles            []*idleEntry
+	nextID           uint64
+	nextSeq          uint64
+	closed           bool
+	wake             *PingSource
+	stop             *atomic.Bool
+	wakePing         *Ping
+	pollFds          []unix.PollFd
+	pollOwner        []uint64
 }
 
 // LoopHandle inserts and removes sources, timers and idle callbacks on an EventLoop
@@ -282,8 +298,8 @@ func (h *LoopHandle) Remove(token RegistrationToken) {
 	inner := h.inner
 	if t, ok := inner.timerIDs[token.id]; ok {
 		delete(inner.timerIDs, token.id)
-		if i := slices.Index(inner.timers, t); i >= 0 {
-			heap.Remove(&inner.timers, i)
+		if t.heapIndex >= 0 && t.heapIndex < len(inner.timers) && inner.timers[t.heapIndex] == t {
+			heap.Remove(&inner.timers, t.heapIndex)
 		}
 		return
 	}
@@ -361,9 +377,10 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 	inner := l.handle.inner
 	now := time.Now()
 	timeout, hasTimeout := timeoutOpt.Get()
-	var synthetic []pendingEvent
-	var prepared []LifecycleEventSource
-	for _, id := range slices.Clone(inner.order) {
+	synthetic := inner.syntheticScratch[:0]
+	prepared := inner.preparedScratch[:0]
+	inner.orderScratch = append(inner.orderScratch[:0], inner.order...)
+	for _, id := range inner.orderScratch {
 		entry, ok := inner.sources[id]
 		if !ok || !entry.enabled {
 			continue
@@ -377,6 +394,9 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			for _, p := range prepared {
 				p.BeforeHandleEvents(Readiness{}, false)
 			}
+			clear(prepared)
+			inner.preparedScratch = prepared[:0]
+			inner.syntheticScratch = synthetic[:0]
 			return err
 		}
 		prepared = append(prepared, lifecycle)
@@ -385,6 +405,8 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			synthetic = append(synthetic, pendingEvent{id: id, readiness: readiness})
 		}
 	}
+	clear(prepared)
+	inner.preparedScratch = prepared[:0]
 	if next, ok := inner.timers.peek(); ok {
 		untilNext := max(next.deadline.Sub(now), 0)
 		if !hasTimeout || untilNext < timeout {
@@ -437,14 +459,26 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			}
 			continue
 		}
-		for _, p := range prepared {
-			p.BeforeHandleEvents(Readiness{}, false)
+		inner.orderScratch = append(inner.orderScratch[:0], inner.order...)
+		for _, id := range inner.orderScratch {
+			if entry, ok := inner.sources[id]; ok && entry.enabled {
+				if lifecycle, ok := entry.source.(LifecycleEventSource); ok {
+					lifecycle.BeforeHandleEvents(Readiness{}, false)
+				}
+			}
 		}
+		inner.syntheticScratch = synthetic[:0]
 		return fmt.Errorf("event loop poll: %w", err)
 	}
 
 	events := synthetic
-	polled := map[uint64]Readiness{}
+	polled := inner.polledScratch
+	if polled == nil {
+		polled = make(map[uint64]Readiness, len(inner.pollFds))
+		inner.polledScratch = polled
+	} else {
+		clear(polled)
+	}
 	for i, pfd := range inner.pollFds {
 		owner := inner.pollOwner[i]
 		if owner == 0 {
@@ -462,7 +496,8 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			events = append(events, pendingEvent{id: owner, readiness: readiness})
 		}
 	}
-	for _, id := range slices.Clone(inner.order) {
+	inner.orderScratch2 = append(inner.orderScratch2[:0], inner.order...)
+	for _, id := range inner.orderScratch2 {
 		entry, ok := inner.sources[id]
 		if !ok {
 			continue
@@ -480,6 +515,7 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 		}
 		action, err := entry.source.ProcessEvents(event.readiness)
 		if err != nil {
+			inner.syntheticScratch = events[:0]
 			return err
 		}
 		switch action {
@@ -489,9 +525,10 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			l.handle.Remove(RegistrationToken{event.id})
 		}
 	}
+	inner.syntheticScratch = events[:0]
 
 	fired := time.Now()
-	var due []*loopTimer
+	due := inner.dueScratch[:0]
 	for {
 		next, ok := inner.timers.peek()
 		if !ok || next.deadline.After(fired) {
@@ -513,6 +550,8 @@ func (l *EventLoop) dispatchEvents(timeoutOpt gpui.Option[time.Duration]) error 
 			l.handle.scheduleTimer(next.id, action.instant, next.callback)
 		}
 	}
+	clear(due)
+	inner.dueScratch = due[:0]
 	return nil
 }
 
@@ -703,6 +742,13 @@ func (c *Channel[T]) ProcessEvents(readiness Readiness, callback func(ChannelEve
 		var zero T
 		c.state.queue[0] = zero
 		c.state.queue = c.state.queue[1:]
+		if len(c.state.queue) == 0 {
+			if cap(c.state.queue) > 256 {
+				c.state.queue = nil
+			} else {
+				c.state.queue = c.state.queue[:0]
+			}
+		}
 		c.state.mu.Unlock()
 		callback(ChannelEvent[T]{Msg: msg})
 	}
