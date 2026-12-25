@@ -19,8 +19,8 @@ github.com/oliverbestmann/webgpu/libs-linux v0.0.0-20261112101129-823eab7d2391 h
 github.com/oliverbestmann/webgpu/libs-linux v0.0.0-20261112101129-823eab7d2391/go.mod h1:SOeo2YWe2UxWxOeAHyZtwaSXkBbP78cGnm7I+6lIWV0=
 github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
 github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
-github.com/xo/okage v0.20.1 h1:KxGTgKamWRa3eTgpy9PmFDELGiK4sUb/a8f83i8HOJQ=
-github.com/xo/okage v0.20.1/go.mod h1:pte/3aqjk2ElZwxYex0erXC3kT2tqxOwWuIHA8fhKOM=
+github.com/xo/okage v0.24.2 h1:e7j8zOa/+05CFUJKJNeAwmEejjhxTQvdGsyJrLx13I8=
+github.com/xo/okage v0.24.2/go.mod h1:pte/3aqjk2ElZwxYex0erXC3kT2tqxOwWuIHA8fhKOM=
 golang.org/x/image v0.48.0 h1:1AvuPcuoOTJpA7s4VZ5umrb90T3So0rkB/bSGmxkxik=
 golang.org/x/image v0.48.0/go.mod h1:mmtg64iqJKGqEgy+r13dfybl85tmxUd2lMnmaiSdWYY=
 golang.org/x/sys v0.27.0 h1:wBqf8DvsY9Y/2P8gAfPDEYNuS30J4lPHJxXSb/nJZ+s=
