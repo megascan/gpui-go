@@ -562,7 +562,7 @@ func BenchmarkStyle_PaintNestedBorderedContainers(b *testing.B) {
 				dispatcher := NewTestDispatcher(0)
 				tc := newTestRun(nil, dispatcher, 0)
 				defer func() {
-					tc.teardown()
+					tc.teardown(!b.Failed())
 					dispatcher.Scheduler().EndTest()
 				}()
 				cx := tc.Cx()
