@@ -149,6 +149,21 @@ func (m *WindowsKeyboardMapper) getVkeyFromKey(key string, useKeyEquivalents boo
 	return v, ok
 }
 
+func mediaKeyFromVkey(vkey VIRTUAL_KEY) (string, bool) {
+	switch vkey {
+	case win32.VK_MEDIA_PLAY_PAUSE:
+		return "media_play_pause", true
+	case win32.VK_MEDIA_STOP:
+		return "media_stop", true
+	case win32.VK_MEDIA_NEXT_TRACK:
+		return "media_next", true
+	case win32.VK_MEDIA_PREV_TRACK:
+		return "media_prev", true
+	default:
+		return "", false
+	}
+}
+
 func getKeystrokeKey(vkey VIRTUAL_KEY, scanCode uint32, modifiers *gpui.Modifiers) (string, bool) {
 	if modifiers.Shift && needToConvertToShiftedKey(vkey) {
 		key, ok := getShiftedKey(vkey, scanCode)
