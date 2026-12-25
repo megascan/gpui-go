@@ -1157,12 +1157,30 @@ type focusTrapBinding struct {
 	trapID int
 }
 
+type mouseListenerKind uint8
+
+const (
+	mouseListenerKindMouseMove mouseListenerKind = iota
+	mouseListenerKindMouseDown
+	mouseListenerKindMouseUp
+	mouseListenerKindMousePressure
+	mouseListenerKindMouseExit
+	mouseListenerKindScroll
+	mouseListenerKindPinch
+	mouseListenerKindRotate
+	mouseListenerKindLongPress
+	mouseListenerKindTouchDrag
+	mouseListenerKindBackGesture
+	mouseListenerKindFileDrop
+	mouseListenerKindCount
+)
+
 type frame struct {
 	focus                    Option[FocusID]
 	windowActive             bool
 	elementStates            elementStateMap
 	accessedElementStates    []elementStateKey
-	mouseListeners           []anyMouseListener
+	mouseListeners           [mouseListenerKindCount][]anyMouseListener
 	dispatchTree             *dispatchTree
 	scene                    Scene
 	hitboxes                 []Hitbox
@@ -1195,7 +1213,7 @@ type prepaintStateIndex struct {
 type paintIndex struct {
 	sceneIndex                 int
 	debugBoundsIndex           int
-	mouseListenersIndex        int
+	mouseListenersIndex        [mouseListenerKindCount]int
 	inputHandlersIndex         int
 	cursorStylesIndex          int
 	accessedElementStatesIndex int
@@ -1264,8 +1282,10 @@ func (f *frame) clear() {
 	f.elementStates.clear()
 	clear(f.accessedElementStates)
 	f.accessedElementStates = f.accessedElementStates[:0]
-	clear(f.mouseListeners)
-	f.mouseListeners = f.mouseListeners[:0]
+	for k := range f.mouseListeners {
+		clear(f.mouseListeners[k])
+		f.mouseListeners[k] = f.mouseListeners[k][:0]
+	}
 	f.dispatchTree.clear()
 	f.scene.Clear()
 	for i, inputHandler := range f.inputHandlers {
@@ -1343,10 +1363,14 @@ func (f *frame) hitTestInto(position Point[Pixels], dst *hitTest) {
 }
 
 func (f *frame) focusPath() []FocusID {
+	return f.focusPathInto(nil)
+}
+
+func (f *frame) focusPathInto(dst []FocusID) []FocusID {
 	if focusID, ok := f.focus.Get(); ok {
-		return f.dispatchTree.focusPath(focusID)
+		return f.dispatchTree.focusPathInto(focusID, dst)
 	}
-	return nil
+	return dst[:0]
 }
 
 func (f *frame) finish(prevFrame *frame) {
@@ -1409,6 +1433,7 @@ type Window struct {
 	tooltipBounds              Option[tooltipBounds]
 	lastTooltipShownAt         Option[scheduler.Instant]
 	dismissibleTooltips        []tooltipEscapeTarget
+	hasDismissedTooltip        bool
 	nextFrameCallbacks         *[]FrameCallback
 	dirtyViews                 map[EntityID]struct{}
 	focusListeners             singleSubscriberSet[anyWindowFocusListener]
@@ -1448,6 +1473,9 @@ type Window struct {
 	focus                      Option[FocusID]
 	focusEnabled               bool
 	focusGeneration            uint64
+	renderedFocusGeneration    uint64
+	renderedHadPrompt          bool
+	keyDispatchDirty           bool
 	dropping                   bool
 	focusTrapSeq               uint64
 	pendingFocusRestore        []pendingFocusRestoreEntry
@@ -1461,6 +1489,10 @@ type Window struct {
 	inspector                  Option[Entity[Inspector]]
 	debugFrameOverlay          DebugFrameOverlay
 	a11y                       windowA11y
+	prevFocusPathScratch       []FocusID
+	currFocusPathScratch       []FocusID
+	deferredDrawOrderScratch   []int
+	accessedEntitiesScratch    []EntityID
 }
 
 type pendingFocusRestoreEntry struct {
@@ -2095,23 +2127,6 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 			forceRender := deferredForceRender || requestFrameOptions.ForceRender
 			deferredForceRender = false
 
-			type powerState struct {
-				thermalState          ThermalState
-				powerMode             PowerMode
-				visibility            WindowVisibility
-				inactiveFrameInterval Option[time.Duration]
-			}
-			state, err := handle.UpdateR(frameCx, func(_ AnyView, window *Window, cx *App) powerState {
-				return powerState{cx.ThermalState(), cx.PowerMode(), window.visibility, window.inactiveFrameInterval}
-			})
-			logErrContext(err, "reading power state for frame request for window %#v", handle.WindowID())
-			if err == nil && state.visibility == WindowVisibilityHidden && !forceRender && !requestFrameOptions.RequirePresentation {
-				if profilerFeatureEnabled {
-					recordFrameSkipped(windowID, scheduler.InstantNow(), FrameSkipReasonNoRenderNeeded)
-				}
-				return
-			}
-
 			highRateInput := inputRateTracker.isHighRate()
 			hasNextFrameCallbacks := len(*nextFrameCallbacks) != 0
 			hasDemandBesidesAnimation := invalidator.isDirty() ||
@@ -2121,49 +2136,61 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 				*needsPresent ||
 				highRateInput
 			hasFrameDemand := hasDemandBesidesAnimation || sceneAnimationInterval.IsSome()
-
 			shouldThrottle := !requestFrameOptions.RequirePresentation
 			inactiveWithoutHighRateInput := shouldThrottle && !*active && !highRateInput
-			thermalState, powerMode := ThermalStateNominal, PowerModeUnknown
-			inactiveFrameInterval := None[time.Duration]()
-			if err == nil {
-				thermalState, powerMode, inactiveFrameInterval = state.thermalState, state.powerMode, state.inactiveFrameInterval
-			}
-			minFrameInterval := minimumFrameInterval(
-				shouldThrottle,
-				inactiveWithoutHighRateInput,
-				inactiveFrameInterval,
-				lowPowerFrameInterval,
-				thermalFrameInterval,
-				thermalState,
-				powerMode,
-			)
-			animationFrameInterval := None[time.Duration]()
-			if interval, ok := sceneAnimationInterval.Get(); ok && !hasDemandBesidesAnimation && interval != 0 {
-				animationFrameInterval = Some(interval)
-			}
-			minFrameInterval = maxDurationOption(minFrameInterval, animationFrameInterval)
-
 			now := scheduler.InstantNow()
-			if hasFrameDemand && pacer.shouldDefer(now, minFrameInterval) {
-				deferredForceRender = deferredForceRender || forceRender
-				logErrContext(handle.Update(frameCx, func(_ AnyView, window *Window, _ *App) {
+
+			var skipHidden bool
+			var skipThrottled bool
+			var skipReason FrameSkipReason
+			err := handle.Update(frameCx, func(_ AnyView, window *Window, cx *App) {
+				if window.visibility == WindowVisibilityHidden && !forceRender && !requestFrameOptions.RequirePresentation {
+					skipHidden = true
+					return
+				}
+				minFrameInterval := minimumFrameInterval(
+					shouldThrottle,
+					inactiveWithoutHighRateInput,
+					window.inactiveFrameInterval,
+					lowPowerFrameInterval,
+					thermalFrameInterval,
+					cx.ThermalState(),
+					cx.PowerMode(),
+				)
+				animationFrameInterval := None[time.Duration]()
+				if interval, ok := sceneAnimationInterval.Get(); ok && !hasDemandBesidesAnimation && interval != 0 {
+					animationFrameInterval = Some(interval)
+				}
+				minFrameInterval = maxDurationOption(minFrameInterval, animationFrameInterval)
+				if hasFrameDemand && pacer.shouldDefer(now, minFrameInterval) {
+					skipThrottled = true
+					deferredForceRender = deferredForceRender || forceRender
 					window.platformWindow.ScheduleFrame()
-				}), "rescheduling throttled frame for window %#v", handle.WindowID())
+					if profilerFeatureEnabled {
+						switch {
+						case animationFrameInterval.IsSome() && animationFrameInterval == minFrameInterval:
+							skipReason = FrameSkipReasonAnimationFrameRateLimit
+						case inactiveWithoutHighRateInput && window.inactiveFrameInterval == minFrameInterval:
+							skipReason = FrameSkipReasonInactiveFrameRateLimit
+						case cx.PowerMode() == PowerModeLowPower && lowPowerFrameInterval == minFrameInterval:
+							skipReason = FrameSkipReasonLowPowerFrameRateLimit
+						default:
+							skipReason = FrameSkipReasonThermalFrameRateLimit
+						}
+					}
+				}
+			})
+			logErrContext(err, "checking frame request for window %#v", handle.WindowID())
+			if skipHidden {
+				if profilerFeatureEnabled {
+					recordFrameSkipped(windowID, scheduler.InstantNow(), FrameSkipReasonNoRenderNeeded)
+				}
+				return
+			}
+			if skipThrottled {
 				invalidator.wakePlatform()
 				if profilerFeatureEnabled {
-					var reason FrameSkipReason
-					switch {
-					case animationFrameInterval.IsSome() && animationFrameInterval == minFrameInterval:
-						reason = FrameSkipReasonAnimationFrameRateLimit
-					case inactiveWithoutHighRateInput && inactiveFrameInterval == minFrameInterval:
-						reason = FrameSkipReasonInactiveFrameRateLimit
-					case powerMode == PowerModeLowPower && lowPowerFrameInterval == minFrameInterval:
-						reason = FrameSkipReasonLowPowerFrameRateLimit
-					default:
-						reason = FrameSkipReasonThermalFrameRateLimit
-					}
-					recordFrameSkipped(windowID, scheduler.InstantNow(), reason)
+					recordFrameSkipped(windowID, scheduler.InstantNow(), skipReason)
 				}
 				return
 			}
@@ -2183,6 +2210,13 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 				*needsPresent ||
 				sceneAnimationInterval.IsSome() ||
 				highRateInput
+			scheduleFollowUp := func(window *Window) {
+				if window.invalidator.isDirty() ||
+					len(*window.nextFrameCallbacks) != 0 ||
+					window.sceneAnimationInterval.IsSome() {
+					window.platformWindow.ScheduleFrame()
+				}
+			}
 			if shouldDraw {
 				gpuiutil.Measure("frame duration", func() struct{} {
 					logErrContext(handle.Update(frameCx, func(_ AnyView, window *Window, cx *App) {
@@ -2196,6 +2230,7 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 						window.advanceSceneAnimations(cx)
 						window.present()
 						arenaClearNeeded.Clear(cx)
+						scheduleFollowUp(window)
 					}), "drawing and presenting frame for window %#v", handle.WindowID())
 					return struct{}{}
 				})
@@ -2203,16 +2238,13 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 				logErrContext(handle.Update(frameCx, func(_ AnyView, window *Window, cx *App) {
 					window.advanceSceneAnimations(cx)
 					window.present()
+					scheduleFollowUp(window)
 				}), "presenting frame for window %#v", handle.WindowID())
+			} else {
+				logErrContext(handle.Update(frameCx, func(_ AnyView, window *Window, _ *App) {
+					scheduleFollowUp(window)
+				}), "scheduling follow-up frame for window %#v", handle.WindowID())
 			}
-
-			logErrContext(handle.Update(frameCx, func(_ AnyView, window *Window, _ *App) {
-				if window.invalidator.isDirty() ||
-					len(*window.nextFrameCallbacks) != 0 ||
-					window.sceneAnimationInterval.IsSome() {
-					window.platformWindow.ScheduleFrame()
-				}
-			}), "scheduling follow-up frame for window %#v", handle.WindowID())
 
 			if invalidator.isDirty() ||
 				len(*nextFrameCallbacks) != 0 ||
@@ -2813,21 +2845,30 @@ func ElementIDOpaqueID(opaqueID [20]byte) ElementID {
 
 var elementIDInterner struct {
 	mu  sync.Mutex
-	ids map[ElementID]*ElementID
+	ids map[ElementID]weak.Pointer[ElementID]
 }
 
 func internElementID(id ElementID) *ElementID {
 	elementIDInterner.mu.Lock()
 	defer elementIDInterner.mu.Unlock()
-	if interned, ok := elementIDInterner.ids[id]; ok {
-		return interned
+	if existing, ok := elementIDInterner.ids[id]; ok {
+		if interned := existing.Value(); interned != nil {
+			return interned
+		}
 	}
 	if elementIDInterner.ids == nil {
-		elementIDInterner.ids = make(map[ElementID]*ElementID)
+		elementIDInterner.ids = make(map[ElementID]weak.Pointer[ElementID])
 	}
 	interned := new(ElementID)
 	*interned = id
-	elementIDInterner.ids[id] = interned
+	elementIDInterner.ids[id] = weak.Make(interned)
+	runtime.AddCleanup(interned, func(key ElementID) {
+		elementIDInterner.mu.Lock()
+		if cur, ok := elementIDInterner.ids[key]; ok && cur.Value() == nil {
+			delete(elementIDInterner.ids, key)
+		}
+		elementIDInterner.mu.Unlock()
+	}, id)
 	return interned
 }
 

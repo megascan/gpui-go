@@ -494,6 +494,16 @@ func (w *TestAppWindow[V]) SimulateScroll(position Point[Pixels], delta Point[Pi
 	})
 }
 
+// SimulateRotate simulates a rotation gesture event at position with clockwise delta in degrees.
+func (w *TestAppWindow[V]) SimulateRotate(position Point[Pixels], delta float32, phase TouchPhase) {
+	w.SimulateEvent(RotateEvent{
+		Position:  position,
+		Delta:     delta,
+		Modifiers: Modifiers{},
+		Phase:     phase,
+	})
+}
+
 // SimulateEvent simulates an input event.
 func (w *TestAppWindow[V]) SimulateEvent(event InputEvent) {
 	platformInput := event.ToPlatformInput()
