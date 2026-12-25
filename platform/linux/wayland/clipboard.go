@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -25,6 +26,12 @@ const fileListMimeType = "text/uri-list"
 
 var allowedTextMimeTypes = [2]string{"text/plain;charset=utf-8", "UTF8_STRING"}
 
+const (
+	clipboardSendTimeout        = common.PipeReadTimeout
+	maxConcurrentClipboardSends = 8
+	maxInFlightClipboardBytes   = 64 << 20
+)
+
 // Clipboard holds the clipboard and primary selection contents of a connection.
 type Clipboard struct {
 	connection *wl.Display
@@ -38,6 +45,12 @@ type Clipboard struct {
 	currentOffer        gpui.Option[DataOffer[*wlproto.WlDataOffer]]
 	cachedPrimaryRead   gpui.Option[gpui.ClipboardItem]
 	currentPrimaryOffer gpui.Option[DataOffer[*wlproto.ZwpPrimarySelectionOfferV1]]
+
+	activeSends        int
+	inFlightBytes      int
+	sendTimeout        time.Duration
+	maxConcurrentSends int
+	maxInFlightBytes   int
 }
 
 // ReceiveData is an offer whose data can be received through a file descriptor.
@@ -224,28 +237,116 @@ func (c *Clipboard) ReadPrimary() (gpui.ClipboardItem, bool) {
 	return item, true
 }
 
+func (c *Clipboard) effectiveSendTimeout() time.Duration {
+	if c.sendTimeout > 0 {
+		return c.sendTimeout
+	}
+	return clipboardSendTimeout
+}
+
+func (c *Clipboard) effectiveMaxConcurrentSends() int {
+	if c.maxConcurrentSends > 0 {
+		return c.maxConcurrentSends
+	}
+	return maxConcurrentClipboardSends
+}
+
+func (c *Clipboard) effectiveMaxInFlightBytes() int {
+	if c.maxInFlightBytes > 0 {
+		return c.maxInFlightBytes
+	}
+	return maxInFlightClipboardBytes
+}
+
 // SendBytes writes bytes to fd from the event loop as it becomes writable, then closes it.
 func (c *Clipboard) SendBytes(fd int, bytes []byte) {
+	if len(bytes) == 0 {
+		unix.Close(fd)
+		return
+	}
+	if c.loopHandle == nil {
+		slog.Error("clipboard send dropped: nil event loop handle")
+		unix.Close(fd)
+		return
+	}
+	maxSends := c.effectiveMaxConcurrentSends()
+	maxBytes := c.effectiveMaxInFlightBytes()
+	if c.activeSends >= maxSends || len(bytes) > maxBytes || c.inFlightBytes > maxBytes-len(bytes) {
+		slog.Warn(fmt.Sprintf("clipboard send rejected: active=%d/%d in_flight_bytes=%d+%d/%d",
+			c.activeSends, maxSends, c.inFlightBytes, len(bytes), maxBytes))
+		unix.Close(fd)
+		return
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		slog.Error(fmt.Sprintf("failed to set non-blocking mode on clipboard fd: %v", err))
+		unix.Close(fd)
+		return
+	}
+
 	written := 0
+	finished := false
+	var sourceToken common.RegistrationToken
+	var timerToken common.RegistrationToken
+	hasSource := false
+	hasTimer := false
+
+	finish := func(removeSource bool) {
+		if finished {
+			return
+		}
+		finished = true
+		if hasTimer {
+			c.loopHandle.Remove(timerToken)
+			hasTimer = false
+		}
+		if removeSource && hasSource {
+			c.loopHandle.Remove(sourceToken)
+			hasSource = false
+		}
+		unix.Close(fd)
+		c.activeSends--
+		c.inFlightBytes -= len(bytes)
+	}
+
 	source := common.NewGeneric(fd, common.Interest{Writable: true}, func(common.Readiness) (common.PostAction, error) {
-		for {
+		for written < len(bytes) {
 			n, err := unix.Write(fd, bytes[written:])
 			switch {
-			case err == nil && written+n == len(bytes):
+			case err == nil && n > 0:
 				written += n
-				unix.Close(fd)
-				return common.PostActionRemove, nil
 			case err == nil:
-				written += n
-			case errors.Is(err, unix.EAGAIN):
+				finish(false)
+				return common.PostActionRemove, nil
+			case errors.Is(err, unix.EINTR):
+				continue
+			case errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EWOULDBLOCK):
 				return common.PostActionContinue, nil
 			default:
-				unix.Close(fd)
+				finish(false)
 				return common.PostActionRemove, nil
 			}
 		}
+		finish(false)
+		return common.PostActionRemove, nil
 	})
-	if _, err := c.loopHandle.InsertEventSource(source); err != nil {
-		panic(fmt.Sprintf("called `Result::unwrap()` on an `Err` value: %v", err))
+
+	var err error
+	sourceToken, err = c.loopHandle.InsertEventSource(source)
+	if err != nil {
+		slog.Error(fmt.Sprintf("failed to insert clipboard write source: %v", err))
+		unix.Close(fd)
+		return
 	}
+	hasSource = true
+	c.activeSends++
+	c.inFlightBytes += len(bytes)
+
+	timerToken = c.loopHandle.InsertTimer(time.Now().Add(c.effectiveSendTimeout()), func(time.Time) common.TimeoutAction {
+		if !finished {
+			slog.Warn("clipboard write timed out")
+			finish(true)
+		}
+		return common.TimeoutActionDrop()
+	})
+	hasTimer = true
 }
