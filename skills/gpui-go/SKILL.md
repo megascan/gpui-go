@@ -163,3 +163,4 @@ Read only what the task needs:
 - references/async-testing.md: tasks, timers, background work, debouncing, RunTest, VisualTestContext clicks and keystrokes, fake clock, and headless screenshots.
 - references/platforms.md: per-OS build requirements, backend selection, env vars, the web (wasm) build and known limits.
 - references/rust-to-go.md: the D-* deviation table and a Rust to Go API mapping, for porting upstream GPUI or Zed code.
+- Go-only package guides: `docs/guide/text-input.md` (`textinput`), `docs/guide/slider.md` (`slider`), `docs/guide/lists-and-scrolling.md` (`sticky`), `docs/guide/ui-primitives.md` (`ui`).

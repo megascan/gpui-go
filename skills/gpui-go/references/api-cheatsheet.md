@@ -11,7 +11,7 @@
 - Generic code over contexts
 - Leak detection
 
-Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`, and the UI widget packages `textinput`, `slider`, `sticky`, and `ui` (see references/ui-widgets.md).
+Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`, and the Go-only UI widget packages `textinput`, `slider`, `sticky`, and `ui` (see references/ui-widgets.md).
 
 ## Packages and entry points
 
@@ -23,10 +23,10 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 | `platform.CurrentPlatform(headless bool)`, `platform.CurrentHeadlessRenderer()` | For headless rendering and screenshots |
 | `(*Application).Run(func(cx *gpui.App))` | Call from `main`. Importing `platform` pins main to the OS thread |
 | Builders on `*Application` | `WithAssets(AssetSource)`, `WithQuitMode`, `WithHTTPClient`, `OnOpenURLs`, `OnReopen` |
-| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see references/ui-widgets.md |
-| `slider.New(h slider.Handle, slider.Options, window, cx)` | Single, range, or nested multi-thumb slider (`slider.NewHandle()`); see references/ui-widgets.md |
-| `sticky.New(h sticky.Handle, sticky.Options)` | Scrolling sections with pinned top headers (`sticky.NewHandle()`); see references/ui-widgets.md |
-| `ui.Button`, `ui.Checkbox`, `ui.Switch`, `ui.Scrollbar`, `ui.WithTooltip`, `ui.VirtualGrid` | Unstyled-by-default accessible form and chrome primitives (`github.com/megascan/gpui-go/ui`); see references/ui-widgets.md |
+| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (`Multiline: true` for multi-line; gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see references/ui-widgets.md and docs/guide/text-input.md |
+| `slider.New(h slider.Handle, opts slider.Options, window *gpui.Window, cx *gpui.App)` | Single, range, or nested multi-thumb horizontal `slider` (`slider.NewHandle()`, release in `Drop`); see references/ui-widgets.md and docs/guide/slider.md |
+| `sticky.New(h sticky.Handle, opts sticky.Options)` | Scrolling sections with `sticky` pinned top headers (`sticky.NewHandle()`); see references/ui-widgets.md and docs/guide/lists-and-scrolling.md |
+| `ui.Button`, `ui.Checkbox`, `ui.Switch`, `ui.Scrollbar`, `ui.WithTooltip`, `ui.VirtualGrid` | Unstyled-by-default accessible `ui` form and chrome primitives (`github.com/megascan/gpui-go/ui`, release `ui.VirtualGridState` in `Drop`); see references/ui-widgets.md and docs/guide/ui-primitives.md |
 
 ## Application and App
 
