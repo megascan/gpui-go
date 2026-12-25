@@ -1,0 +1,46 @@
+name: lint-govulncheck
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev, feat/port]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-govulncheck-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  govulncheck:
+    name: govulncheck (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: govulncheck (advisory)
+        continue-on-error: true
+        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        env:
+          GOFLAGS: -mod=readonly
+        with:
+          go-version-input: '1.27.x'
+          check-latest: false
+          cache: false
+          repo-checkout: false
+          go-package: './...'
