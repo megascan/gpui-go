@@ -568,8 +568,13 @@ const (
 	KEY_braille_dot_8               Keysym = 0xfff8
 	KEY_braille_dot_9               Keysym = 0xfff9
 	KEY_braille_dot_10              Keysym = 0xfffa
+	KEY_XF86AudioPlay               Keysym = 0x1008ff14
+	KEY_XF86AudioStop               Keysym = 0x1008ff15
+	KEY_XF86AudioPrev               Keysym = 0x1008ff16
+	KEY_XF86AudioNext               Keysym = 0x1008ff17
 	KEY_XF86Back                    Keysym = 0x1008ff26
 	KEY_XF86Forward                 Keysym = 0x1008ff27
+	KEY_XF86AudioPause              Keysym = 0x1008ff31
 	KEY_XF86Copy                    Keysym = 0x1008ff57
 	KEY_XF86Cut                     Keysym = 0x1008ff58
 	KEY_XF86New                     Keysym = 0x1008ff68
