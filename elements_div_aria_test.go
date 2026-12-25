@@ -1,6 +1,7 @@
 package gpui
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -207,4 +208,183 @@ func TestDiv_LiveRegionStatusEndToEnd(t *testing.T) {
 			t.Fatalf("live updates = %+v, want one polite 'Saved document' update", handler.updates)
 		}
 	})
+}
+
+type ariaRelationsTestView struct {
+	showError bool
+}
+
+func (v *ariaRelationsTestView) Render(_ *Window, _ *Context[ariaRelationsTestView]) IntoElement {
+	root := NewDiv().
+		Child(
+			NewDiv().
+				ID("earlier-label").
+				Role(a11y.RoleLabel).
+				AccessibilityID("field-label").
+				AriaLabel("Email"),
+		).
+		Child(
+			NewDiv().
+				ID("email-input").
+				Role(a11y.RoleTextInput).
+				AriaLabel("Email Input").
+				AriaLabelledBy("field-label", "missing-label").
+				AriaDescribedBy("field-help", "deferred-help", "missing-desc").
+				AriaControls("details-panel").
+				AriaOwns("owned-popup", "missing-owned").
+				AriaErrorMessage("field-error"),
+		).
+		Child(
+			NewDiv().
+				ID("later-help").
+				Role(a11y.RoleLabel).
+				AccessibilityID("field-help").
+				AriaLabel("Help text"),
+		).
+		Child(
+			NewDiv().
+				ID("later-panel").
+				Role(a11y.RoleGroup).
+				AccessibilityID("details-panel").
+				AriaLabel("Details panel"),
+		).
+		Child(
+			NewDiv().
+				ID("later-popup").
+				Role(a11y.RoleMenu).
+				AccessibilityID("owned-popup").
+				AriaLabel("Owned popup"),
+		).
+		Child(
+			NewDeferred(
+				NewDiv().
+					ID("deferred-help-div").
+					Role(a11y.RoleLabel).
+					AccessibilityID("deferred-help").
+					AriaLabel("Deferred help"),
+			),
+		)
+
+	if v.showError {
+		root = root.Child(
+			NewDiv().
+				ID("error-banner").
+				Role(a11y.RoleAlert).
+				AccessibilityID("field-error").
+				AriaLabel("Invalid email"),
+		)
+	}
+	return root
+}
+
+func TestDiv_AriaRelationsResolveForwardBackwardAndDeferred(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[ariaRelationsTestView]) *ariaRelationsTestView {
+			return &ariaRelationsTestView{showError: true}
+		})
+		defer view.Release()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		labelID, _, found := a11yTestFindNodeByLabel(update, "Email")
+		if !found {
+			t.Fatal("missing Email label node")
+		}
+		helpID, _, found := a11yTestFindNodeByLabel(update, "Help text")
+		if !found {
+			t.Fatal("missing Help text node")
+		}
+		deferredHelpID, _, found := a11yTestFindNodeByLabel(update, "Deferred help")
+		if !found {
+			t.Fatal("missing Deferred help node")
+		}
+		panelID, _, found := a11yTestFindNodeByLabel(update, "Details panel")
+		if !found {
+			t.Fatal("missing Details panel node")
+		}
+		popupID, _, found := a11yTestFindNodeByLabel(update, "Owned popup")
+		if !found {
+			t.Fatal("missing Owned popup node")
+		}
+		errorID, _, found := a11yTestFindNodeByLabel(update, "Invalid email")
+		if !found {
+			t.Fatal("missing Invalid email node")
+		}
+		_, inputNode, found := a11yTestFindNodeByLabel(update, "Email Input")
+		if !found {
+			t.Fatal("missing Email Input node")
+		}
+
+		if !slices.Equal(inputNode.LabelledBy(), []a11y.NodeID{labelID}) {
+			t.Fatalf("LabelledBy = %v, want [%v]", inputNode.LabelledBy(), labelID)
+		}
+		if !slices.Equal(inputNode.DescribedBy(), []a11y.NodeID{helpID, deferredHelpID}) {
+			t.Fatalf("DescribedBy = %v, want [%v %v]", inputNode.DescribedBy(), helpID, deferredHelpID)
+		}
+		if !slices.Equal(inputNode.Controls(), []a11y.NodeID{panelID}) {
+			t.Fatalf("Controls = %v, want [%v]", inputNode.Controls(), panelID)
+		}
+		if !slices.Equal(inputNode.Owns(), []a11y.NodeID{popupID}) {
+			t.Fatalf("Owns = %v, want [%v]", inputNode.Owns(), popupID)
+		}
+		if gotErr, ok := inputNode.ErrorMessage(); !ok || gotErr != errorID {
+			t.Fatalf("ErrorMessage = (%v, %v), want (%v, true)", gotErr, ok, errorID)
+		}
+
+		cx.Update(func(_ *Window, app *App) {
+			view.Update(app, func(v *ariaRelationsTestView, cx *Context[ariaRelationsTestView]) {
+				v.showError = false
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		update, _ = cx.LastA11yTreeUpdate()
+		_, inputNode, found = a11yTestFindNodeByLabel(update, "Email Input")
+		if !found {
+			t.Fatal("missing Email Input node after hiding error")
+		}
+		if gotErr, ok := inputNode.ErrorMessage(); ok {
+			t.Fatalf("ErrorMessage = (%v, true), want unset when error element is not rendered", gotErr)
+		}
+	})
+}
+
+func TestInteractivity_AriaRelationSettersAndHasKeyshortcuts(t *testing.T) {
+	inter := NewInteractivity()
+	if inter.HasAriaKeyshortcuts() {
+		t.Fatal("HasAriaKeyshortcuts should be false initially")
+	}
+	inter.AriaDescribedBy("d1", "d2")
+	inter.AriaLabelledBy("l1")
+	inter.AriaControls("c1")
+	inter.AriaOwns("o1")
+	inter.AriaErrorMessage("e1")
+	if !inter.aria.hasRelations() {
+		t.Fatal("expected hasRelations to be true")
+	}
+	if !slices.Equal(inter.aria.describedBy, []SharedString{"d1", "d2"}) {
+		t.Fatalf("describedBy = %v", inter.aria.describedBy)
+	}
+	if !slices.Equal(inter.aria.labelledBy, []SharedString{"l1"}) {
+		t.Fatalf("labelledBy = %v", inter.aria.labelledBy)
+	}
+	if !slices.Equal(inter.aria.controls, []SharedString{"c1"}) {
+		t.Fatalf("controls = %v", inter.aria.controls)
+	}
+	if !slices.Equal(inter.aria.owns, []SharedString{"o1"}) {
+		t.Fatalf("owns = %v", inter.aria.owns)
+	}
+	if errID, ok := inter.aria.errorMessage.Get(); !ok || errID != "e1" {
+		t.Fatalf("errorMessage = (%q, %v)", errID, ok)
+	}
+
+	d := NewDiv().ID("k").AriaKeyshortcuts("Ctrl+K")
+	if !d.Interactivity().HasAriaKeyshortcuts() {
+		t.Fatal("HasAriaKeyshortcuts should be true after AriaKeyshortcuts")
+	}
 }
