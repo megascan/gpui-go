@@ -89,14 +89,25 @@ The full test suite and examples ran successfully on Windows 11 x64. The native 
 
 ## Web (GOOS=js)
 
-Build to WebAssembly:
+Build the web gallery to WebAssembly:
 
 ```sh
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./examples/web_hello_web
+GOOS=js GOARCH=wasm go build -o web/gpui-web-examples.wasm ./examples/web_hello_web
 cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/
+cp examples/web_hello_web/index.html examples/web_hello_web/gallery.js web/
 ```
 
-Serve the directory with an HTML page that loads `wasm_exec.js` and runs the module. [examples/web_hello_web](../../examples/web_hello_web/) has an `index.html` and `gallery.js` you can copy.
+`web/gpui-web-examples.wasm` serves the `/prime-sieve` and `/dynamic-fonts` gallery routes. To enable the five other links in [examples/web_hello_web/index.html](../../examples/web_hello_web/index.html), build each example into `web/` using its hyphenated module name:
+
+```sh
+GOOS=js GOARCH=wasm go build -o web/hello-world.wasm ./examples/hello_world
+GOOS=js GOARCH=wasm go build -o web/text.wasm ./examples/text
+GOOS=js GOARCH=wasm go build -o web/text-layout.wasm ./examples/text_layout
+GOOS=js GOARCH=wasm go build -o web/text-wrapper.wasm ./examples/text_wrapper
+GOOS=js GOARCH=wasm go build -o web/input.wasm ./examples/input
+```
+
+Serve `web/` over HTTP. Because the gallery uses path-based routes (`/prime-sieve`, `/dynamic-fonts`, etc.), configure your local web server to fall back to `index.html` for unknown paths.
 
 Three things differ from desktop:
 
