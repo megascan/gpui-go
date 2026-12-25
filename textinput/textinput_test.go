@@ -85,20 +85,62 @@ func (f fixture) read(fn func(in *TextInput, h *host)) {
 	f.cx.Update(func(_ *gpui.Window, cx *gpui.App) { fn(f.input(cx), f.host(cx)) })
 }
 
+type osProfile struct {
+	name     string
+	os       gpui.OperatingSystem
+	wordMod  string
+	docHome  string
+	docEnd   string
+	hasCtrlY bool
+}
+
+var osProfiles = []osProfile{
+	{
+		name:     "linux",
+		os:       gpui.OperatingSystemLinux,
+		wordMod:  "ctrl",
+		docHome:  "ctrl-home",
+		docEnd:   "ctrl-end",
+		hasCtrlY: true,
+	},
+	{
+		name:    "mac",
+		os:      gpui.OperatingSystemMac,
+		wordMod: "alt",
+		docHome: "cmd-up",
+		docEnd:  "cmd-down",
+	},
+}
+
+func runForOSProfiles(t *testing.T, fn func(t *testing.T, tc *gpui.TestRun, p osProfile)) {
+	t.Helper()
+	for _, p := range osProfiles {
+		t.Run(p.name, func(t *testing.T) {
+			gpui.RunTest(t, func(tc *gpui.TestRun) {
+				tc.Cx().SetPlatformInfo(gpui.PlatformInfo{
+					Os:     p.os,
+					Target: gpui.PlatformTargetNative,
+				})
+				fn(t, tc, p)
+			})
+		})
+	}
+}
+
 func TestTextInput_TypingAndEditingKeys(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, p osProfile) {
 		f := newFixture(tc, Options{Placeholder: "Name"})
 		defer f.release()
 		f.cx.SimulateInput("hello world")
 		check(t, "typed", f.text(t), "hello world")
-		f.cx.SimulateKeystrokes("ctrl-backspace")
-		check(t, "ctrl-backspace", f.text(t), "hello ")
+		f.cx.SimulateKeystrokes(p.wordMod + "-backspace")
+		check(t, p.wordMod+"-backspace", f.text(t), "hello ")
 		f.cx.SimulateKeystrokes("backspace home delete")
 		check(t, "home+delete", f.text(t), "ello")
 		f.cx.SimulateKeystrokes("end left left x")
 		check(t, "insert mid", f.text(t), "elxlo")
-		f.cx.SimulateKeystrokes("home ctrl-delete")
-		check(t, "ctrl-delete", f.text(t), "")
+		f.cx.SimulateKeystrokes("home " + p.wordMod + "-delete")
+		check(t, p.wordMod+"-delete", f.text(t), "")
 		f.read(func(_ *TextInput, h *host) {
 			if len(h.changes) == 0 || h.changes[len(h.changes)-1] != "" {
 				t.Fatalf("changes = %q", h.changes)
@@ -108,27 +150,27 @@ func TestTextInput_TypingAndEditingKeys(t *testing.T) {
 }
 
 func TestTextInput_SelectionKeysAndClipboard(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, p osProfile) {
 		f := newFixture(tc, Options{Text: "one two three"})
 		defer f.release()
 		f.cx.SimulateKeystrokes("shift-left shift-left")
 		a, h := f.selection()
 		check(t, "anchor", a, 13)
 		check(t, "head", h, 11)
-		f.cx.SimulateKeystrokes("ctrl-shift-left")
+		f.cx.SimulateKeystrokes(p.wordMod + "-shift-left")
 		a, h = f.selection()
 		check(t, "word select head", h, 8)
 		check(t, "word select anchor", a, 13)
-		f.cx.SimulateKeystrokes("ctrl-c")
+		f.cx.SimulateKeystrokes("secondary-c")
 		item, ok := f.cx.ReadFromClipboard()
 		text, _ := item.Text()
 		check(t, "copied", ok && text == "three", true)
-		f.cx.SimulateKeystrokes("ctrl-x")
+		f.cx.SimulateKeystrokes("secondary-x")
 		check(t, "cut", f.text(t), "one two ")
 		f.cx.WriteToClipboard(gpui.NewClipboardItemString("a\nb\r\nc"))
-		f.cx.SimulateKeystrokes("ctrl-v")
+		f.cx.SimulateKeystrokes("secondary-v")
 		check(t, "paste strips newlines", f.text(t), "one two abc")
-		f.cx.SimulateKeystrokes("ctrl-a")
+		f.cx.SimulateKeystrokes("secondary-a")
 		a, h = f.selection()
 		check(t, "select all", h-a, len("one two abc"))
 		f.cx.SimulateInput("z")
@@ -137,13 +179,13 @@ func TestTextInput_SelectionKeysAndClipboard(t *testing.T) {
 }
 
 func TestTextInput_MaxRunes(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, _ osProfile) {
 		f := newFixture(tc, Options{MaxRunes: 3})
 		defer f.release()
 		f.cx.SimulateInput("abcdef")
 		check(t, "capped", f.text(t), "abc")
 		f.cx.WriteToClipboard(gpui.NewClipboardItemString("XYZ"))
-		f.cx.SimulateKeystrokes("backspace ctrl-v")
+		f.cx.SimulateKeystrokes("backspace secondary-v")
 		check(t, "paste capped", f.text(t), "abX")
 	})
 }
@@ -296,6 +338,8 @@ func TestTextInput_BlinkAndReduceMotion(t *testing.T) {
 	gpui.RunTest(t, func(tc *gpui.TestRun) {
 		f := newFixture(tc, Options{Text: "x"})
 		defer f.release()
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.ActivateWindow() })
+		f.cx.RunUntilParked()
 		caret := func() bool {
 			var on bool
 			f.read(func(in *TextInput, _ *host) { on = in.caretOn })
@@ -391,17 +435,19 @@ func findInputA11yNode(t *testing.T, update a11y.TreeUpdate) (a11y.NodeID, *a11y
 }
 
 func TestTextInput_UndoRedoShortcutsAndMethods(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, p osProfile) {
 		f := newFixture(tc, Options{})
 		defer f.release()
 		f.cx.SimulateInput("abc")
 		check(t, "typed", f.text(t), "abc")
-		f.cx.SimulateKeystrokes("ctrl-z")
-		check(t, "ctrl-z undoes coalesced", f.text(t), "")
-		f.cx.SimulateKeystrokes("ctrl-shift-z")
-		check(t, "ctrl-shift-z redoes", f.text(t), "abc")
-		f.cx.SimulateKeystrokes("ctrl-z ctrl-y")
-		check(t, "ctrl-y redoes", f.text(t), "abc")
+		f.cx.SimulateKeystrokes("secondary-z")
+		check(t, "secondary-z undoes coalesced", f.text(t), "")
+		f.cx.SimulateKeystrokes("secondary-shift-z")
+		check(t, "secondary-shift-z redoes", f.text(t), "abc")
+		if p.hasCtrlY {
+			f.cx.SimulateKeystrokes("secondary-z ctrl-y")
+			check(t, "ctrl-y redoes", f.text(t), "abc")
+		}
 
 		var canUndo, canRedo, undone, redone bool
 		f.cx.Update(func(_ *gpui.Window, cx *gpui.App) {
@@ -422,7 +468,7 @@ func TestTextInput_UndoRedoShortcutsAndMethods(t *testing.T) {
 }
 
 func TestTextInput_PasswordMasking(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, _ osProfile) {
 		var sawMasked bool
 		f := newFixture(tc, Options{
 			Text:     "a👍🏽b",
@@ -439,7 +485,7 @@ func TestTextInput_PasswordMasking(t *testing.T) {
 		f.read(func(in *TextInput, _ *host) { check(t, "is masked", in.IsMasked(), true) })
 
 		f.cx.WriteToClipboard(gpui.NewClipboardItemString("keep"))
-		f.cx.SimulateKeystrokes("ctrl-a ctrl-c ctrl-x")
+		f.cx.SimulateKeystrokes("secondary-a secondary-c secondary-x")
 		check(t, "cut blocked", f.text(t), "a👍🏽b")
 		item, ok := f.cx.ReadFromClipboard()
 		clip, _ := item.Text()
@@ -490,7 +536,7 @@ func TestTextInput_PasswordMasking(t *testing.T) {
 		})
 		f.cx.RunUntilParked()
 		f.read(func(in *TextInput, _ *host) { check(t, "unmasked", in.IsMasked(), false) })
-		f.cx.SimulateKeystrokes("ctrl-a ctrl-c")
+		f.cx.SimulateKeystrokes("secondary-a secondary-c")
 		item, _ = f.cx.ReadFromClipboard()
 		clip, _ = item.Text()
 		check(t, "copy allowed when unmasked", clip, "a👍🏽b")
@@ -498,7 +544,7 @@ func TestTextInput_PasswordMasking(t *testing.T) {
 }
 
 func TestTextInput_ReadOnlyAndDisabled(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
+	runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, _ osProfile) {
 		var sawRO bool
 		f := newFixture(tc, Options{
 			Text:     "hello world",
@@ -521,10 +567,10 @@ func TestTextInput_ReadOnlyAndDisabled(t *testing.T) {
 		})
 		f.cx.WriteToClipboard(gpui.NewClipboardItemString("PASTE"))
 		f.cx.SimulateInput("XYZ")
-		f.cx.SimulateKeystrokes("backspace delete ctrl-v ctrl-x ctrl-z")
+		f.cx.SimulateKeystrokes("backspace delete secondary-v secondary-x secondary-z")
 		check(t, "readonly blocks edits", f.text(t), "hello world")
 
-		f.cx.SimulateKeystrokes("ctrl-a ctrl-c")
+		f.cx.SimulateKeystrokes("secondary-a secondary-c")
 		item, _ := f.cx.ReadFromClipboard()
 		clip, _ := item.Text()
 		check(t, "readonly allows select+copy", clip, "hello world")
@@ -681,90 +727,94 @@ func TestTextInput_DoubleClickWordDragAndTripleClickLineDrag(t *testing.T) {
 }
 
 func TestTextInput_MultilineEditingWrappingAndScrolling(t *testing.T) {
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
-		f := newFixture(tc, Options{
-			Multiline: true,
-			Style: Style{
-				Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
-					return el.W(gpui.Px(120)).H(gpui.Px(44))
+	t.Run("editing", func(t *testing.T) {
+		runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, p osProfile) {
+			f := newFixture(tc, Options{
+				Multiline: true,
+				Style: Style{
+					Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
+						return el.W(gpui.Px(120)).H(gpui.Px(44))
+					},
 				},
-			},
+			})
+			defer f.release()
+
+			f.cx.SimulateInput("line1")
+			f.cx.SimulateKeystrokes("enter")
+			f.cx.SimulateInput("x")
+			f.cx.SimulateKeystrokes("enter")
+			f.cx.SimulateInput("line3")
+			check(t, "multiline enter inserts newline", f.text(t), "line1\nx\nline3")
+			f.read(func(_ *TextInput, h *host) { check(t, "no submit on enter", len(h.submits), 0) })
+
+			f.cx.SimulateKeystrokes("secondary-enter")
+			f.read(func(_ *TextInput, h *host) {
+				check(t, "secondary-enter submits", len(h.submits), 1)
+				check(t, "submit text", h.submits[0], "line1\nx\nline3")
+			})
+
+			f.cx.SimulateKeystrokes("up")
+			_, head := f.selection()
+			check(t, "up moves to short line end", head, len("line1\nx"))
+			f.cx.SimulateKeystrokes("up")
+			_, head = f.selection()
+			check(t, "up restores sticky x on line1", head, len("line1"))
+
+			for range 8 {
+				f.cx.SimulateKeystrokes(p.docEnd + " enter")
+				f.cx.SimulateInput("more text")
+			}
+			var scrolledY gpui.Pixels
+			var bounds gpui.Bounds[gpui.Pixels]
+			f.read(func(in *TextInput, _ *host) {
+				scrolledY = in.scrollY
+				bounds = in.textBounds
+			})
+			if scrolledY <= 0 {
+				t.Fatalf("scrollY = %v, want > 0", scrolledY)
+			}
+
+			f.cx.SimulateEvent(gpui.ScrollEvent{
+				Position: bounds.Center(),
+				Delta:    gpui.ScrollDeltaPixels(gpui.NewPoint(gpui.Px(0), gpui.Px(200))),
+			})
+			var afterWheel gpui.Pixels
+			f.read(func(in *TextInput, _ *host) { afterWheel = in.scrollY })
+			if afterWheel >= scrolledY {
+				t.Fatalf("wheel scroll up did not decrease scrollY: before=%v after=%v", scrolledY, afterWheel)
+			}
+
+			f.cx.ActivateA11y()
+			update, ok := f.cx.LastA11yTreeUpdate()
+			check(t, "a11y update", ok, true)
+			_, node, _ := findInputA11yNode(t, update)
+			check(t, "multiline role", node.Role(), a11y.RoleMultilineTextInput)
 		})
-		defer f.release()
-
-		f.cx.SimulateInput("line1")
-		f.cx.SimulateKeystrokes("enter")
-		f.cx.SimulateInput("x")
-		f.cx.SimulateKeystrokes("enter")
-		f.cx.SimulateInput("line3")
-		check(t, "multiline enter inserts newline", f.text(t), "line1\nx\nline3")
-		f.read(func(_ *TextInput, h *host) { check(t, "no submit on enter", len(h.submits), 0) })
-
-		f.cx.SimulateKeystrokes("ctrl-enter")
-		f.read(func(_ *TextInput, h *host) {
-			check(t, "ctrl-enter submits", len(h.submits), 1)
-			check(t, "submit text", h.submits[0], "line1\nx\nline3")
-		})
-
-		f.cx.SimulateKeystrokes("up")
-		_, head := f.selection()
-		check(t, "up moves to short line end", head, len("line1\nx"))
-		f.cx.SimulateKeystrokes("up")
-		_, head = f.selection()
-		check(t, "up restores sticky x on line1", head, len("line1"))
-
-		for range 8 {
-			f.cx.SimulateKeystrokes("ctrl-end enter")
-			f.cx.SimulateInput("more text")
-		}
-		var scrolledY gpui.Pixels
-		var bounds gpui.Bounds[gpui.Pixels]
-		f.read(func(in *TextInput, _ *host) {
-			scrolledY = in.scrollY
-			bounds = in.textBounds
-		})
-		if scrolledY <= 0 {
-			t.Fatalf("scrollY = %v, want > 0", scrolledY)
-		}
-
-		f.cx.SimulateEvent(gpui.ScrollEvent{
-			Position: bounds.Center(),
-			Delta:    gpui.ScrollDeltaPixels(gpui.NewPoint(gpui.Px(0), gpui.Px(200))),
-		})
-		var afterWheel gpui.Pixels
-		f.read(func(in *TextInput, _ *host) { afterWheel = in.scrollY })
-		if afterWheel >= scrolledY {
-			t.Fatalf("wheel scroll up did not decrease scrollY: before=%v after=%v", scrolledY, afterWheel)
-		}
-
-		f.cx.ActivateA11y()
-		update, ok := f.cx.LastA11yTreeUpdate()
-		check(t, "a11y update", ok, true)
-		_, node, _ := findInputA11yNode(t, update)
-		check(t, "multiline role", node.Role(), a11y.RoleMultilineTextInput)
 	})
 
-	gpui.RunTest(t, func(tc *gpui.TestRun) {
-		f := newFixture(tc, Options{
-			Multiline: true,
-			Text:      "one two three four five six seven eight",
-			Style: Style{
-				Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
-					return el.W(gpui.Px(70))
+	t.Run("soft_wrap", func(t *testing.T) {
+		runForOSProfiles(t, func(t *testing.T, tc *gpui.TestRun, p osProfile) {
+			f := newFixture(tc, Options{
+				Multiline: true,
+				Text:      "one two three four five six seven eight",
+				Style: Style{
+					Container: func(el *gpui.Stateful[*gpui.Div], _ State) *gpui.Stateful[*gpui.Div] {
+						return el.W(gpui.Px(70))
+					},
 				},
-			},
+			})
+			defer f.release()
+			var numVis int
+			f.read(func(in *TextInput, _ *host) { numVis = len(in.visLines) })
+			if numVis < 2 {
+				t.Fatalf("expected soft wrapping into >= 2 visual lines, got %d", numVis)
+			}
+			f.cx.SimulateKeystrokes(p.docHome + " down")
+			_, head := f.selection()
+			var secondLineStart int
+			f.read(func(in *TextInput, _ *host) { secondLineStart = in.visLines[1].dispStart })
+			check(t, "down moves across soft-wrapped line", head, secondLineStart)
 		})
-		defer f.release()
-		var numVis int
-		f.read(func(in *TextInput, _ *host) { numVis = len(in.visLines) })
-		if numVis < 2 {
-			t.Fatalf("expected soft wrapping into >= 2 visual lines, got %d", numVis)
-		}
-		f.cx.SimulateKeystrokes("ctrl-home down")
-		_, head := f.selection()
-		var secondLineStart int
-		f.read(func(in *TextInput, _ *host) { secondLineStart = in.visLines[1].dispStart })
-		check(t, "down moves across soft-wrapped line", head, secondLineStart)
 	})
 
 	gpui.RunTest(t, func(tc *gpui.TestRun) {
@@ -1545,5 +1595,34 @@ func TestTextInput_A11yTransformedContainerTextRuns(t *testing.T) {
 				t.Fatalf("char %d width = %v, want %v", i, widths[i], wantWidth)
 			}
 		}
+	})
+}
+
+func TestTextInput_BlinkStopsWhenWindowInactive(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newFixture(tc, Options{Text: "hello"})
+		defer f.release()
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.ActivateWindow() })
+		f.cx.RunUntilParked()
+		caret := func() bool {
+			var on bool
+			f.read(func(in *TextInput, _ *host) { on = in.caretOn })
+			return on
+		}
+		blinking := func() bool {
+			var b bool
+			f.read(func(in *TextInput, _ *host) { b = in.blinking })
+			return b
+		}
+		check(t, "starts blinking", blinking(), true)
+		f.cx.DeactivateWindow()
+		f.cx.Executor().AdvanceClock(BlinkInterval)
+		f.cx.RunUntilParked()
+		check(t, "stops blinking when inactive", blinking(), false)
+		check(t, "caret stays on when inactive", caret(), true)
+		f.cx.Executor().AdvanceClock(3 * BlinkInterval)
+		f.cx.RunUntilParked()
+		check(t, "remains stopped when inactive", blinking(), false)
+		check(t, "caret remains on when inactive", caret(), true)
 	})
 }

@@ -457,22 +457,35 @@ func currentThreadGoroutineID() int64 {
 	return coroutineCreator(goroutineID())
 }
 
+var coroutineStackBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 8<<10)
+		return &b
+	},
+}
+
 func coroutineCreator(id int64) int64 {
-	buf := make([]byte, 8<<10)
+	bp := coroutineStackBufPool.Get().(*[]byte)
+	buf := *bp
+	defer func() {
+		*bp = buf
+		coroutineStackBufPool.Put(bp)
+	}()
+	var stack []byte
 	for {
 		n := runtime.Stack(buf, false)
 		if n < len(buf) {
-			buf = buf[:n]
+			stack = buf[:n]
 			break
 		}
 		buf = make([]byte, 2*len(buf))
 	}
 	marker := []byte("\ncreated by iter.Pull")
-	i := bytes.Index(buf, marker)
+	i := bytes.Index(stack, marker)
 	if i < 0 {
 		return id
 	}
-	rest := buf[i+len(marker):]
+	rest := stack[i+len(marker):]
 	if j := bytes.IndexByte(rest, '\n'); j >= 0 {
 		rest = rest[:j]
 	}
