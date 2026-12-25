@@ -2139,10 +2139,6 @@ func (w *Window) drop() {
 	w.pendingFocusRestore = nil
 	w.pendingTrapAutoFocus = nil
 	w.dismissibleTooltips = nil
-	if w.closeA11yChannels != nil {
-		w.closeA11yChannels()
-		w.closeA11yChannels = nil
-	}
 	if root, ok := w.root.Take().Get(); ok {
 		root.Release()
 	}
@@ -2155,6 +2151,10 @@ func (w *Window) drop() {
 		inputHandler.release()
 	}
 	w.platformWindow.Close()
+	if w.closeA11yChannels != nil {
+		w.closeA11yChannels()
+		w.closeA11yChannels = nil
+	}
 }
 
 // SetTooltip sets a tooltip to be rendered for the upcoming frame; call it only during prepaint.
