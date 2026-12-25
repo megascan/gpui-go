@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	godbus "github.com/godbus/dbus/v5"
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/linux/xkb"
 	"github.com/megascan/gpui-go/scheduler"
@@ -301,5 +302,21 @@ func TestPlatformReadFdWithTimeout_ReadsPayloadLargerThanPipeCapacity(t *testing
 	}
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("read %d bytes", len(got))
+	}
+}
+
+func TestLazyBus_GetAfterCloseReturnsError(t *testing.T) {
+	var bus lazyBus
+	conn, err := bus.get(func() (*godbus.Conn, error) { return nil, nil })
+	if conn != nil || err == nil {
+		t.Fatalf("get(nil, nil) = (%v, %v), want nil conn and non-nil error", conn, err)
+	}
+	bus.close()
+	conn, err = bus.get(func() (*godbus.Conn, error) { return nil, nil })
+	if conn != nil || err == nil {
+		t.Fatalf("get after close = (%v, %v), want nil conn and non-nil error", conn, err)
+	}
+	if !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("get after close error = %q, want closed error", err)
 	}
 }
