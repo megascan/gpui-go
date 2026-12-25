@@ -270,6 +270,8 @@ func NewForegroundExecutor(dispatcher PlatformDispatcher) ForegroundExecutor {
 	inner := scheduler.NewLocalExecutor(sessionID, s, func(runnable *scheduler.Runnable) {
 		if strong := schedulerForDispatch.Value(); strong != nil {
 			strong.ScheduleLocal(sessionID, runnable)
+		} else {
+			runnable.Close()
 		}
 	})
 	return ForegroundExecutor{inner: inner, dispatcher: dispatcher}

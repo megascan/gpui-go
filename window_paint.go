@@ -498,26 +498,64 @@ func (w *Window) DisableFocus(cx *App) {
 
 // FocusNext moves focus to the next tab stop.
 func (w *Window) FocusNext(cx *App) {
+	w.focusNext(cx)
+}
+
+func (w *Window) focusNext(cx *App) bool {
 	if !w.focusEnabled {
-		return
+		return false
+	}
+
+	if cx.PlatformInfo().Target == PlatformTargetWeb {
+		handle, ok, exited := w.renderedFrame.tabStops.nextBounded(w.focus)
+		if ok {
+			defer handle.Release()
+			w.Focus(handle, cx)
+			return true
+		}
+		if exited {
+			w.Blur(cx)
+		}
+		return false
 	}
 
 	if handle, ok := w.renderedFrame.tabStops.next(w.focus); ok {
 		defer handle.Release()
 		w.Focus(handle, cx)
+		return true
 	}
+	return false
 }
 
 // FocusPrev moves focus to the previous tab stop.
 func (w *Window) FocusPrev(cx *App) {
+	w.focusPrev(cx)
+}
+
+func (w *Window) focusPrev(cx *App) bool {
 	if !w.focusEnabled {
-		return
+		return false
+	}
+
+	if cx.PlatformInfo().Target == PlatformTargetWeb {
+		handle, ok, exited := w.renderedFrame.tabStops.prevBounded(w.focus)
+		if ok {
+			defer handle.Release()
+			w.Focus(handle, cx)
+			return true
+		}
+		if exited {
+			w.Blur(cx)
+		}
+		return false
 	}
 
 	if handle, ok := w.renderedFrame.tabStops.prev(w.focus); ok {
 		defer handle.Release()
 		w.Focus(handle, cx)
+		return true
 	}
+	return false
 }
 
 // TextSystem returns the window's text system.
@@ -2138,6 +2176,23 @@ func (w *Window) drop() {
 	w.pendingFocusRestore = nil
 	w.pendingTrapAutoFocus = nil
 	w.dismissibleTooltips = nil
+	if w.windowProfiler != nil {
+		w.windowProfiler.Close()
+		w.windowProfiler = nil
+	}
+	if inspector, ok := w.inspector.Take().Get(); ok {
+		inspector.Release()
+	}
+	releasePendingInput(w.pendingInput)
+	w.pendingInput = nil
+	w.takeLongPressTimer()
+	for _, waiter := range w.resizeWaiters {
+		waiter.done = true
+		if waiter.timeout != nil {
+			waiter.timeout.Cancel()
+		}
+	}
+	w.resizeWaiters = nil
 	if root, ok := w.root.Take().Get(); ok {
 		root.Release()
 	}
