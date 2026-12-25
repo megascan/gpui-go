@@ -293,7 +293,7 @@ func main() {
 }
 ```
 
-Pass your own `AssetSource` instead of `gpui.NoAssets{}` when the view uses SVG or asset images. Windows has no headless renderer.
+Pass your own `AssetSource` instead of `gpui.NoAssets{}` when the view uses SVG or asset images. On Windows, `platform.CurrentHeadlessRenderer` provides `DirectXHeadlessRenderer` (offscreen Direct3D 11 with WARP fallback).
 
 ## Test pitfalls
 

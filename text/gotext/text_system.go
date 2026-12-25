@@ -515,35 +515,36 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 	}
 
 	line := newShapeLine(s.fontSystem, text, &list, 4)
-	layout := line.layout(float32(fontSize))
-
-	var missingGlyphs []gpui.MissingGlyph
-	if s.missingGlyphSink != nil {
-		var indices []int
-		for _, glyph := range layout.glyphs {
-			if glyph.glyphID == 0 {
-				indices = append(indices, glyph.start)
-			}
-		}
-		missingGlyphs = s.missingGlyphs(text, fontRuns, indices)
+	totalGlyphs := line.glyphCount()
+	var glyphBuf []gpui.ShapedGlyph
+	if totalGlyphs > 0 {
+		glyphBuf = make([]gpui.ShapedGlyph, 0, totalGlyphs)
 	}
 
+	var missingIndices []int
 	var runs []gpui.ShapedRun
-	for _, glyph := range layout.glyphs {
+	var currentFontID gpui.FontID
+	runStart := 0
+	hasRun := false
+
+	layout := line.layout(float32(fontSize), func(glyph layoutGlyph) {
+		if s.missingGlyphSink != nil && glyph.glyphID == 0 {
+			missingIndices = append(missingIndices, glyph.start)
+		}
 		fontID := gpui.FontID(glyph.metadata)
 		loaded := s.loadedFont(fontID)
 		if loaded.font.id != glyph.fontID {
 			resolved, err := s.fontIDForCosmicID(glyph.fontID)
 			if err != nil {
 				slog.Warn(fmt.Sprintf("failed to resolve cosmic font id %v: %v", glyph.fontID, err))
-				continue
+				return
 			}
 			fontID = resolved
 			loaded = s.loadedFont(fontID)
 		}
 		isEmoji := loaded.isKnownEmojiFont
 		if glyph.glyphID == 3 && isEmoji {
-			continue
+			return
 		}
 		shapedGlyph := gpui.ShapedGlyph{
 			ID: gpui.GlyphID(glyph.glyphID),
@@ -554,14 +555,32 @@ func (s *cosmicTextSystemState) layoutLineNoSeparators(text string, fontSize gpu
 			Index:   glyph.start,
 			IsEmoji: isEmoji,
 		}
-		if n := len(runs); n > 0 && runs[n-1].FontID == fontID {
-			runs[n-1].Glyphs = append(runs[n-1].Glyphs, shapedGlyph)
-		} else {
-			runs = append(runs, gpui.ShapedRun{FontID: fontID, Glyphs: []gpui.ShapedGlyph{shapedGlyph}})
+		if hasRun && currentFontID != fontID {
+			runEnd := len(glyphBuf)
+			runs = append(runs, gpui.ShapedRun{
+				FontID: currentFontID,
+				Glyphs: glyphBuf[runStart:runEnd:runEnd],
+			})
+			runStart = runEnd
 		}
+		if !hasRun {
+			hasRun = true
+			runStart = len(glyphBuf)
+		}
+		currentFontID = fontID
+		glyphBuf = append(glyphBuf, shapedGlyph)
+	})
+
+	if hasRun {
+		runEnd := len(glyphBuf)
+		runs = append(runs, gpui.ShapedRun{
+			FontID: currentFontID,
+			Glyphs: glyphBuf[runStart:runEnd:runEnd],
+		})
 	}
 
-	if s.missingGlyphSink != nil && missingGlyphs != nil {
+	if s.missingGlyphSink != nil {
+		missingGlyphs := s.missingGlyphs(text, fontRuns, missingIndices)
 		s.missingGlyphSink.Report(missingGlyphs)
 	}
 
@@ -738,7 +757,7 @@ func computeRunSpans(text string, runOffset, runLen int, primary gpui.FontID, fa
 	if runEnd <= runOffset {
 		return spans
 	}
-	if len(fallbackChain) == 0 {
+	if len(fallbackChain) == 0 || isASCII(text[runOffset:runEnd]) {
 		return append(spans, runSpan{start: runOffset, end: runEnd, slot: -1, fontID: primary})
 	}
 	runText := text[runOffset:runEnd]
@@ -819,6 +838,8 @@ func checkIsKnownEmojiFont(postScriptName string) bool {
 	return postScriptName == "NotoColorEmoji"
 }
 
+const maxPendingGlyphImages = 256
+
 func (s *cosmicTextSystemState) rasterBounds(params gpui.RenderGlyphParams) (gpui.Bounds[gpui.DevicePixels], error) {
 	image, err := s.renderGlyphImage(params)
 	if err != nil {
@@ -829,6 +850,9 @@ func (s *cosmicTextSystemState) rasterBounds(params gpui.RenderGlyphParams) (gpu
 		gpui.NewSize(gpui.DevicePixels(image.placement.Width), gpui.DevicePixels(image.placement.Height)),
 	)
 	if !bounds.IsZero() {
+		if len(s.pendingGlyphImages) >= maxPendingGlyphImages {
+			clear(s.pendingGlyphImages)
+		}
 		s.pendingGlyphImages[params] = image
 	}
 	return bounds, nil
