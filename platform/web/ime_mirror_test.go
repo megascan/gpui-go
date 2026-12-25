@@ -3,6 +3,7 @@
 package web
 
 import (
+	"syscall/js"
 	"testing"
 	"unicode/utf16"
 
@@ -103,5 +104,76 @@ func TestImeMirror_SyncRespectsEditableRange(t *testing.T) {
 	mirror.sync(false, doc)
 	if area.text != "typed" || mirror.selection != [2]uint32{5, 5} || mirror.windowHint != 8 {
 		t.Fatalf("editable window: %q %v hint %d", area.text, mirror.selection, mirror.windowHint)
+	}
+}
+
+func TestImeMirror_InsertsAdjacentToCanvasWithoutStartupFocus(t *testing.T) {
+	global := js.Global()
+	prevCtor := global.Get("HTMLTextAreaElement")
+	defer global.Set("HTMLTextAreaElement", prevCtor)
+
+	setup := global.Get("Function").New(`
+		class FakeTextArea {
+			constructor() {
+				this.attrs = {};
+				this.styleProps = {};
+				this.focusCalls = 0;
+				this.style = {
+					setProperty: (k, v) => { this.styleProps[k] = v; },
+				};
+			}
+			setAttribute(k, v) { this.attrs[k] = v; }
+			removeAttribute(k) { delete this.attrs[k]; }
+			focus() { this.focusCalls++; }
+		}
+		globalThis.HTMLTextAreaElement = FakeTextArea;
+		const sibling = { name: "after-canvas" };
+		const inserted = [];
+		const appended = [];
+		const parent = {
+			insertBefore(el, ref) { inserted.push({ el, ref }); return el; },
+		};
+		const canvas = { parentNode: parent, nextSibling: sibling };
+		const body = {
+			appendChild(el) { appended.push(el); return el; },
+		};
+		const document = {
+			createElement(tag) {
+				if (tag !== "textarea") throw new Error("unexpected tag " + tag);
+				return new FakeTextArea();
+			},
+		};
+		return { document, canvas, body, sibling, inserted, appended };
+	`)
+	env := setup.Invoke()
+
+	mirror, err := newImeMirror(env.Get("document"), env.Get("canvas"), env.Get("body"), false)
+	if err != nil {
+		t.Fatalf("newImeMirror: %v", err)
+	}
+	if mirror.element.Get("focusCalls").Int() != 0 {
+		t.Fatalf("startup focus calls = %d, want 0", mirror.element.Get("focusCalls").Int())
+	}
+	inserted := env.Get("inserted")
+	if inserted.Length() != 1 {
+		t.Fatalf("insertBefore calls = %d, want 1", inserted.Length())
+	}
+	if !inserted.Index(0).Get("el").Equal(mirror.element) {
+		t.Fatal("inserted element != mirror.element")
+	}
+	if !inserted.Index(0).Get("ref").Equal(env.Get("sibling")) {
+		t.Fatal("insertBefore reference != canvas.nextSibling")
+	}
+	if env.Get("appended").Length() != 0 {
+		t.Fatalf("body.appendChild calls = %d, want 0", env.Get("appended").Length())
+	}
+
+	detachedCanvas := global.Get("Object").New()
+	mirror2, err := newImeMirror(env.Get("document"), detachedCanvas, env.Get("body"), false)
+	if err != nil {
+		t.Fatalf("newImeMirror fallback: %v", err)
+	}
+	if env.Get("appended").Length() != 1 || !env.Get("appended").Index(0).Equal(mirror2.element) {
+		t.Fatalf("detached canvas fallback did not append to body")
 	}
 }

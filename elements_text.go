@@ -882,13 +882,14 @@ func (t *InteractiveText) RequestLayout(_ *GlobalElementID, inspectorID *Inspect
 // Prepaint registers the tooltip and inserts the hitbox.
 func (t *InteractiveText) Prepaint(globalID *GlobalElementID, inspectorID *InspectorElementID, bounds Bounds[Pixels], state *struct{}, window *Window, cx *App) Hitbox {
 	return window.WithOptionalElementState(globalID, func(interactiveState Option[Option[InteractiveTextState]], window *Window) (Hitbox, Option[InteractiveTextState]) {
+		inert := window.IsInert()
 		var stateOut Option[InteractiveTextState]
 		if outer, ok := interactiveState.Get(); ok {
 			st, ok := outer.Get()
 			if !ok {
 				st = newInteractiveTextState()
 			}
-			if t.tooltipBuilder != nil {
+			if !inert && t.tooltipBuilder != nil {
 				t.tooltipID = setTooltipOnWindow(st.activeTooltip, &TooltipOptions{}, Bounds[Pixels]{}, window)
 			} else {
 				*st.longPressTooltipActive = false
@@ -898,6 +899,9 @@ func (t *InteractiveText) Prepaint(globalID *GlobalElementID, inspectorID *Inspe
 		}
 
 		t.text.Prepaint(nil, inspectorID, bounds, state, window, cx)
+		if inert {
+			return Hitbox{}, stateOut
+		}
 		hitbox := window.InsertHitbox(bounds, HitboxBehaviorNormal)
 		return hitbox, stateOut
 	})
@@ -915,98 +919,103 @@ func (t *InteractiveText) Paint(globalID *GlobalElementID, inspectorID *Inspecto
 		if !ok {
 			st = newInteractiveTextState()
 		}
-		if clickListener := t.clickListener; clickListener != nil {
-			t.clickListener = nil
-			mousePosition := window.MousePosition()
-			if ix, ok := textLayout.IndexForPosition(mousePosition); ok {
-				for _, r := range t.clickableRanges {
-					if rangeContains(r, ix) {
-						window.SetCursorStyle(CursorStylePointingHand, *hitbox)
-						break
+		if window.IsInert() {
+			*st.mouseDownIndex = None[int]()
+			*st.hoveredIndex = None[int]()
+		} else {
+			if clickListener := t.clickListener; clickListener != nil {
+				t.clickListener = nil
+				mousePosition := window.MousePosition()
+				if ix, ok := textLayout.IndexForPosition(mousePosition); ok {
+					for _, r := range t.clickableRanges {
+						if rangeContains(r, ix) {
+							window.SetCursorStyle(CursorStylePointingHand, *hitbox)
+							break
+						}
 					}
 				}
-			}
 
-			mouseDown := st.mouseDownIndex
-			if mouseDownIndex, ok := mouseDown.Get(); ok {
-				hitbox := *hitbox
-				clickableRanges := t.clickableRanges
-				t.clickableRanges = nil
-				window.OnMouseEvent(func(event *MouseUpEvent, phase DispatchPhase, window *Window, cx *App) {
-					if phase.Bubble() && hitbox.IsHovered(window) {
-						if mouseUpIndex, ok := textLayout.IndexForPosition(event.Position); ok {
-							clickListener(clickableRanges, interactiveTextClickEvent{mouseDownIndex: mouseDownIndex, mouseUpIndex: mouseUpIndex}, window, cx)
-						}
+				mouseDown := st.mouseDownIndex
+				if mouseDownIndex, ok := mouseDown.Get(); ok {
+					hitbox := *hitbox
+					clickableRanges := t.clickableRanges
+					t.clickableRanges = nil
+					window.OnMouseEvent(func(event *MouseUpEvent, phase DispatchPhase, window *Window, cx *App) {
+						if phase.Bubble() && hitbox.IsHovered(window) {
+							if mouseUpIndex, ok := textLayout.IndexForPosition(event.Position); ok {
+								clickListener(clickableRanges, interactiveTextClickEvent{mouseDownIndex: mouseDownIndex, mouseUpIndex: mouseUpIndex}, window, cx)
+							}
 
-						mouseDown.Take()
-						window.Refresh()
-					}
-				})
-			} else {
-				hitbox := *hitbox
-				window.OnMouseEvent(func(event *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
-					if phase.Bubble() && hitbox.IsHovered(window) {
-						if mouseDownIndex, ok := textLayout.IndexForPosition(event.Position); ok {
-							*mouseDown = Some(mouseDownIndex)
+							mouseDown.Take()
 							window.Refresh()
 						}
+					})
+				} else {
+					hitbox := *hitbox
+					window.OnMouseEvent(func(event *MouseDownEvent, phase DispatchPhase, window *Window, _ *App) {
+						if phase.Bubble() && hitbox.IsHovered(window) {
+							if mouseDownIndex, ok := textLayout.IndexForPosition(event.Position); ok {
+								*mouseDown = Some(mouseDownIndex)
+								window.Refresh()
+							}
+						}
+					})
+				}
+			}
+
+			{
+				hoverListener := t.hoverListener
+				t.hoverListener = nil
+				hitbox := *hitbox
+				hoveredIndex := st.hoveredIndex
+				window.OnMouseEvent(func(event *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
+					if phase.Bubble() && hitbox.IsHovered(window) {
+						current := *hoveredIndex
+						updated := None[int]()
+						if ix, ok := textLayout.IndexForPosition(event.Position); ok {
+							updated = Some(ix)
+						}
+						if current != updated {
+							*hoveredIndex = updated
+							if hoverListener != nil {
+								hoverListener(updated, *event, window, cx)
+							}
+							cx.Notify(currentView)
+						}
 					}
 				})
 			}
-		}
 
-		{
-			hoverListener := t.hoverListener
-			t.hoverListener = nil
-			hitbox := *hitbox
-			hoveredIndex := st.hoveredIndex
-			window.OnMouseEvent(func(event *MouseMoveEvent, phase DispatchPhase, window *Window, cx *App) {
-				if phase.Bubble() && hitbox.IsHovered(window) {
-					current := *hoveredIndex
-					updated := None[int]()
-					if ix, ok := textLayout.IndexForPosition(event.Position); ok {
-						updated = Some(ix)
+			if tooltipBuilder := t.tooltipBuilder; tooltipBuilder != nil {
+				activeTooltip := st.activeTooltip
+				tooltipIsHoverable := false
+				buildTooltip := func(window *Window, cx *App) (AnyView, bool, bool) {
+					position, ok := textLayout.IndexForPosition(window.MousePosition())
+					if !ok {
+						return AnyView{}, false, false
 					}
-					if current != updated {
-						*hoveredIndex = updated
-						if hoverListener != nil {
-							hoverListener(updated, *event, window, cx)
-						}
-						cx.Notify(currentView)
+					view, ok := tooltipBuilder(position, window, cx)
+					if !ok {
+						return AnyView{}, false, false
 					}
+					return view, tooltipIsHoverable, true
 				}
-			})
-		}
 
-		if tooltipBuilder := t.tooltipBuilder; tooltipBuilder != nil {
-			activeTooltip := st.activeTooltip
-			tooltipIsHoverable := false
-			buildTooltip := func(window *Window, cx *App) (AnyView, bool, bool) {
-				position, ok := textLayout.IndexForPosition(window.MousePosition())
-				if !ok {
-					return AnyView{}, false, false
+				sourceBounds := hitbox.Bounds
+				pendingMouseDown := st.mouseDownIndex
+				checkIsHoveredDuringPrepaint := func(window *Window) bool {
+					_, ok := textLayout.IndexForPosition(window.MousePosition())
+					return ok && sourceBounds.Contains(window.MousePosition()) && pendingMouseDown.IsNone()
 				}
-				view, ok := tooltipBuilder(position, window, cx)
-				if !ok {
-					return AnyView{}, false, false
+
+				hitboxCopy := *hitbox
+				checkIsHovered := func(window *Window) bool {
+					_, ok := textLayout.IndexForPosition(window.MousePosition())
+					return ok && hitboxCopy.IsHovered(window) && pendingMouseDown.IsNone()
 				}
-				return view, tooltipIsHoverable, true
-			}
 
-			sourceBounds := hitbox.Bounds
-			pendingMouseDown := st.mouseDownIndex
-			checkIsHoveredDuringPrepaint := func(window *Window) bool {
-				_, ok := textLayout.IndexForPosition(window.MousePosition())
-				return ok && sourceBounds.Contains(window.MousePosition()) && pendingMouseDown.IsNone()
+				registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, tooltipBehavior{showDelay: defaultTooltipShowDelay, grace: 0, dismissed: new(bool)}, window)
 			}
-
-			hitboxCopy := *hitbox
-			checkIsHovered := func(window *Window) bool {
-				_, ok := textLayout.IndexForPosition(window.MousePosition())
-				return ok && hitboxCopy.IsHovered(window) && pendingMouseDown.IsNone()
-			}
-
-			registerTooltipMouseHandlers(activeTooltip, t.tooltipID, buildTooltip, checkIsHovered, checkIsHoveredDuringPrepaint, st.longPressTooltipActive, tooltipBehavior{showDelay: defaultTooltipShowDelay, grace: 0, dismissed: new(bool)}, window)
 		}
 
 		var unit struct{}
