@@ -54,7 +54,7 @@ func skipWithoutMetal(t *testing.T) {
 
 func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *testing.T) {
 	if !apple.MetalFrameSourceIsAvailable() {
-		return
+		t.Skip("CAMetalDisplayLink unavailable")
 	}
 	skipWithoutMetal(t)
 	renderer, err := apple.NewMetalRenderer(apple.NewInstanceBufferPool(), false, false)

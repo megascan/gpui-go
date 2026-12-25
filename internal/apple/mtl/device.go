@@ -90,8 +90,10 @@ func (d Device) NewLibraryWithSource(source string, options CompileOptions) (Lib
 	var err error
 	objc.AutoreleasePool(func() {
 		var errID objc.ID
+		sourceStr := objc.NSStringFromGo(source)
+		defer objc.Release(sourceStr)
 		library = msgSendIDIDPtrRetID(d.ID(), objc.Sel("newLibraryWithSource:options:error:"),
-			objc.NSStringFromGo(source), options.ID(), unsafe.Pointer(&errID))
+			sourceStr, options.ID(), unsafe.Pointer(&errID))
 		if library == objc.Nil {
 			err = nsError(errID)
 			if err == nil {
@@ -144,7 +146,9 @@ func (l Library) ID() objc.ID { return objc.ID(l) }
 func (l Library) NewFunctionWithName(name string) (Function, bool) {
 	var f objc.ID
 	objc.AutoreleasePool(func() {
-		f = send[objc.ID](l.ID(), "newFunctionWithName:", objc.NSStringFromGo(name))
+		nameStr := objc.NSStringFromGo(name)
+		defer objc.Release(nameStr)
+		f = send[objc.ID](l.ID(), "newFunctionWithName:", nameStr)
 	})
 	return Function(f), f != objc.Nil
 }
