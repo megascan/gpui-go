@@ -5,11 +5,17 @@
 package xcursor
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 )
+
+const maxThemeInheritDepth = 32
+
+const maxIndexThemeBytes = 1 << 20
 
 type cursorFormat uint8
 
@@ -51,7 +57,7 @@ func LoadCursorTheme(name string) CursorTheme {
 // LoadIcon returns the path of the Xcursor file for iconName.
 func (t CursorTheme) LoadIcon(iconName string) (string, bool) {
 	walked := map[string]bool{}
-	path, _, ok := t.theme.loadIconWithDepth(iconName, cursorFormatXCursor, t.searchPaths, walked)
+	path, _, ok := t.theme.loadIconWithDepth(iconName, cursorFormatXCursor, t.searchPaths, walked, 0)
 	return path, ok
 }
 
@@ -71,16 +77,40 @@ func isDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+func isSafePathSegment(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	return !strings.ContainsAny(name, "/\\\x00")
+}
+
+func joinChildDir(base, name string) (string, bool) {
+	if base == "" || !isSafePathSegment(name) {
+		return "", false
+	}
+	cleanBase := filepath.Clean(base)
+	joined := filepath.Join(cleanBase, name)
+	if filepath.Dir(joined) != cleanBase || filepath.Base(joined) != name {
+		return "", false
+	}
+	return joined, true
+}
+
 func loadCursorThemeImpl(name string, searchPaths []string) cursorThemeImpl {
+	if !isSafePathSegment(name) {
+		return cursorThemeImpl{name: name}
+	}
 	var data []themeDir
 	for _, base := range searchPaths {
-		path := filepath.Join(base, name)
-		if !isDir(path) {
+		path, ok := joinChildDir(base, name)
+		if !ok || !isDir(path) {
 			continue
 		}
 		d := themeDir{dir: path}
 		if inherits, ok := themeInherits(filepath.Join(path, "index.theme")); ok {
-			d.inherits, d.hasInh = inherits, true
+			if isSafePathSegment(inherits) {
+				d.inherits, d.hasInh = inherits, true
+			}
 		} else if name != "default" {
 			d.inherits, d.hasInh = "default", true
 		}
@@ -89,21 +119,24 @@ func loadCursorThemeImpl(name string, searchPaths []string) cursorThemeImpl {
 	return cursorThemeImpl{name: name, data: data}
 }
 
-func (t cursorThemeImpl) loadIconWithDepth(iconName string, format cursorFormat, searchPaths []string, walked map[string]bool) (string, int, bool) {
+func (t cursorThemeImpl) loadIconWithDepth(iconName string, format cursorFormat, searchPaths []string, walked map[string]bool, depth int) (string, int, bool) {
+	if !isSafePathSegment(iconName) || depth > maxThemeInheritDepth {
+		return "", 0, false
+	}
 	for _, d := range t.data {
-		iconPath := filepath.Join(d.dir, format.subdir(), iconName)
-		if format.matches(iconPath) {
+		iconPath, ok := joinChildDir(filepath.Join(d.dir, format.subdir()), iconName)
+		if ok && format.matches(iconPath) {
 			return iconPath, 0, true
 		}
 	}
 	walked[t.name] = true
 	for _, d := range t.data {
-		if !d.hasInh || walked[d.inherits] {
+		if !d.hasInh || !isSafePathSegment(d.inherits) || walked[d.inherits] {
 			continue
 		}
 		inherited := loadCursorThemeImpl(d.inherits, searchPaths)
-		if path, depth, ok := inherited.loadIconWithDepth(iconName, format, searchPaths, walked); ok {
-			return path, depth + 1, true
+		if path, inhDepth, ok := inherited.loadIconWithDepth(iconName, format, searchPaths, walked, depth+1); ok {
+			return path, inhDepth + 1, true
 		}
 	}
 	return "", 0, false
@@ -179,8 +212,17 @@ func expandHomeDir(path, home string) (string, bool) {
 }
 
 func themeInherits(path string) (string, bool) {
-	content, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > maxIndexThemeBytes {
+		return "", false
+	}
+	content, err := io.ReadAll(io.LimitReader(f, maxIndexThemeBytes+1))
+	if err != nil || len(content) > maxIndexThemeBytes {
 		return "", false
 	}
 	return parseTheme(string(content))

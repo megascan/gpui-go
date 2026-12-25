@@ -663,3 +663,40 @@ func TestWgpuRenderer_RecoverReleasesOldContextAndFailedInstance(t *testing.T) {
 		t.Fatalf("retry handles released surface=%d instance=%d, want 1 each", retrySurf.releases, retryInst.releases)
 	}
 }
+
+func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
+	renderer := newTestHeadlessRenderer(t)
+	if renderer.core.usesTextureInstanceData {
+		t.Skip("shrink only applies to storage instance buffers")
+	}
+
+	var spike gpui.Scene
+	quadCount := int(initialInstanceDataCapacity/uint64(unsafe.Sizeof(gpui.Quad{}))) + 1024
+	for range quadCount {
+		spike.InsertPrimitive(solidQuad(0, 0, 8, 8, gpui.Blue()))
+	}
+	spike.Finish()
+	if _, err := renderer.RenderSceneToImage(&spike, deviceSize(8, 8)); err != nil {
+		t.Fatalf("spike frame failed: %v", err)
+	}
+	grownCap := renderer.core.instanceDataCapacity
+	if grownCap <= initialInstanceDataCapacity {
+		t.Fatalf("instanceDataCapacity did not grow after spike: got %d, want > %d", grownCap, initialInstanceDataCapacity)
+	}
+
+	var small gpui.Scene
+	small.InsertPrimitive(solidQuad(0, 0, 8, 8, gpui.Red()))
+	small.Finish()
+	var img *image.RGBA
+	var err error
+	for i := range int(instanceShrinkFrameThreshold) + 1 {
+		img, err = renderer.RenderSceneToImage(&small, deviceSize(8, 8))
+		if err != nil {
+			t.Fatalf("low-usage frame %d failed: %v", i, err)
+		}
+		assertPixel(t, img, 4, 4, red)
+	}
+	if renderer.core.instanceDataCapacity != initialInstanceDataCapacity {
+		t.Fatalf("instanceDataCapacity did not shrink: got %d, want %d", renderer.core.instanceDataCapacity, initialInstanceDataCapacity)
+	}
+}

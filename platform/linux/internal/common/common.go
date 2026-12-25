@@ -186,6 +186,7 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 	textSystem := newTextSystem()
 	dispatcher := NewLinuxDispatcher(mainSender)
 	backgroundExecutor := gpui.NewBackgroundExecutor(dispatcher)
+	mainThread := gpui.NewMainThreadID(gpui.None[string]())
 	common := &LinuxCommon{
 		BackgroundExecutor: backgroundExecutor,
 		ForegroundExecutor: gpui.NewForegroundExecutor(dispatcher),
@@ -199,8 +200,13 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 		ConnectSessionBus:  func() (*godbus.Conn, error) { return godbus.ConnectSessionBus() },
 		ConnectSystemBus:   func() (*godbus.Conn, error) { return godbus.ConnectSystemBus() },
 		dispatcher:         dispatcher,
-		mainThread:         gpui.NewMainThreadID(gpui.None[string]()),
+		mainThread:         mainThread,
 	}
+	dispatcher.setMainPump(mainReceiver.receiver.Clone(), mainThread, func() {
+		if afterRunnable := common.AfterRunnable; afterRunnable != nil {
+			afterRunnable()
+		}
+	})
 	return common, mainReceiver, powerReceiver
 }
 
@@ -212,6 +218,10 @@ func (c *LinuxCommon) Close() {
 	}
 	c.PowerSender.Close()
 	c.dispatcher.Close()
+	if c.systemNotifications != nil {
+		c.systemNotifications.Close()
+		c.systemNotifications = nil
+	}
 	c.sessionBus.close()
 	c.systemBus.close()
 }
@@ -840,6 +850,24 @@ func pick(shift bool, shifted, unshifted rune) rune {
 	return unshifted
 }
 
+// MediaKeyNameFromXkbKeysym maps XKB multimedia keysyms to GPUI's normalized media key names.
+func MediaKeyNameFromXkbKeysym(keySym xkb.Keysym) (string, bool) {
+	switch keySym {
+	case xkb.KEY_XF86AudioPlay:
+		return "media_play", true
+	case xkb.KEY_XF86AudioPause:
+		return "media_pause", true
+	case xkb.KEY_XF86AudioStop:
+		return "media_stop", true
+	case xkb.KEY_XF86AudioNext:
+		return "media_next", true
+	case xkb.KEY_XF86AudioPrev:
+		return "media_prev", true
+	default:
+		return "", false
+	}
+}
+
 // KeystrokeFromXkb builds the keystroke for keycode in state with modifiers.
 func KeystrokeFromXkb(state *xkb.State, modifiers gpui.Modifiers, keycode xkb.Keycode) gpui.Keystroke {
 	keyUTF32 := state.KeyGetUtf32(keycode)
@@ -876,6 +904,8 @@ func KeystrokeFromXkb(state *xkb.State, modifiers gpui.Modifiers, keycode xkb.Ke
 		key = "open"
 	case xkb.KEY_XF86Save:
 		key = "save"
+	case xkb.KEY_XF86AudioPlay, xkb.KEY_XF86AudioPause, xkb.KEY_XF86AudioStop, xkb.KEY_XF86AudioNext, xkb.KEY_XF86AudioPrev:
+		key, _ = MediaKeyNameFromXkbKeysym(keySym)
 	case xkb.KEY_comma:
 		key = ","
 	case xkb.KEY_period:

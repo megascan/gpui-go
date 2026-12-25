@@ -262,6 +262,7 @@ func (p *wgpuPipelines) release() {
 type instanceBinding struct {
 	bindGroup     gpu.BindGroup
 	firstInstance uint32
+	owned         bool
 }
 
 type pathTileBinding struct {
@@ -287,12 +288,12 @@ type instanceBindings struct {
 }
 
 func (b *instanceBindings) release() {
-	for _, group := range []gpu.BindGroup{
-		b.quads.bindGroup, b.shadows.bindGroup, b.pathTiles.tiles.bindGroup, b.underlines.bindGroup,
-		b.monochromeSprites.bindGroup, b.subpixelSprites.bindGroup, b.polychromeSprites.bindGroup,
+	for _, binding := range []instanceBinding{
+		b.quads, b.shadows, b.pathTiles.tiles, b.underlines,
+		b.monochromeSprites, b.subpixelSprites, b.polychromeSprites,
 	} {
-		if group != nil {
-			group.Release()
+		if binding.owned && binding.bindGroup != nil {
+			binding.bindGroup.Release()
 		}
 	}
 }
@@ -347,6 +348,37 @@ type wgpuResources struct {
 	globalsBuffer          gpu.Buffer
 	globalsBindGroup       gpu.BindGroup
 	instanceData           instanceData
+	cachedInstanceBGs      [6]cachedInstanceBindGroup
+	cachedPathTileBG       cachedPathTileBindGroup
+}
+
+type cachedInstanceBindGroup struct {
+	offset    uint64
+	size      uint64
+	bindGroup gpu.BindGroup
+}
+
+type cachedPathTileBindGroup struct {
+	tilesOffset  uint64
+	tilesSize    uint64
+	curvesOffset uint64
+	curvesSize   uint64
+	paintsOffset uint64
+	paintsSize   uint64
+	bindGroup    gpu.BindGroup
+}
+
+func (r *wgpuResources) releaseCachedInstanceBindGroups() {
+	for i := range r.cachedInstanceBGs {
+		if r.cachedInstanceBGs[i].bindGroup != nil {
+			r.cachedInstanceBGs[i].bindGroup.Release()
+			r.cachedInstanceBGs[i] = cachedInstanceBindGroup{}
+		}
+	}
+	if r.cachedPathTileBG.bindGroup != nil {
+		r.cachedPathTileBG.bindGroup.Release()
+		r.cachedPathTileBG = cachedPathTileBindGroup{}
+	}
 }
 
 func (r *wgpuResources) release() {
@@ -355,6 +387,7 @@ func (r *wgpuResources) release() {
 		cached.bindGroup.Release()
 	}
 	clear(r.atlasTextureBindGroups)
+	r.releaseCachedInstanceBindGroups()
 	r.globalsBindGroup.Release()
 	r.globalsBuffer.Release()
 	r.instanceData.release()
@@ -387,6 +420,10 @@ type wgpuRendererCore struct {
 	pathCurveScratch        []gpui.PathCurve
 	pathTileScratch         []gpui.PathTile
 	textureIDScratch        []gpui.AtlasTextureID
+	textureIDSeen           map[gpui.AtlasTextureID]struct{}
+	frameStaging            []byte
+	lowUsageFrames          uint32
+	peakFrameBytes          uint64
 }
 
 func (c *wgpuRendererCore) release() {
@@ -1043,6 +1080,7 @@ func (r *WgpuRenderer) Draw(scene *gpui.Scene) bool {
 	}
 
 	surface.Present()
+	_ = core.resources.device.Poll(false)
 	return true
 }
 
@@ -1302,6 +1340,7 @@ func (c *wgpuRendererCore) recordFrame(scene *gpui.Scene, frameView gpu.TextureV
 	commands := encoder.Finish()
 	defer commands.Release()
 	submission := c.resources.queue.Submit(commands)
+	c.maybeShrinkInstanceData(instanceOffset)
 	return submission, nil
 }
 
@@ -1331,6 +1370,28 @@ func (c *wgpuRendererCore) ensureDepthTexture(size gpui.Size[gpui.DevicePixels])
 	c.depthTexture = &depthTexture{texture: texture, view: view}
 }
 
+func (c *wgpuRendererCore) preparePathTileData(scene *gpui.Scene) (paintBytes, curveBytes, tileBytes instanceSlice) {
+	if len(scene.Paths) == 0 {
+		c.pathPaintScratch = c.pathPaintScratch[:0]
+		c.pathCurveScratch = c.pathCurveScratch[:0]
+		c.pathTileScratch = c.pathTileScratch[:0]
+		return instanceSlice{}, instanceSlice{}, instanceSlice{}
+	}
+	paintData := c.pathPaintScratch[:0]
+	curveData := c.pathCurveScratch[:0]
+	tileData := c.pathTileScratch[:0]
+	for _, path := range scene.Paths {
+		path.AppendTo(&paintData, &curveData, &tileData)
+	}
+	c.pathPaintScratch = paintData
+	c.pathCurveScratch = curveData
+	c.pathTileScratch = tileData
+	if len(tileData) == 0 {
+		return instanceSlice{}, instanceSlice{}, instanceSlice{}
+	}
+	return instanceBytes(paintData), instanceBytes(curveData), instanceBytes(tileData)
+}
+
 func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uint64) (bindings instanceBindings, err error) {
 	defer func() {
 		if err != nil {
@@ -1338,25 +1399,70 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 			bindings = instanceBindings{}
 		}
 	}()
-	if bindings.quads, err = c.writeInstanceBinding("quads_bind_group", instanceOffset, instanceBytes(scene.Quads)); err != nil {
+	quadBytes := instanceBytes(scene.Quads)
+	shadowBytes := instanceBytes(scene.Shadows)
+	paintBytes, curveBytes, tileBytes := c.preparePathTileData(scene)
+	underlineBytes := instanceBytes(scene.Underlines)
+	monoBytes := instanceBytes(scene.MonochromeSprites)
+	subpixelBytes := instanceBytes(scene.SubpixelSprites)
+	polyBytes := instanceBytes(scene.PolychromeSprites)
+
+	totalBound := uint64(0)
+	if len(quadBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(quadBytes)
+	}
+	if len(shadowBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(shadowBytes)
+	}
+	if len(tileBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(paintBytes) + c.instanceAllocationBound(curveBytes) + c.instanceAllocationBound(tileBytes)
+	}
+	if len(underlineBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(underlineBytes)
+	}
+	if len(monoBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(monoBytes)
+	}
+	if len(subpixelBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(subpixelBytes)
+	}
+	if len(polyBytes.data) != 0 {
+		totalBound += c.instanceAllocationBound(polyBytes)
+	}
+	if totalBound > c.instanceDataCapacity && c.instanceDataCapacity < c.maxInstanceDataSize {
+		if err = c.growInstanceData(min(totalBound, c.maxInstanceDataSize)); err != nil {
+			return
+		}
+		*instanceOffset = 0
+	}
+
+	if !c.usesTextureInstanceData {
+		c.frameStaging = c.frameStaging[:0]
+	}
+	if bindings.quads, err = c.writeInstanceBinding(0, "quads_bind_group", instanceOffset, quadBytes); err != nil {
 		return
 	}
-	if bindings.shadows, err = c.writeInstanceBinding("shadows_bind_group", instanceOffset, instanceBytes(scene.Shadows)); err != nil {
+	if bindings.shadows, err = c.writeInstanceBinding(1, "shadows_bind_group", instanceOffset, shadowBytes); err != nil {
 		return
 	}
-	if bindings.pathTiles, err = c.writePathTiles(scene, instanceOffset); err != nil {
+	if bindings.pathTiles, err = c.writePathTileSlices(paintBytes, curveBytes, tileBytes, instanceOffset); err != nil {
 		return
 	}
-	if bindings.underlines, err = c.writeInstanceBinding("underlines_bind_group", instanceOffset, instanceBytes(scene.Underlines)); err != nil {
+	if bindings.underlines, err = c.writeInstanceBinding(2, "underlines_bind_group", instanceOffset, underlineBytes); err != nil {
 		return
 	}
-	if bindings.monochromeSprites, err = c.writeInstanceBinding("monochrome_sprites_bind_group", instanceOffset, instanceBytes(scene.MonochromeSprites)); err != nil {
+	if bindings.monochromeSprites, err = c.writeInstanceBinding(3, "monochrome_sprites_bind_group", instanceOffset, monoBytes); err != nil {
 		return
 	}
-	if bindings.subpixelSprites, err = c.writeInstanceBinding("subpixel_sprites_bind_group", instanceOffset, instanceBytes(scene.SubpixelSprites)); err != nil {
+	if bindings.subpixelSprites, err = c.writeInstanceBinding(4, "subpixel_sprites_bind_group", instanceOffset, subpixelBytes); err != nil {
 		return
 	}
-	bindings.polychromeSprites, err = c.writeInstanceBinding("polychrome_sprites_bind_group", instanceOffset, instanceBytes(scene.PolychromeSprites))
+	if bindings.polychromeSprites, err = c.writeInstanceBinding(5, "polychrome_sprites_bind_group", instanceOffset, polyBytes); err != nil {
+		return
+	}
+	if !c.usesTextureInstanceData && len(c.frameStaging) != 0 && c.resources.instanceData.storage != nil {
+		c.resources.queue.WriteBuffer(c.resources.instanceData.storage, 0, c.frameStaging)
+	}
 	return
 }
 
@@ -1373,12 +1479,33 @@ func (c *wgpuRendererCore) createTextureBindGroup(label string, textureView gpu.
 
 func (c *wgpuRendererCore) prepareTextureBindGroups(scene *gpui.Scene) {
 	textureIDs := c.textureIDScratch[:0]
+	var seen map[gpui.AtlasTextureID]struct{}
 	addID := func(id gpui.AtlasTextureID) {
 		if len(textureIDs) > 0 && textureIDs[len(textureIDs)-1] == id {
 			return
 		}
-		if !slices.Contains(textureIDs, id) {
+		if seen != nil {
+			if _, ok := seen[id]; ok {
+				return
+			}
+			seen[id] = struct{}{}
 			textureIDs = append(textureIDs, id)
+			return
+		}
+		if slices.Contains(textureIDs, id) {
+			return
+		}
+		textureIDs = append(textureIDs, id)
+		if len(textureIDs) > 8 {
+			if c.textureIDSeen == nil {
+				c.textureIDSeen = make(map[gpui.AtlasTextureID]struct{}, 16)
+			} else {
+				clear(c.textureIDSeen)
+			}
+			seen = c.textureIDSeen
+			for _, existing := range textureIDs {
+				seen[existing] = struct{}{}
+			}
 		}
 	}
 	for i := range scene.MonochromeSprites {
@@ -1499,6 +1626,9 @@ func (c *wgpuRendererCore) reserveInstanceData(instanceOffset *uint64, size uint
 			return err
 		}
 		*instanceOffset = 0
+		if !c.usesTextureInstanceData {
+			c.frameStaging = c.frameStaging[:0]
+		}
 	}
 	return nil
 }
@@ -1513,6 +1643,9 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 			return instanceAllocation{}, err
 		}
 		offset = 0
+		if !c.usesTextureInstanceData {
+			c.frameStaging = c.frameStaging[:0]
+		}
 	}
 	*instanceOffset = offset + allocationSize
 
@@ -1527,7 +1660,15 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 
 	if len(data) != 0 {
 		if c.resources.instanceData.storage != nil {
-			c.resources.queue.WriteBuffer(c.resources.instanceData.storage, offset, data)
+			end := offset + uint64(len(data))
+			if uint64(cap(c.frameStaging)) < end {
+				grown := make([]byte, end, max(end, uint64(cap(c.frameStaging))*2))
+				copy(grown, c.frameStaging)
+				c.frameStaging = grown
+			} else {
+				c.frameStaging = c.frameStaging[:end]
+			}
+			copy(c.frameStaging[offset:end], data)
 		} else {
 			c.writeInstanceTexture(offset, data)
 		}
@@ -1546,30 +1687,64 @@ func (c *wgpuRendererCore) instanceBindingResource(allocation *instanceAllocatio
 	return gpu.BindingResource{TextureView: c.resources.instanceData.view}
 }
 
-func (c *wgpuRendererCore) writeInstanceBinding(label string, instanceOffset *uint64, instances instanceSlice) (instanceBinding, error) {
+func (c *wgpuRendererCore) bucketedBindingSize(offset, size uint64) uint64 {
+	if c.usesTextureInstanceData {
+		return size
+	}
+	bucket := max(nextPowerOfTwo(size), 4096)
+	if offset+bucket <= c.instanceDataCapacity {
+		return bucket
+	}
+	return min(size, c.instanceDataCapacity-offset)
+}
+
+func (c *wgpuRendererCore) writeInstanceBinding(slot int, label string, instanceOffset *uint64, instances instanceSlice) (instanceBinding, error) {
+	if len(instances.data) == 0 {
+		return instanceBinding{}, nil
+	}
 	allocation, err := c.writeInstanceData(instanceOffset, instances)
 	if err != nil {
 		return instanceBinding{}, err
+	}
+	if !c.usesTextureInstanceData {
+		boundSize := c.bucketedBindingSize(allocation.offset, allocation.size)
+		if boundSize >= allocation.size {
+			cached := &c.resources.cachedInstanceBGs[slot]
+			if cached.bindGroup != nil && cached.offset == allocation.offset && cached.size == boundSize {
+				return instanceBinding{bindGroup: cached.bindGroup, firstInstance: allocation.firstInstance, owned: false}, nil
+			}
+			if cached.bindGroup != nil {
+				cached.bindGroup.Release()
+			}
+			bindGroup := c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
+				Label:  label,
+				Layout: c.resources.bindGroupLayouts.instances,
+				Entries: []gpu.BindGroupEntry{{
+					Binding:  0,
+					Resource: gpu.BindingResource{Buffer: c.resources.instanceData.storage, Offset: allocation.offset, Size: boundSize},
+				}},
+			})
+			*cached = cachedInstanceBindGroup{offset: allocation.offset, size: boundSize, bindGroup: bindGroup}
+			return instanceBinding{bindGroup: bindGroup, firstInstance: allocation.firstInstance, owned: false}, nil
+		}
 	}
 	bindGroup := c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
 		Label:   label,
 		Layout:  c.resources.bindGroupLayouts.instances,
 		Entries: []gpu.BindGroupEntry{{Binding: 0, Resource: c.instanceBindingResource(&allocation)}},
 	})
-	return instanceBinding{bindGroup: bindGroup, firstInstance: allocation.firstInstance}, nil
+	return instanceBinding{bindGroup: bindGroup, firstInstance: allocation.firstInstance, owned: true}, nil
 }
 
 func (c *wgpuRendererCore) writePathTiles(scene *gpui.Scene, instanceOffset *uint64) (pathTileBinding, error) {
-	paintData := c.pathPaintScratch[:0]
-	curveData := c.pathCurveScratch[:0]
-	tileData := c.pathTileScratch[:0]
-	for _, path := range scene.Paths {
-		path.AppendTo(&paintData, &curveData, &tileData)
+	paintBytes, curveBytes, tileBytes := c.preparePathTileData(scene)
+	return c.writePathTileSlices(paintBytes, curveBytes, tileBytes, instanceOffset)
+}
+
+func (c *wgpuRendererCore) writePathTileSlices(paintBytes, curveBytes, tileBytes instanceSlice, instanceOffset *uint64) (pathTileBinding, error) {
+	if len(tileBytes.data) == 0 {
+		return pathTileBinding{}, nil
 	}
-	c.pathPaintScratch = paintData
-	c.pathCurveScratch = curveData
-	c.pathTileScratch = tileData
-	paintBytes, curveBytes, tileBytes := instanceBytes(paintData), instanceBytes(curveData), instanceBytes(tileData)
 
 	reserved := c.instanceAllocationBound(paintBytes) + c.instanceAllocationBound(curveBytes) + c.instanceAllocationBound(tileBytes)
 	if err := c.reserveInstanceData(instanceOffset, reserved); err != nil {
@@ -1589,26 +1764,55 @@ func (c *wgpuRendererCore) writePathTiles(scene *gpui.Scene, instanceOffset *uin
 		return pathTileBinding{}, err
 	}
 
-	var bindGroup gpu.BindGroup
 	if c.usesTextureInstanceData {
-		bindGroup = c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
+		bindGroup := c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
 			Label:   "path_tiles_bind_group",
 			Layout:  c.resources.bindGroupLayouts.pathTiles,
 			Entries: []gpu.BindGroupEntry{{Binding: 0, Resource: c.instanceBindingResource(&tiles)}},
 		})
-	} else {
-		bindGroup = c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
-			Label:  "path_tiles_bind_group",
-			Layout: c.resources.bindGroupLayouts.pathTiles,
-			Entries: []gpu.BindGroupEntry{
-				{Binding: 0, Resource: c.instanceBindingResource(&tiles)},
-				{Binding: 1, Resource: c.instanceBindingResource(&curves)},
-				{Binding: 2, Resource: c.instanceBindingResource(&paints)},
-			},
-		})
+		return pathTileBinding{
+			tiles:     instanceBinding{bindGroup: bindGroup, firstInstance: tiles.firstInstance, owned: true},
+			paintBase: paints.firstInstance,
+			curveBase: curves.firstInstance,
+		}, nil
+	}
+	tilesSize := c.bucketedBindingSize(tiles.offset, tiles.size)
+	curvesSize := c.bucketedBindingSize(curves.offset, curves.size)
+	paintsSize := c.bucketedBindingSize(paints.offset, paints.size)
+	cached := &c.resources.cachedPathTileBG
+	if cached.bindGroup != nil &&
+		cached.tilesOffset == tiles.offset && cached.tilesSize == tilesSize &&
+		cached.curvesOffset == curves.offset && cached.curvesSize == curvesSize &&
+		cached.paintsOffset == paints.offset && cached.paintsSize == paintsSize {
+		return pathTileBinding{
+			tiles:     instanceBinding{bindGroup: cached.bindGroup, firstInstance: tiles.firstInstance, owned: false},
+			paintBase: paints.firstInstance,
+			curveBase: curves.firstInstance,
+		}, nil
+	}
+	if cached.bindGroup != nil {
+		cached.bindGroup.Release()
+	}
+	bindGroup := c.resources.device.CreateBindGroup(&gpu.BindGroupDescriptor{
+		Label:  "path_tiles_bind_group",
+		Layout: c.resources.bindGroupLayouts.pathTiles,
+		Entries: []gpu.BindGroupEntry{
+			{Binding: 0, Resource: gpu.BindingResource{Buffer: c.resources.instanceData.storage, Offset: tiles.offset, Size: tilesSize}},
+			{Binding: 1, Resource: gpu.BindingResource{Buffer: c.resources.instanceData.storage, Offset: curves.offset, Size: curvesSize}},
+			{Binding: 2, Resource: gpu.BindingResource{Buffer: c.resources.instanceData.storage, Offset: paints.offset, Size: paintsSize}},
+		},
+	})
+	*cached = cachedPathTileBindGroup{
+		tilesOffset:  tiles.offset,
+		tilesSize:    tilesSize,
+		curvesOffset: curves.offset,
+		curvesSize:   curvesSize,
+		paintsOffset: paints.offset,
+		paintsSize:   paintsSize,
+		bindGroup:    bindGroup,
 	}
 	return pathTileBinding{
-		tiles:     instanceBinding{bindGroup: bindGroup, firstInstance: tiles.firstInstance},
+		tiles:     instanceBinding{bindGroup: bindGroup, firstInstance: tiles.firstInstance, owned: false},
 		paintBase: paints.firstInstance,
 		curveBase: curves.firstInstance,
 	}, nil
@@ -1670,6 +1874,7 @@ func (c *wgpuRendererCore) growInstanceData(required uint64) error {
 		return fmt.Errorf("frame instance data exceeds the %d-byte maximum", c.maxInstanceDataSize)
 	}
 	slog.Debug(fmt.Sprintf("instance data grown from %d to %d", c.instanceDataCapacity, capacity))
+	c.resources.releaseCachedInstanceBindGroups()
 	old := c.resources.instanceData
 	if c.usesTextureInstanceData {
 		maxTextureDimension := c.resources.device.Limits().MaxTextureDimension2D
@@ -1684,8 +1889,53 @@ func (c *wgpuRendererCore) growInstanceData(required uint64) error {
 		})}
 		c.instanceDataCapacity = capacity
 	}
+	c.lowUsageFrames = 0
+	c.peakFrameBytes = 0
 	old.release()
 	return nil
+}
+
+const (
+	initialInstanceDataCapacity  uint64 = 2 * 1024 * 1024
+	instanceShrinkFrameThreshold uint32 = 300
+)
+
+func (c *wgpuRendererCore) maybeShrinkInstanceData(used uint64) {
+	if c.usesTextureInstanceData || c.instanceDataCapacity <= initialInstanceDataCapacity {
+		c.lowUsageFrames = 0
+		c.peakFrameBytes = 0
+		return
+	}
+	if used > c.peakFrameBytes {
+		c.peakFrameBytes = used
+	}
+	if used >= c.instanceDataCapacity/4 {
+		c.lowUsageFrames = 0
+		c.peakFrameBytes = 0
+		return
+	}
+	c.lowUsageFrames++
+	if c.lowUsageFrames < instanceShrinkFrameThreshold {
+		return
+	}
+	target := max(initialInstanceDataCapacity, nextPowerOfTwo(max(c.peakFrameBytes, 1)*2))
+	c.lowUsageFrames = 0
+	c.peakFrameBytes = 0
+	if target >= c.instanceDataCapacity {
+		return
+	}
+	c.resources.releaseCachedInstanceBindGroups()
+	old := c.resources.instanceData
+	c.resources.instanceData = instanceData{storage: c.resources.device.CreateBuffer(&gpu.BufferDescriptor{
+		Label: "instance_buffer",
+		Size:  target,
+		Usage: gpu.BufferUsagesStorage | gpu.BufferUsagesCopyDst,
+	})}
+	c.instanceDataCapacity = target
+	if uint64(cap(c.frameStaging)) > target*2 {
+		c.frameStaging = nil
+	}
+	old.release()
 }
 
 // UnconfigureSurface drops the surface so rendering is skipped until ReplaceSurface provides a
@@ -1745,6 +1995,9 @@ func (r *WgpuRenderer) ReplaceSurface(window gpui.RawWindowHandle, config WgpuSu
 // display connection can be closed afterwards. It is idempotent.
 func (r *WgpuRenderer) Destroy() {
 	r.setState(rendererState{kind: rendererStateReleased})
+	if r.atlas != nil {
+		r.atlas.Clear()
+	}
 }
 
 // DeviceLost reports whether the GPU device was lost and recovery is needed.
@@ -1882,7 +2135,11 @@ func (h *WgpuHeadlessRenderer) Destroy() {
 		h.renderTarget = nil
 	}
 	if h.core != nil {
+		atlas := h.core.atlas
 		h.core.release()
+		if atlas != nil {
+			atlas.Clear()
+		}
 		h.core = nil
 	}
 }

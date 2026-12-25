@@ -124,6 +124,8 @@ type TextInput struct {
 	wrappedLines  []gpui.WrappedLine
 	visLines      []visualLine
 	dmap          displayMap
+	displayText   string
+	displayMask   rune
 	lineText      string
 	hasLayout     bool
 	textBounds    gpui.Bounds[gpui.Pixels]
@@ -135,6 +137,7 @@ type TextInput struct {
 	scrollToCaret bool
 	targetX       gpui.Option[gpui.Pixels]
 	a11yRuns      []a11yRunEntry
+	a11yCache     *a11yRunCache
 
 	selecting   bool
 	selectMode  selectMode
@@ -431,7 +434,7 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	}
 	ariaVal := t.model.Text()
 	if t.IsMasked() {
-		ariaVal, _ = buildDisplay(ariaVal, t.mask)
+		ariaVal, _ = t.cachedDisplay(ariaVal)
 	}
 	el := gpui.NewDiv().
 		ID(t.id).
@@ -504,8 +507,12 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 				})
 		}
 	}
+	if t.a11yCache == nil {
+		t.a11yCache = &a11yRunCache{}
+	}
+	a11yCache := t.a11yCache
 	el = el.A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {
-		buildA11yTextRuns(snap, builder)
+		buildA11yTextRuns(snap, builder, a11yCache)
 	})
 	if t.placeholder != "" {
 		el = el.AriaPlaceholder(gpui.SharedString(t.placeholder))
@@ -546,10 +553,17 @@ func (t *TextInput) applyA11ySelection(sel a11y.TextSelection, window *gpui.Wind
 }
 
 func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]) {
-	if t.blinking || cx.ReduceMotion() || t.disabled {
-		if cx.ReduceMotion() {
+	if cx.ReduceMotion() || t.disabled || !window.IsWindowActive() || !window.IsVisible() {
+		if t.blinking {
+			t.blinkTask.Cancel()
+			t.blinking = false
+		}
+		if cx.ReduceMotion() || !window.IsWindowActive() || !window.IsVisible() {
 			t.caretOn = true
 		}
+		return
+	}
+	if t.blinking {
 		return
 	}
 	t.blinking = true
@@ -565,7 +579,7 @@ func (t *TextInput) ensureBlink(window *gpui.Window, cx *gpui.Context[TextInput]
 			}
 			keep, err := cx.UpdateR(func(window *gpui.Window, cx *gpui.App) bool {
 				keep, err := this.UpdateR(cx, func(t *TextInput, cx *gpui.Context[TextInput]) bool {
-					if t.disabled || !t.focus.IsFocused(window) || cx.ReduceMotion() {
+					if t.disabled || !t.focus.IsFocused(window) || !window.IsWindowActive() || !window.IsVisible() || cx.ReduceMotion() {
 						t.blinking = false
 						t.caretOn = true
 						return false
