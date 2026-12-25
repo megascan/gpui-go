@@ -8,6 +8,7 @@ import (
 
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/linux/wl"
+	"github.com/megascan/gpui-go/platform/linux/internal/common"
 	"github.com/megascan/gpui-go/scheduler"
 )
 
@@ -84,5 +85,83 @@ func TestWindow_SuspendedWindowParksInsteadOfRetrying(t *testing.T) {
 	p.RetryTimerFired(time.Now())
 	if draws != 1 {
 		t.Fatalf("%d frames while suspended, want 1", draws)
+	}
+}
+
+func TestWindow_RescheduleRequestedAfterPresentReArmsFrameCallback(t *testing.T) {
+	loop := frameLoopParked
+	scheduledAt := gpui.None[scheduler.Instant]()
+	draws := 0
+	armedCallbacks := 0
+	var p WaylandWindowStatePtr
+	p = WaylandWindowStatePtr{
+		state: &WaylandWindowState{
+			visibility:           gpui.WindowVisibilityVisible,
+			presentation:         presentationStatePresented,
+			armFrameCallbackHook: func() { armedCallbacks++ },
+		},
+		frameLoop: &loop,
+		callbacks: &Callbacks{requestFrame: func(gpui.RequestFrameOptions) {
+			draws++
+			if draws == 1 {
+				p.ScheduleFrame()
+			}
+		}},
+		scheduledFrameAt: &scheduledAt,
+	}
+
+	p.Frame(gpui.None[scheduler.Instant](), gpui.FrameRequestSourceLocalSchedule)
+	if loop != frameLoopAwaitingCallback {
+		t.Fatalf("frameLoop = %v, want frameLoopAwaitingCallback", loop)
+	}
+	if armedCallbacks != 1 {
+		t.Fatalf("armedCallbacks = %d, want 1", armedCallbacks)
+	}
+	p.FrameCallbackFired(gpui.None[scheduler.Instant]())
+	if draws != 2 {
+		t.Fatalf("draws after frame callback = %d, want 2", draws)
+	}
+	if loop != frameLoopParked {
+		t.Fatalf("frameLoop after idle callback = %v, want frameLoopParked", loop)
+	}
+}
+
+func TestWindow_RescheduleRequestedBeforePresentUsesFramePing(t *testing.T) {
+	ping, source, err := common.MakePing()
+	if err != nil {
+		t.Fatalf("MakePing: %v", err)
+	}
+	defer source.Close()
+
+	loop := frameLoopParked
+	scheduledAt := gpui.None[scheduler.Instant]()
+	draws := 0
+	var p WaylandWindowStatePtr
+	p = WaylandWindowStatePtr{
+		state: &WaylandWindowState{
+			visibility:   gpui.WindowVisibilityVisible,
+			presentation: presentationStateUnpresented,
+		},
+		frameLoop: &loop,
+		framePing: ping,
+		callbacks: &Callbacks{requestFrame: func(gpui.RequestFrameOptions) {
+			draws++
+			if draws == 1 {
+				p.ScheduleFrame()
+			}
+		}},
+		scheduledFrameAt: &scheduledAt,
+	}
+
+	p.Frame(gpui.None[scheduler.Instant](), gpui.FrameRequestSourceLocalSchedule)
+	if loop != frameLoopScheduled {
+		t.Fatalf("frameLoop = %v, want frameLoopScheduled", loop)
+	}
+	p.ScheduledFrameFired()
+	if draws != 2 {
+		t.Fatalf("draws after ScheduledFrameFired = %d, want 2", draws)
+	}
+	if loop != frameLoopParked {
+		t.Fatalf("frameLoop after second frame = %v, want frameLoopParked", loop)
 	}
 }
