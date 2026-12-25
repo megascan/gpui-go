@@ -466,13 +466,18 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		TreeID: a11y.TreeIDRoot(),
 		Focus:  focus,
 	}
-	return repairTreeUpdate(update)
+	if b.seenIDs != nil && len(nodes) > 0 {
+		b.seenIDs[rootNodeID] = struct{}{}
+	}
+	return repairTreeUpdate(update, b.seenIDs)
 }
 
-func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
-	nodeIDs := make(map[a11y.NodeID]struct{}, len(update.Nodes))
-	for _, entry := range update.Nodes {
-		nodeIDs[entry.ID] = struct{}{}
+func repairTreeUpdate(update a11y.TreeUpdate, nodeIDs map[a11y.NodeID]struct{}) a11y.TreeUpdate {
+	if nodeIDs == nil {
+		nodeIDs = make(map[a11y.NodeID]struct{}, len(update.Nodes))
+		for _, entry := range update.Nodes {
+			nodeIDs[entry.ID] = struct{}{}
+		}
 	}
 	contains := func(id a11y.NodeID) bool {
 		_, ok := nodeIDs[id]
