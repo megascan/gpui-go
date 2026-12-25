@@ -225,7 +225,7 @@ type ScrollbarOptions struct {
 }
 
 // Scrollbar builds an accessible, draggable scrollbar bound to opts.Target.
-func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, window *gpui.Window, cx *gpui.App) *gpui.Stateful[*gpui.Div] {
 	if h.s == nil {
 		panic("ui: zero ScrollbarHandle, create one with NewScrollbarHandle")
 	}
@@ -281,7 +281,7 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, window *gpui.Window, _ 
 
 	target := opts.Target
 	var focused, focusVisible bool
-	root, focused, focusVisible = applyFocus(root, opts.FocusHandle, opts.TabIndex, !visible || target == nil, window)
+	root, focused, focusVisible = applyFocus(root, opts.ID, opts.FocusHandle, opts.TabIndex, !visible || target == nil, window, cx)
 
 	state := ScrollbarState{
 		Axis:         axis,

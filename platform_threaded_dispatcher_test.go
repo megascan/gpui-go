@@ -248,3 +248,32 @@ func TestThreadedDispatcher_DebugStateDescribesIdleState(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestThreadedDispatcher_RunUntilWithFramesConcurrentReadyStress(t *testing.T) {
+	dispatcher := NewThreadedDispatcher()
+	background := NewBackgroundExecutor(dispatcher)
+	defer runtime.KeepAlive(background)
+
+	const iterations = 200
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			panic("ThreadedDispatcher.runUntilWithFrames hung waiting for concurrent ready flip")
+		}
+	}()
+	defer close(done)
+
+	for range iterations {
+		var ready atomic.Bool
+		background.Spawn(func(*scheduler.Scope) (struct{}, error) {
+			ready.Store(true)
+			return struct{}{}, nil
+		}).Detach()
+		dispatcher.runUntilWithFrames(ready.Load, func() bool { return false })
+		if !ready.Load() {
+			t.Fatal("runUntilWithFrames returned before ready became true")
+		}
+	}
+}
