@@ -338,6 +338,8 @@ func TestTextInput_BlinkAndReduceMotion(t *testing.T) {
 	gpui.RunTest(t, func(tc *gpui.TestRun) {
 		f := newFixture(tc, Options{Text: "x"})
 		defer f.release()
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.ActivateWindow() })
+		f.cx.RunUntilParked()
 		caret := func() bool {
 			var on bool
 			f.read(func(in *TextInput, _ *host) { on = in.caretOn })
@@ -1593,5 +1595,34 @@ func TestTextInput_A11yTransformedContainerTextRuns(t *testing.T) {
 				t.Fatalf("char %d width = %v, want %v", i, widths[i], wantWidth)
 			}
 		}
+	})
+}
+
+func TestTextInput_BlinkStopsWhenWindowInactive(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newFixture(tc, Options{Text: "hello"})
+		defer f.release()
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.ActivateWindow() })
+		f.cx.RunUntilParked()
+		caret := func() bool {
+			var on bool
+			f.read(func(in *TextInput, _ *host) { on = in.caretOn })
+			return on
+		}
+		blinking := func() bool {
+			var b bool
+			f.read(func(in *TextInput, _ *host) { b = in.blinking })
+			return b
+		}
+		check(t, "starts blinking", blinking(), true)
+		f.cx.DeactivateWindow()
+		f.cx.Executor().AdvanceClock(BlinkInterval)
+		f.cx.RunUntilParked()
+		check(t, "stops blinking when inactive", blinking(), false)
+		check(t, "caret stays on when inactive", caret(), true)
+		f.cx.Executor().AdvanceClock(3 * BlinkInterval)
+		f.cx.RunUntilParked()
+		check(t, "remains stopped when inactive", blinking(), false)
+		check(t, "caret remains on when inactive", caret(), true)
 	})
 }
