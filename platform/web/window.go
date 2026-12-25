@@ -55,6 +55,14 @@ type physicalSize struct {
 	width, height uint32
 }
 
+type tabEntryDirection uint8
+
+const (
+	tabEntryNone tabEntryDirection = iota
+	tabEntryForward
+	tabEntryBackward
+)
+
 type webWindowInner struct {
 	browserWindow                    js.Value
 	canvas                           js.Value
@@ -72,6 +80,10 @@ type webWindowInner struct {
 	notifyScale                      bool
 	isComposing                      bool
 	suppressFocusStatusEvents        bool
+	suppressMirrorFocusEntry         bool
+	mirrorNeedsEntryFocus            bool
+	pendingTabEntry                  tabEntryDirection
+	shiftPressed                     bool
 	gestureStartVisualViewportHeight float64
 	touchTapCandidate                gpui.Option[touchTapCandidate]
 	mqlHandle                        *mqlHandle
@@ -180,7 +192,7 @@ func newWebWindow(
 	if query, err := jsCall(browserWindow, "matchMedia", "(pointer: coarse)"); err == nil && !jsIsNullish(query) {
 		touchInput, _ = jsBool(jsGet(query, "matches"))
 	}
-	mirror, err := newImeMirror(document, body, touchInput)
+	mirror, err := newImeMirror(document, canvas, body, touchInput)
 	if err != nil {
 		renderer.Destroy()
 		return nil, err
@@ -226,6 +238,7 @@ func newWebWindow(
 		touchInput:            touchInput,
 		state:                 mutableState,
 		touchIDs:              touchIDs{active: map[int32]gpui.TouchID{}},
+		mirrorNeedsEntryFocus: true,
 	}
 
 	rafClosure := inner.createRafClosure()
@@ -708,6 +721,30 @@ func (w *WebWindow) ShowSoftKeyboard() {
 	w.inner.showVirtualKeyboard()
 }
 
+func (w *webWindowInner) anotherHostElementHasFocus() bool {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return false
+	}
+	active := jsGet(document, "activeElement")
+	if jsIsNullish(active) {
+		return false
+	}
+	if body := jsGet(document, "body"); !jsIsNullish(body) && active.Equal(body) {
+		return false
+	}
+	if docEl := jsGet(document, "documentElement"); !jsIsNullish(docEl) && active.Equal(docEl) {
+		return false
+	}
+	if w.imeMirror != nil && !jsIsNullish(w.imeMirror.element) && active.Equal(w.imeMirror.element) {
+		return false
+	}
+	if !jsIsNullish(w.canvas) && active.Equal(w.canvas) {
+		return false
+	}
+	return true
+}
+
 // HideSoftKeyboard hides the software keyboard on touch devices.
 func (w *WebWindow) HideSoftKeyboard() {
 	if !w.inner.touchInput {
@@ -719,9 +756,12 @@ func (w *WebWindow) HideSoftKeyboard() {
 	w.inner.suppressFocusStatusEvents = false
 	weakInner := weak.Make(w.inner)
 	callback := jsFuncOnce(func([]js.Value) {
-		if inner := weakInner.Value(); inner != nil && !inner.imeMirror.virtualKeyboardEnabled() && inner.state.isActive {
+		if inner := weakInner.Value(); inner != nil &&
+			!inner.imeMirror.virtualKeyboardEnabled() &&
+			inner.state.isActive &&
+			!inner.anotherHostElementHasFocus() {
 			inner.suppressFocusStatusEvents = true
-			inner.imeMirror.focus()
+			inner.focusMirrorProgrammatically()
 			inner.suppressFocusStatusEvents = false
 		}
 	})

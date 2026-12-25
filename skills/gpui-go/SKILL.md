@@ -1,6 +1,6 @@
 ---
 name: gpui-go
-description: Builds, tests and debugs desktop UIs in Go with gpui-go (github.com/megascan/gpui-go), the Go port of Zed's GPUI. Covers entities and views, Render and div styling, uniform lists, actions, keymaps and focus, async tasks, handle release, and tests built on TestAppContext and VisualTestContext. Use it when code imports github.com/megascan/gpui-go or its platform or scheduler packages, when someone wants a native or GPU-accelerated Go desktop UI built with GPUI, and when Rust GPUI or Zed UI code is being ported to Go. Also use it for gpui-go errors, including leaked handles reported by go test ("collected without Release"), "cannot update X while it is already being updated", windows that never appear, actions or key bindings that never fire, OnClick missing from a div, and cgo or wgpu build failures on Linux.
+description: Builds, tests and debugs desktop UIs in Go with gpui-go (github.com/megascan/gpui-go), the Go port of Zed's GPUI. Covers entities and views, Render and div styling, built-in UI widget packages (textinput, slider, sticky, ui), uniform and variable-height lists, actions, keymaps and focus, async tasks, handle release, and tests built on TestAppContext and VisualTestContext. Use it when code imports github.com/megascan/gpui-go or its platform, scheduler, textinput, slider, sticky, or ui packages, when someone wants a native or GPU-accelerated Go desktop UI built with GPUI, and when Rust GPUI or Zed UI code is being ported to Go. Also use it for gpui-go errors, including leaked handles reported by go test ("collected without Release"), "cannot update X while it is already being updated", windows that never appear, actions or key bindings that never fire, OnClick missing from a div, and cgo or wgpu build failures on Linux.
 ---
 
 # gpui-go
@@ -140,7 +140,7 @@ Go-port-specific items come first:
 | Work keeps running after its view is gone | Neither the GC nor dropping the value stops `*Task` or `Subscription` | Store it and `Cancel`/`Unsubscribe` it in `Drop`, or `.Detach()` it on purpose. Init task fields with `scheduler.ReadyTask(struct{}{})`, because `Cancel` on a nil `*Task` panics |
 | `OnClick undefined (type *gpui.Div ...)` | `OnClick`, `Active`, `Tooltip`, `OnDrag` and `OverflowScroll` are `StatefulInteractive` methods | Call `.ID(...)` first. After it, `When` closures take and return `*gpui.Stateful[*gpui.Div]` |
 | `Hover(func(s *gpui.StyleRefinement) ...)` has no fluent methods, or a chain on it fails to compile | The callback gets a bare `*StyleRefinement`. A bound `Styled[*StyleRefinement]` returns `*StyleRefinement`, so you can't chain twice | `var st gpui.Styled[*gpui.StyleRefinement]; gpui.BindStyled(&st, s); st.Border2(); return st.BorderColor(c)` |
-| `OnAction(cx.Listener(...))` doesn't type-check | Element `OnAction` wants `func(A, *Window, *App)` by value, and `cx.Listener` yields `func(*A, ...)` | Use the 4-line `actionListener` adapter (references/actions-focus-events.md) |
+| `OnAction(cx.Listener(...))` doesn't type-check | Element `OnAction` wants `func(A, *Window, *App)` by value, and `cx.Listener` yields `func(*A, ...)` | Use `cx.ListenerValue` with a handler taking `A` by value (also fits `OnHover`'s `bool`; see references/actions-focus-events.md) |
 | Key binding does nothing | Missing key context, focus or registration | `KeyContext("X")` matching the binding's `gpui.Some("X")`, plus `TrackFocus(h)`, plus focus `h` once, plus `RegisterAction` in `init` |
 | `cannot update X while it is already being updated` | Re-entrant `Update`/`Read` of the same entity inside its own update | Use the `this *T` you were given, or `cx.Defer(...)` |
 | UI freezes | `time.Sleep`, `<-ch` or a mutex wait inside a foreground task | `Timer(d).Await(cx)`, `scheduler.Oneshot`, or `BackgroundExecutor().Spawn(...).Await(cx)` |
@@ -158,6 +158,7 @@ Read only what the task needs:
 
 - references/api-cheatsheet.md: entities, contexts, windows, globals, subscriptions, the "who releases what" table and leak-detection modes.
 - references/elements-styling.md: Div and its mixins, units, colors, text, conditional styling, components, uniform_list and list, img/svg/canvas, popovers, animation and tooltips.
+- references/ui-widgets.md: built-in Go-only UI widget packages (`textinput`, `slider`, `sticky`, and `ui`: `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, `VirtualGrid`), handle ownership, `Style` hooks, keyboard/ARIA behavior, and `Release()` rules.
 - references/actions-focus-events.md: actions (hand-written and actiongen), keymaps, key contexts, focus handles, mouse, keyboard, drag-and-drop, and the full todo-list example.
 - references/async-testing.md: tasks, timers, background work, debouncing, RunTest, VisualTestContext clicks and keystrokes, fake clock, and headless screenshots.
 - references/platforms.md: per-OS build requirements, backend selection, env vars, the web (wasm) build and known limits.
