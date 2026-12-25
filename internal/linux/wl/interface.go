@@ -26,7 +26,7 @@ type Interface struct {
 // Message describes one request or event. Signature holds the argument type codes
 // (i, u, f, s, o, n, a, h, with ? before a nullable argument) without the since prefix;
 // Types has one entry per argument code, the interface of object and new_id arguments
-// and nil for the rest.
+// and nil for the rest, and may be omitted when all entries are nil.
 type Message struct {
 	Name       string
 	Signature  string
@@ -51,8 +51,9 @@ type cInterface struct {
 }
 
 var (
-	tablesMu sync.Mutex
-	pinner   runtime.Pinner
+	tablesMu          sync.Mutex
+	pinner            runtime.Pinner
+	emptyMessageTypes **cInterface
 )
 
 // CSignature returns the signature string libwayland reads: the since version when it
@@ -98,18 +99,30 @@ func buildMessages(ms []Message) *cMessage {
 		m := &ms[k]
 		out[k].name = pinnedString(m.Name)
 		out[k].signature = pinnedString(m.CSignature())
-		if len(m.Types) > 0 {
-			types := make([]*cInterface, len(m.Types))
-			pinner.Pin(&types[0])
-			for j, t := range m.Types {
-				if t != nil {
-					types[j] = t.build()
-				}
-			}
-			out[k].types = &types[0]
+		n := max(len(m.Types), len(m.codes()))
+		if n == 0 {
+			out[k].types = pinnedEmptyTypes()
+			continue
 		}
+		types := make([]*cInterface, n)
+		pinner.Pin(&types[0])
+		for j, t := range m.Types {
+			if t != nil {
+				types[j] = t.build()
+			}
+		}
+		out[k].types = &types[0]
 	}
 	return &out[0]
+}
+
+func pinnedEmptyTypes() **cInterface {
+	if emptyMessageTypes == nil {
+		var zero *cInterface
+		pinner.Pin(&zero)
+		emptyMessageTypes = &zero
+	}
+	return emptyMessageTypes
 }
 
 func pinnedString(s string) *byte {
