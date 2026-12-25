@@ -1329,6 +1329,7 @@ func (c *wgpuRendererCore) recordFrame(scene *gpui.Scene, frameView gpu.TextureV
 	commands := encoder.Finish()
 	defer commands.Release()
 	submission := c.resources.queue.Submit(commands)
+	c.maybeShrinkInstanceData(instanceOffset)
 	return submission, nil
 }
 
@@ -1417,8 +1418,8 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 	if len(polyBytes.data) != 0 {
 		totalBound += c.instanceAllocationBound(polyBytes)
 	}
-	if totalBound > c.instanceDataCapacity && totalBound <= c.maxInstanceDataSize {
-		if err = c.growInstanceData(totalBound); err != nil {
+	if totalBound > c.instanceDataCapacity && c.instanceDataCapacity < c.maxInstanceDataSize {
+		if err = c.growInstanceData(min(totalBound, c.maxInstanceDataSize)); err != nil {
 			return
 		}
 		*instanceOffset = 0
@@ -1451,7 +1452,6 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 	if !c.usesTextureInstanceData && len(c.frameStaging) != 0 && c.resources.instanceData.storage != nil {
 		c.resources.queue.WriteBuffer(c.resources.instanceData.storage, 0, c.frameStaging)
 	}
-	c.maybeShrinkInstanceData(*instanceOffset)
 	return
 }
 
