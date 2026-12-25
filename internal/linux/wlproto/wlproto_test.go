@@ -201,6 +201,10 @@ func dispatch(t *testing.T, d *wl.Display) {
 	}
 }
 
+// TestWire_RoundTrip exercises wire encoding and event dispatch against a fake
+// Wayland server. Linux splits recvmsg reads at SCM_RIGHTS boundaries, so
+// fd-carrying events (such as wl_keyboard.keymap) are dispatched before
+// subsequent sends.
 func TestWire_RoundTrip(t *testing.T) {
 	d, s := newPair(t)
 	display := GetDisplay(d)
