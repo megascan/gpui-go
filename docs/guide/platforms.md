@@ -111,7 +111,7 @@ Serve `web/` over HTTP. Because the gallery uses path-based routes (`/prime-siev
 
 Three things differ from desktop:
 
-- `Run` returns instead of blocking, so `main` must not exit. End it with `select {}`, as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
+- `Application.Run` blocks on `GOOS=js` just like on desktop so standard apps stay alive for browser callbacks. `Application.RunEmbedded` returns `*ApplicationHandle` immediately, so embedders that use it must keep `main` alive (for example with `select {}`), as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
 
 ```go
 func main() {

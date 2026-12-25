@@ -27,7 +27,7 @@ var loadRuntime = sync.OnceValue(func() error {
 	if err := appkit.Load(); err != nil {
 		return err
 	}
-	lib, err := purego.Dlopen(libobjcPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	lib, err := purego.Dlopen(libobjcPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 	if err != nil {
 		return err
 	}
