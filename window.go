@@ -947,8 +947,9 @@ type tooltipBounds struct {
 }
 
 type tooltipRequest struct {
-	id      TooltipID
-	tooltip AnyTooltip
+	id            TooltipID
+	tooltip       AnyTooltip
+	triggerNodeID Option[a11y.NodeID]
 }
 
 func releaseTooltipRequests(requests []*tooltipRequest) {

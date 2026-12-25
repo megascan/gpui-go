@@ -964,3 +964,172 @@ func TestA11y_ImgReplacementNestsUnderImgNode(t *testing.T) {
 		}
 	})
 }
+
+func a11yTestFindNodeByID(update a11y.TreeUpdate, id a11y.NodeID) (a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if entry.ID == id {
+			return entry.Node, true
+		}
+	}
+	return a11y.Node{}, false
+}
+
+func TestA11y_ResolveAuthorIDRelationsForwardBackwardMissingAndDuplicate(t *testing.T) {
+	builder := a11yTestNewBuilder()
+
+	backID := a11y.NodeID(10)
+	backNode := a11y.NewNode(a11y.RoleLabel)
+	backNode.SetAuthorID("back-label")
+	a11yTestAssert(t, builder.push(backID, backNode))
+	builder.pop()
+
+	ctrlID := a11y.NodeID(20)
+	ctrlNode := a11y.NewNode(a11y.RoleTextInput)
+	a11yTestAssert(t, builder.push(ctrlID, ctrlNode))
+	builder.recordPendingRelations(a11yPendingRelations{
+		nodeID:       ctrlID,
+		labelledBy:   []SharedString{"back-label", "missing-id", "back-label"},
+		describedBy:  []SharedString{"fwd-desc", "dup-id"},
+		controls:     []SharedString{"fwd-panel"},
+		owns:         []SharedString{"fwd-menu"},
+		errorMessage: Some(SharedString("fwd-err")),
+	})
+	builder.pop()
+
+	fwdDescID := a11y.NodeID(30)
+	fwdDescNode := a11y.NewNode(a11y.RoleLabel)
+	fwdDescNode.SetAuthorID("fwd-desc")
+	a11yTestAssert(t, builder.push(fwdDescID, fwdDescNode))
+	builder.pop()
+
+	dupFirstID := a11y.NodeID(31)
+	dupFirstNode := a11y.NewNode(a11y.RoleLabel)
+	dupFirstNode.SetAuthorID("dup-id")
+	a11yTestAssert(t, builder.push(dupFirstID, dupFirstNode))
+	builder.pop()
+
+	dupSecondID := a11y.NodeID(32)
+	dupSecondNode := a11y.NewNode(a11y.RoleLabel)
+	dupSecondNode.SetAuthorID("dup-id")
+	a11yTestAssert(t, builder.push(dupSecondID, dupSecondNode))
+	builder.pop()
+
+	fwdPanelID := a11y.NodeID(40)
+	fwdPanelNode := a11y.NewNode(a11y.RoleGroup)
+	fwdPanelNode.SetAuthorID("fwd-panel")
+	a11yTestAssert(t, builder.push(fwdPanelID, fwdPanelNode))
+	builder.pop()
+
+	fwdMenuID := a11y.NodeID(50)
+	fwdMenuNode := a11y.NewNode(a11y.RoleMenu)
+	fwdMenuNode.SetAuthorID("fwd-menu")
+	a11yTestAssert(t, builder.push(fwdMenuID, fwdMenuNode))
+	builder.pop()
+
+	fwdErrID := a11y.NodeID(60)
+	fwdErrNode := a11y.NewNode(a11y.RoleAlert)
+	fwdErrNode.SetAuthorID("fwd-err")
+	a11yTestAssert(t, builder.push(fwdErrID, fwdErrNode))
+	builder.pop()
+
+	update := builder.finalize()
+	got, found := a11yTestFindNodeByID(update, ctrlID)
+	if !found {
+		t.Fatal("missing control node")
+	}
+	if !slices.Equal(got.LabelledBy(), []a11y.NodeID{backID}) {
+		t.Fatalf("LabelledBy = %v, want [%v]", got.LabelledBy(), backID)
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{fwdDescID, dupFirstID}) {
+		t.Fatalf("DescribedBy = %v, want [%v %v]", got.DescribedBy(), fwdDescID, dupFirstID)
+	}
+	if !slices.Equal(got.Controls(), []a11y.NodeID{fwdPanelID}) {
+		t.Fatalf("Controls = %v, want [%v]", got.Controls(), fwdPanelID)
+	}
+	if !slices.Equal(got.Owns(), []a11y.NodeID{fwdMenuID}) {
+		t.Fatalf("Owns = %v, want [%v]", got.Owns(), fwdMenuID)
+	}
+	if errID, ok := got.ErrorMessage(); !ok || errID != fwdErrID {
+		t.Fatalf("ErrorMessage = (%v, %v), want (%v, true)", errID, ok, fwdErrID)
+	}
+}
+
+func TestA11y_TooltipLinkAppendsAndDeduplicatesDescribedBy(t *testing.T) {
+	builder := a11yTestNewBuilder()
+
+	descID := a11y.NodeID(10)
+	descNode := a11y.NewNode(a11y.RoleLabel)
+	descNode.SetAuthorID("desc")
+	a11yTestAssert(t, builder.push(descID, descNode))
+	builder.pop()
+
+	triggerID := a11y.NodeID(20)
+	a11yTestAssert(t, builder.push(triggerID, a11y.NewNode(a11y.RoleButton)))
+	builder.recordPendingRelations(a11yPendingRelations{
+		nodeID:      triggerID,
+		describedBy: []SharedString{"desc"},
+	})
+	builder.pop()
+
+	tipID := a11y.NodeID(30)
+	a11yTestAssert(t, builder.push(tipID, a11y.NewNode(a11y.RoleTooltip)))
+	builder.pop()
+
+	builder.recordTooltipLink(triggerID, tipID)
+	builder.recordTooltipLink(triggerID, tipID)
+
+	update := builder.finalize()
+	got, found := a11yTestFindNodeByID(update, triggerID)
+	if !found {
+		t.Fatal("missing trigger node")
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{descID, tipID}) {
+		t.Fatalf("DescribedBy = %v, want [%v %v]", got.DescribedBy(), descID, tipID)
+	}
+}
+
+func TestA11y_RepairTreeUpdateStripsDanglingRelationIDs(t *testing.T) {
+	validID := a11y.NodeID(2)
+	missingID := a11y.NodeID(999)
+
+	src := a11y.NewNode(a11y.RoleButton)
+	src.SetDescribedBy([]a11y.NodeID{validID, missingID})
+	src.SetLabelledBy([]a11y.NodeID{missingID})
+	src.SetControls([]a11y.NodeID{missingID, validID})
+	src.SetOwns([]a11y.NodeID{missingID})
+	src.SetErrorMessage(missingID)
+
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetChildren([]a11y.NodeID{1, validID})
+
+	repaired := repairTreeUpdate(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: rootNodeID, Node: root},
+			{ID: 1, Node: src},
+			{ID: validID, Node: a11y.NewNode(a11y.RoleLabel)},
+		},
+		Tree:   Some(a11y.NewTree(rootNodeID)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}, nil)
+
+	got, found := a11yTestFindNodeByID(repaired, 1)
+	if !found {
+		t.Fatal("missing source node")
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{validID}) {
+		t.Fatalf("DescribedBy = %v, want [%v]", got.DescribedBy(), validID)
+	}
+	if len(got.LabelledBy()) != 0 {
+		t.Fatalf("LabelledBy = %v, want empty", got.LabelledBy())
+	}
+	if !slices.Equal(got.Controls(), []a11y.NodeID{validID}) {
+		t.Fatalf("Controls = %v, want [%v]", got.Controls(), validID)
+	}
+	if len(got.Owns()) != 0 {
+		t.Fatalf("Owns = %v, want empty", got.Owns())
+	}
+	if errID, ok := got.ErrorMessage(); ok {
+		t.Fatalf("ErrorMessage = (%v, true), want cleared", errID)
+	}
+}

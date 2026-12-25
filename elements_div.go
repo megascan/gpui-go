@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -528,6 +529,36 @@ func (i *Interactivity) BlockMouseExceptScroll() {
 // AriaReadOnly sets the accessible read-only state.
 func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.aria.readOnly = Some(readOnly)
+}
+
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
+	i.aria.describedBy = slices.Clone(ids)
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (i *Interactivity) AriaLabelledBy(ids ...SharedString) {
+	i.aria.labelledBy = slices.Clone(ids)
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (i *Interactivity) AriaControls(ids ...SharedString) {
+	i.aria.controls = slices.Clone(ids)
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (i *Interactivity) AriaOwns(ids ...SharedString) {
+	i.aria.owns = slices.Clone(ids)
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (i *Interactivity) AriaErrorMessage(id SharedString) {
+	i.aria.errorMessage = Some(id)
+}
+
+// HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
+func (i *Interactivity) HasAriaKeyshortcuts() bool {
+	return i.aria.keyshortcuts.IsSome()
 }
 
 func (i *Interactivity) hasPinchListeners() bool {
@@ -1081,6 +1112,36 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaDescribedBy(ids...)
+	return m.self
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaLabelledBy(ids...)
+	return m.self
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().AriaControls(ids...)
+	return m.self
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (m *StatefulInteractive[S]) AriaOwns(ids ...SharedString) S {
+	m.self.Interactivity().AriaOwns(ids...)
+	return m.self
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().AriaErrorMessage(id)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1415,6 +1476,30 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	describedBy      []SharedString
+	labelledBy       []SharedString
+	controls         []SharedString
+	owns             []SharedString
+	errorMessage     Option[SharedString]
+}
+
+func (a *ariaProperties) hasRelations() bool {
+	return len(a.describedBy) > 0 ||
+		len(a.labelledBy) > 0 ||
+		len(a.controls) > 0 ||
+		len(a.owns) > 0 ||
+		a.errorMessage.IsSome()
+}
+
+func (a *ariaProperties) pendingRelations(nodeID a11y.NodeID) a11yPendingRelations {
+	return a11yPendingRelations{
+		nodeID:       nodeID,
+		describedBy:  a.describedBy,
+		labelledBy:   a.labelledBy,
+		controls:     a.controls,
+		owns:         a.owns,
+		errorMessage: a.errorMessage,
+	}
 }
 
 // Interactivity powers the general-purpose interactivity of the Div element.
