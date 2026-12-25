@@ -22,7 +22,6 @@ type parkedSender struct {
 // and the channel closes when the last sender is closed.
 type ChanSender[T any] struct {
 	s      *chanState[T]
-	mu     sync.Mutex
 	closed bool
 }
 
@@ -95,29 +94,26 @@ func wakeAll(ws []Waker) {
 
 // Clone returns a new sending handle for the same channel.
 func (tx *ChanSender[T]) Clone() *ChanSender[T] {
-	tx.mu.Lock()
-	closed := tx.closed
-	tx.mu.Unlock()
-	if closed {
+	s := tx.s
+	s.mu.Lock()
+	if tx.closed {
+		s.mu.Unlock()
 		panic("scheduler: ChanSender used after Close")
 	}
-	tx.s.mu.Lock()
-	tx.s.senders++
-	tx.s.mu.Unlock()
-	return &ChanSender[T]{s: tx.s}
+	s.senders++
+	s.mu.Unlock()
+	return &ChanSender[T]{s: s}
 }
 
 // Close drops this sender. It is idempotent.
 func (tx *ChanSender[T]) Close() {
-	tx.mu.Lock()
+	s := tx.s
+	s.mu.Lock()
 	if tx.closed {
-		tx.mu.Unlock()
+		s.mu.Unlock()
 		return
 	}
 	tx.closed = true
-	tx.mu.Unlock()
-	s := tx.s
-	s.mu.Lock()
 	s.senders--
 	var w Waker
 	if s.senders == 0 {
@@ -135,35 +131,30 @@ func (tx *ChanSender[T]) IsClosed() bool {
 	return tx.s.receiverClosed
 }
 
-func (tx *ChanSender[T]) checkOpen() {
-	tx.mu.Lock()
-	closed := tx.closed
-	tx.mu.Unlock()
-	if closed {
-		panic("scheduler: ChanSender used after Close")
-	}
-}
-
 // TrySend queues v without parking. It returns ErrClosed if the receiver is gone and ErrFull if
 // a bounded channel is full.
 func (tx *ChanSender[T]) TrySend(v T) error {
-	tx.checkOpen()
-	return tx.trySend(v)
+	s := tx.s
+	s.mu.Lock()
+	if tx.closed {
+		s.mu.Unlock()
+		panic("scheduler: ChanSender used after Close")
+	}
+	return tx.trySendLocked(v)
 }
 
 func (tx *ChanSender[T]) trySendIfOpen(v T) error {
-	tx.mu.Lock()
-	closed := tx.closed
-	tx.mu.Unlock()
-	if closed {
-		return ErrClosed
-	}
-	return tx.trySend(v)
-}
-
-func (tx *ChanSender[T]) trySend(v T) error {
 	s := tx.s
 	s.mu.Lock()
+	if tx.closed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	return tx.trySendLocked(v)
+}
+
+func (tx *ChanSender[T]) trySendLocked(v T) error {
+	s := tx.s
 	if s.receiverClosed {
 		s.mu.Unlock()
 		return ErrClosed
@@ -202,7 +193,7 @@ func (f *sendFuture[T]) Poll(cx *Context) (error, bool) {
 		clone := cx.Waker().Clone()
 		s := f.tx.s
 		s.mu.Lock()
-		if !s.receiverClosed && s.lenLocked() >= s.capacity {
+		if !f.tx.closed && !s.receiverClosed && s.lenLocked() >= s.capacity {
 			if f.parked == nil {
 				f.parked = &parkedSender{}
 			}

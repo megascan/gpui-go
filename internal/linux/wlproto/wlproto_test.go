@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/linux/wl"
@@ -409,42 +410,98 @@ func TestWire_InertAfterDestroy(t *testing.T) {
 	s.expect(1, 0, new(wire).u32(4))
 }
 
-func TestWire_WaylandDebugClient(t *testing.T) {
-	if os.Getenv("GPUI_WL_DEBUG_HELPER") == "1" {
+func loadTestPtr(p uintptr) uintptr {
+	return *(*uintptr)(*(*unsafe.Pointer)(unsafe.Pointer(&p)))
+}
+
+func TestTables_MessageTypesNonNull(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("layout checks are written for 64-bit targets")
+	}
+	seen := make(map[*wl.Interface]bool)
+	var queue []*wl.Interface
+	enqueue := func(iface *wl.Interface) {
+		if iface != nil && !seen[iface] {
+			seen[iface] = true
+			queue = append(queue, iface)
+		}
+	}
+	for _, iface := range coreInterfaces {
+		enqueue(iface)
+	}
+	for _, iface := range []*wl.Interface{
+		XdgWmBaseInterface, XdgToplevelInterface, XdgPopupInterface, ZxdgToplevelDecorationV1Interface,
+		XdgActivationV1Interface, XdgWmDialogV1Interface, XdgSystemBellV1Interface,
+		WpFractionalScaleManagerV1Interface, WpViewporterInterface, WpCursorShapeManagerV1Interface,
+		ZwpTextInputManagerV3Interface, ZwpPrimarySelectionDeviceManagerV1Interface,
+		ZwpPointerGesturesV1Interface, ZwpLinuxDmabufV1Interface, ZwpLinuxDmabufFeedbackV1Interface,
+		ZwlrLayerShellV1Interface, ZwlrLayerSurfaceV1Interface, OrgKdeKwinBlurManagerInterface,
+		ExtBackgroundEffectManagerV1Interface, ZwpTabletToolV2Interface,
+	} {
+		enqueue(iface)
+	}
+	for len(queue) > 0 {
+		iface := queue[0]
+		queue = queue[1:]
+		addr := iface.C()
+		checkGroup := func(kind string, msgs []wl.Message, cMsgs uintptr) {
+			for k, m := range msgs {
+				for _, ty := range m.Types {
+					enqueue(ty)
+				}
+				if !strings.ContainsAny(m.Signature, "on") {
+					continue
+				}
+				typesPtr := loadTestPtr(cMsgs + uintptr(k)*24 + 16)
+				if typesPtr == 0 {
+					t.Errorf("%s %s %s (%q) has null cMessage.types", iface.Name, kind, m.Name, m.Signature)
+				}
+			}
+		}
+		checkGroup("request", iface.Methods, loadTestPtr(addr+16))
+		checkGroup("event", iface.Events, loadTestPtr(addr+32))
+	}
+}
+
+func TestWaylandDebug_ClientNoCrash(t *testing.T) {
+	if os.Getenv("GPUI_TEST_WL_DEBUG_SUBPROCESS") == "1" {
 		d, s := newPair(t)
 		display := GetDisplay(d)
 		reg := display.GetRegistry()
 		flush(t, d)
 		s.expect(1, 1, new(wire).u32(2))
 
-		compositor := Bind[WlCompositor](reg, 1, WlCompositorInterface, 4)
+		s.send(2, 0, new(wire).u32(7).str("wl_seat").u32(9))
+		dispatch(t, d)
+
+		seat := Bind[WlSeat](reg, 7, WlSeatInterface, 5)
 		flush(t, d)
-		s.expect(2, 0, new(wire).u32(1).str("wl_compositor").u32(4).u32(3))
-		if compositor == nil || compositor.ID() != 3 {
-			t.Fatalf("compositor = %v", compositor)
+		s.expect(2, 0, new(wire).u32(7).str("wl_seat").u32(5).u32(3))
+		if seat == nil || seat.ID() != 3 || seat.Version() != 5 {
+			t.Fatalf("seat = %v", seat)
 		}
 
-		display.Sync()
-		flush(t, d)
-		s.expect(1, 0, new(wire).u32(4))
+		s.send(1, 0, new(wire).u32(3).u32(1).str("debug error"))
+		_, err := d.Dispatch()
+		var perr *wl.ProtocolError
+		if !errors.As(err, &perr) || perr.Code != 1 || perr.Interface != "wl_seat" || perr.ID != 3 {
+			t.Fatalf("protocol error = %v", err)
+		}
 		return
 	}
 	if err := wl.Load(); err != nil {
 		t.Skipf("libwayland-client not available: %v", err)
 	}
-	exe, err := os.Executable()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWaylandDebug_ClientNoCrash$", "-test.v")
+	cmd.Env = append(os.Environ(), "WAYLAND_DEBUG=client", "GPUI_TEST_WL_DEBUG_SUBPROCESS=1")
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("WAYLAND_DEBUG=client subprocess failed: %v\n%s", err, out)
 	}
-	cmd := exec.Command(exe, "-test.run=^TestWire_WaylandDebugClient$")
-	cmd.Env = append(os.Environ(), "WAYLAND_DEBUG=client", "GPUI_WL_DEBUG_HELPER=1")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("WAYLAND_DEBUG=client subprocess failed: %v\nstdout:\n%s\nstderr:\n%s", err, out, stderr.String())
+	if !strings.Contains(string(out), "wl_registry@2.bind(") {
+		t.Fatalf("expected WAYLAND_DEBUG=client output for wl_registry.bind, got:\n%s", out)
 	}
-	if !strings.Contains(stderr.String(), "wl_registry") || !strings.Contains(stderr.String(), ".bind(") {
-		t.Fatalf("expected wl_registry bind debug output on stderr, got:\n%s", stderr.String())
+	if !strings.Contains(string(out), "wl_display@1.error(") {
+		t.Fatalf("expected WAYLAND_DEBUG=client output for wl_display.error, got:\n%s", out)
 	}
 }

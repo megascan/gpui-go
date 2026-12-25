@@ -271,42 +271,64 @@ func TestEventQueue_DestroyAfterDisconnectIsNoop(t *testing.T) {
 	}
 }
 
-func TestBuildMessages_NonNullTypes(t *testing.T) {
-	other := &Interface{Name: "test_other", Version: 1}
+func TestBuildMessages_TypesPopulated(t *testing.T) {
+	target := &Interface{Name: "test_target", Version: 1}
 	iface := &Interface{
 		Name:    "test_types",
-		Version: 1,
+		Version: 2,
 		Methods: []Message{
-			{Name: "empty", Signature: "", Since: 1},
+			{Name: "no_args", Signature: "", Since: 1},
 			{Name: "bind", Signature: "usun", Since: 1},
-			{Name: "short", Signature: "oo", Since: 1, Types: []*Interface{other}},
+			{Name: "short_types", Signature: "?osun", Since: 2, Types: []*Interface{target}},
+		},
+		Events: []Message{
+			{Name: "error", Signature: "ous", Since: 1},
 		},
 	}
-	addr := iface.C()
-	msgs := loadPtr(addr + 16)
-	for k, wantLen := range []int{1, 4, 2} {
-		m := msgs + uintptr(k)*24
-		types := loadPtr(m + 16)
-		if types == 0 {
-			t.Fatalf("message %d has null types pointer", k)
-		}
-		for j := 0; j < wantLen; j++ {
-			got := loadPtr(types + uintptr(j)*8)
-			if k == 2 && j == 0 {
-				if got == 0 || goString(loadPtr(got)) != "test_other" {
-					t.Fatalf("message %d arg %d = %#x, want test_other", k, j, got)
-				}
-			} else if got != 0 {
-				t.Fatalf("message %d arg %d = %#x, want 0", k, j, got)
-			}
+	iface.C()
+	c := iface.c
+	if c == nil {
+		t.Fatal("cInterface is nil")
+	}
+	methods := unsafe.Slice(c.methods, c.methodCount)
+
+	if methods[0].types == nil {
+		t.Fatal("zero-arg message has nil types")
+	}
+	if *methods[0].types != nil {
+		t.Fatalf("zero-arg sentinel entry = %v, want nil", *methods[0].types)
+	}
+
+	if methods[1].types == nil {
+		t.Fatal("empty-Types message has nil types")
+	}
+	for j, entry := range unsafe.Slice(methods[1].types, 4) {
+		if entry != nil {
+			t.Fatalf("bind types[%d] = %v, want nil", j, entry)
 		}
 	}
-	desc := DescribeC(addr)
-	if strings.Contains(desc, "<null-types>") {
-		t.Fatalf("unexpected <null-types> in:\n%s", desc)
+
+	if methods[2].types == nil {
+		t.Fatal("short-Types message has nil types")
 	}
-	if !strings.Contains(desc, `request bind "usun" 3:<nil>`) || !strings.Contains(desc, `request short "oo" 0:test_other 1:<nil>`) {
-		t.Fatalf("unexpected description:\n%s", desc)
+	shortTypes := unsafe.Slice(methods[2].types, 4)
+	if shortTypes[0] != target.c || shortTypes[0] == nil {
+		t.Fatalf("short_types types[0] = %v, want %v", shortTypes[0], target.c)
+	}
+	for j := 1; j < 4; j++ {
+		if shortTypes[j] != nil {
+			t.Fatalf("short_types types[%d] = %v, want nil", j, shortTypes[j])
+		}
+	}
+
+	events := unsafe.Slice(c.events, c.eventCount)
+	if events[0].types == nil {
+		t.Fatal("event with empty Types has nil types")
+	}
+	for j, entry := range unsafe.Slice(events[0].types, 3) {
+		if entry != nil {
+			t.Fatalf("error types[%d] = %v, want nil", j, entry)
+		}
 	}
 }
 
