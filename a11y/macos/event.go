@@ -3,15 +3,14 @@
 package macos
 
 import (
-	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/a11y/consumer"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 )
 
 const (
-	nsAccessibilityPriorityLow    objc.NSInteger = 10
-	nsAccessibilityPriorityMedium objc.NSInteger = 50
-	nsAccessibilityPriorityHigh   objc.NSInteger = 90
+	nsAccessibilityPriorityLow    objc.NSInteger = announcementPriorityLow
+	nsAccessibilityPriorityMedium objc.NSInteger = announcementPriorityMedium
+	nsAccessibilityPriorityHigh   objc.NSInteger = announcementPriorityHigh
 )
 
 type queuedEvent interface {
@@ -30,18 +29,6 @@ type queuedEventNodeDestroyed struct {
 type queuedEventAnnouncement struct {
 	text     string
 	priority objc.NSInteger
-}
-
-func liveRegionAnnouncement(node *consumer.Node) (queuedEvent, bool) {
-	text, ok := node.LiveRegionText()
-	if !ok || text == "" {
-		return nil, false
-	}
-	priority := nsAccessibilityPriorityMedium
-	if node.Live() == a11y.LiveAssertive {
-		priority = nsAccessibilityPriorityHigh
-	}
-	return queuedEventAnnouncement{text: text, priority: priority}, true
 }
 
 func (e queuedEventGeneric) raise(context *Context) {
@@ -100,17 +87,29 @@ func focusEvent(nodeID consumer.NodeID) queuedEvent {
 }
 
 type eventGenerator struct {
-	context             *Context
-	events              []queuedEvent
-	textChanged         map[consumer.NodeID]struct{}
-	selectedRowsChanged map[consumer.NodeID]struct{}
+	context *Context
+	diff    *eventDiffGenerator
+	events  []queuedEvent
 }
 
 func newEventGenerator(context *Context) *eventGenerator {
 	return &eventGenerator{
-		context:             context,
-		textChanged:         map[consumer.NodeID]struct{}{},
-		selectedRowsChanged: map[consumer.NodeID]struct{}{},
+		context: context,
+		diff:    newEventDiffGenerator(),
+	}
+}
+
+func (g *eventGenerator) syncEvents() {
+	g.events = make([]queuedEvent, len(g.diff.events))
+	for i, ev := range g.diff.events {
+		switch ev.kind {
+		case diffEventGeneric:
+			g.events[i] = queuedEventGeneric{nodeID: ev.nodeID, notification: ev.notification}
+		case diffEventNodeDestroyed:
+			g.events[i] = queuedEventNodeDestroyed{nodeID: ev.nodeID}
+		case diffEventAnnouncement:
+			g.events[i] = queuedEventAnnouncement{text: ev.text, priority: objc.NSInteger(ev.priority)}
+		}
 	}
 }
 
@@ -118,150 +117,22 @@ func (g *eventGenerator) intoResult() *QueuedEvents {
 	return newQueuedEvents(g.context, g.events)
 }
 
-func (g *eventGenerator) removeSubtree(node *consumer.Node) {
-	toRemove := []consumer.Node{*node}
-	for len(toRemove) > 0 {
-		node := toRemove[0]
-		toRemove = toRemove[1:]
-		for child := range node.FilteredChildren(filter).All() {
-			toRemove = append(toRemove, child)
-		}
-		g.events = append(g.events, queuedEventNodeDestroyed{nodeID: node.ID()})
-	}
-}
-
-func (g *eventGenerator) insertTextChangeIfNeededParent(node consumer.Node) {
-	if !node.SupportsTextRanges() {
-		return
-	}
-	id := node.ID()
-	if _, ok := g.textChanged[id]; ok {
-		return
-	}
-	g.events = append([]queuedEvent{queuedEventGeneric{nodeID: id, notification: "NSAccessibilityValueChangedNotification"}}, g.events...)
-	g.textChanged[id] = struct{}{}
-}
-
-func (g *eventGenerator) insertTextChangeIfNeeded(node *consumer.Node) {
-	if node.Role() != a11y.RoleTextRun {
-		return
-	}
-	if parent, ok := node.FilteredParent(filter); ok {
-		g.insertTextChangeIfNeededParent(parent)
-	}
-}
-
-func (g *eventGenerator) enqueueSelectedRowsChangeIfNeededParent(node consumer.Node) {
-	id := node.ID()
-	if _, ok := g.selectedRowsChanged[id]; ok {
-		return
-	}
-	g.events = append(g.events, queuedEventGeneric{nodeID: id, notification: "NSAccessibilitySelectedRowsChangedNotification"})
-	g.selectedRowsChanged[id] = struct{}{}
-}
-
-func (g *eventGenerator) enqueueSelectedRowsChangeIfNeeded(node *consumer.Node) {
-	if !(nodeWrapper{node}).isItemLike() {
-		return
-	}
-	if container, ok := node.SelectionContainer(filter); ok {
-		g.enqueueSelectedRowsChangeIfNeededParent(container)
-	}
-}
-
 func (g *eventGenerator) NodeAdded(node *consumer.Node) {
-	g.insertTextChangeIfNeeded(node)
-	if filter(node) != consumer.FilterResultInclude {
-		return
-	}
-	if selected, ok := node.IsSelected(); ok && selected {
-		g.enqueueSelectedRowsChangeIfNeeded(node)
-	}
-	if node.Live() != a11y.LiveOff {
-		if event, ok := liveRegionAnnouncement(node); ok {
-			g.events = append(g.events, event)
-		}
-	}
-}
-
-func selectedOpt(node *consumer.Node) (bool, bool) {
-	return node.IsSelected()
+	g.diff.NodeAdded(node)
+	g.syncEvents()
 }
 
 func (g *eventGenerator) NodeUpdated(oldNode, newNode *consumer.Node) {
-	oldRaw, oldRawOK := oldNode.RawValue()
-	newRaw, newRawOK := newNode.RawValue()
-	if oldRaw != newRaw || oldRawOK != newRawOK {
-		g.insertTextChangeIfNeeded(newNode)
-	}
-	oldFilterResult := filter(oldNode)
-	newFilterResult := filter(newNode)
-	if newFilterResult != consumer.FilterResultInclude {
-		if oldSelected, ok := oldNode.IsSelected(); oldFilterResult == consumer.FilterResultInclude && ok && oldSelected {
-			g.enqueueSelectedRowsChangeIfNeeded(oldNode)
-		}
-		if newFilterResult == consumer.FilterResultExcludeSubtree {
-			g.removeSubtree(oldNode)
-		} else {
-			g.events = append(g.events, queuedEventNodeDestroyed{nodeID: newNode.ID()})
-		}
-		return
-	}
-	nodeID := newNode.ID()
-	oldWrapper := nodeWrapper{oldNode}
-	newWrapper := nodeWrapper{newNode}
-	oldTitle, oldTitleOK := oldWrapper.title()
-	newTitle, newTitleOK := newWrapper.title()
-	if oldTitle != newTitle || oldTitleOK != newTitleOK {
-		g.events = append(g.events, queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilityTitleChangedNotification"})
-	}
-	newValue := newWrapper.value()
-	if oldWrapper.value() != newValue {
-		event := queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilityValueChangedNotification"}
-		if !newNode.IsFocused() && newValue.kind == valueBool {
-			g.events = append([]queuedEvent{event}, g.events...)
-		} else {
-			g.events = append(g.events, event)
-		}
-	}
-	if oldWrapper.supportsTextRanges() && newWrapper.supportsTextRanges() {
-		oldSel, oldSelOK := oldWrapper.rawTextSelection()
-		newSel, newSelOK := newWrapper.rawTextSelection()
-		if oldSel != newSel || oldSelOK != newSelOK {
-			g.events = append(g.events, queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilitySelectedTextChangedNotification"})
-		}
-	}
-	newLiveText, newLiveTextOK := newNode.LiveRegionText()
-	oldLiveText, oldLiveTextOK := oldNode.LiveRegionText()
-	if newLiveTextOK && newNode.Live() != a11y.LiveOff &&
-		(newLiveText != oldLiveText || newLiveTextOK != oldLiveTextOK ||
-			newNode.Live() != oldNode.Live() ||
-			oldFilterResult != consumer.FilterResultInclude) {
-		if event, ok := liveRegionAnnouncement(newNode); ok {
-			g.events = append(g.events, event)
-		}
-	}
-	newSelected, newSelectedOK := selectedOpt(newNode)
-	oldSelected, oldSelectedOK := selectedOpt(oldNode)
-	if newSelected != oldSelected || newSelectedOK != oldSelectedOK ||
-		(oldFilterResult != consumer.FilterResultInclude && newSelectedOK && newSelected) {
-		g.enqueueSelectedRowsChangeIfNeeded(newNode)
-	}
+	g.diff.NodeUpdated(oldNode, newNode)
+	g.syncEvents()
 }
 
-func (g *eventGenerator) FocusMoved(_, newNode *consumer.Node) {
-	if newNode != nil {
-		if filter(newNode) != consumer.FilterResultInclude {
-			return
-		}
-		g.events = append(g.events, focusEvent(newNode.ID()))
-	}
+func (g *eventGenerator) FocusMoved(oldNode, newNode *consumer.Node) {
+	g.diff.FocusMoved(oldNode, newNode)
+	g.syncEvents()
 }
 
 func (g *eventGenerator) NodeRemoved(node *consumer.Node) {
-	g.insertTextChangeIfNeeded(node)
-	if selected, ok := node.IsSelected(); ok && selected {
-		g.enqueueSelectedRowsChangeIfNeeded(node)
-	}
-	g.events = append(g.events, queuedEventNodeDestroyed{nodeID: node.ID()})
+	g.diff.NodeRemoved(node)
+	g.syncEvents()
 }

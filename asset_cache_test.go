@@ -303,6 +303,78 @@ func TestAssetCache_EvictionAfterWorkerCompletionDoesNotPublishIntoReplacement(t
 	})
 }
 
+func TestAssetCache_ClearEvictsLoadedAndCancelsInFlightLoads(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		app := tc.Cx()
+		view, cx := app.AddWindowView(func(*Window, *Context[windowTestEmptyView]) *windowTestEmptyView {
+			return &windowTestEmptyView{}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var loadedImg *RenderImage
+		cx.Update(func(window *Window, app *App) {
+			_, _ = app.FetchAsset[evictImageAsset](1)
+		})
+		cx.RunUntilParked()
+		cx.Update(func(window *Window, app *App) {
+			result, ok := app.FetchAsset[evictImageAsset](1)
+			if !ok || result.Value == nil {
+				t.Fatal("expected render image asset to load")
+			}
+			loadedImg = result.Value
+			bytes, _ := loadedImg.AsBytes(0)
+			_, _, err := window.spriteAtlas.GetOrInsertWith(AtlasKeyFromImage(RenderImageParams{ImageID: loadedImg.ID}), func() (Size[DevicePixels], []byte, bool, error) {
+				return Size[DevicePixels]{Width: 1, Height: 1}, bytes, true, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app.loadingAssets.endFrame(window.handle.WindowID(), app)
+		})
+
+		sender, receiver := scheduler.Oneshot[testLoadResult]()
+		inFlight := newTestAssetSource(77, receiver)
+		if _, ok := fetchTestAsset(app, inFlight); ok {
+			t.Fatal("in-flight asset ready before send")
+		}
+		cx.RunUntilParked()
+
+		app.Update(func(cx *App) {
+			cx.loadingAssets.clear(cx)
+			if len(cx.loadingAssets.entries) != 0 {
+				t.Fatalf("entries = %d, want 0", len(cx.loadingAssets.entries))
+			}
+			if cx.loadingAssets.order.Len() != 0 {
+				t.Fatalf("order len = %d, want 0", cx.loadingAssets.order.Len())
+			}
+			if cx.loadingAssets.bytes != 0 {
+				t.Fatalf("bytes = %d, want 0", cx.loadingAssets.bytes)
+			}
+			if len(cx.loadingAssets.windowFrames) != 0 {
+				t.Fatalf("windowFrames = %d, want 0", len(cx.loadingAssets.windowFrames))
+			}
+		})
+		cx.RunUntilParked()
+
+		if err := sender.Send(okLoad(99)); err == nil {
+			t.Fatal("expected cancelled in-flight load to close its receiver")
+		}
+		cx.RunUntilParked()
+		if n := inFlight.completionCount.Load(); n != 0 {
+			t.Fatalf("in-flight completion count after clear = %d, want 0", n)
+		}
+		cx.Update(func(window *Window, app *App) {
+			if app.HasAsset[testAsset](inFlight) {
+				t.Fatal("cleared in-flight asset re-entered cache")
+			}
+			if window.HasImageAtlasEntry(loadedImg) {
+				t.Fatal("cleared render image still holds its atlas tile")
+			}
+		})
+	})
+}
+
 func fetchTestAsset(cx *TestAppContext, source testAssetSource) (testLoadResult, bool) {
 	type fetched struct {
 		result testLoadResult
