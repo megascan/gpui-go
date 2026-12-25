@@ -666,7 +666,7 @@ Every program under `gpui/examples`, plus the web and iOS example crates. Linux 
 | `gpui/examples/view_example/` | 1090 | `examples/view_example` | 5 files, contains tests | done |
 | `gpui/examples/example_support/fonts.rs` | 44 | `examples/internal/support` | shared helper, not a program | done |
 | `gpui_web/examples/hello_web/` | 883 | `examples/web_hello_web` | GOOS=js; 5 Rust files plus html and js test drivers | done |
-| `gpui_ios/examples/ios.rs` | 64 | `examples/ios_ios` | GOOS=ios; Xcode wrapper in `gpui_ios/examples/ios/` | todo |
+| `gpui_ios/examples/ios.rs` | 64 | `examples/ios_ios` | GOOS=ios; Xcode wrapper in `examples/ios_ios/build-simulator.sh`; simulator verification is an owner check | done |
 
 47 example programs in `gpui/examples`.
 
