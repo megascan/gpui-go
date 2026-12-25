@@ -44,17 +44,17 @@ func loadDisplay() error {
 			displayErr = err
 			return
 		}
-		cgLib, err := purego.Dlopen(cg.CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cgLib, err := purego.Dlopen(cg.CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			displayErr = fmt.Errorf("macos: open %s: %w", cg.CoreGraphicsPath, err)
 			return
 		}
-		asLib, err := purego.Dlopen(applicationServicesPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		asLib, err := purego.Dlopen(applicationServicesPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			displayErr = fmt.Errorf("macos: open %s: %w", applicationServicesPath, err)
 			return
 		}
-		cfLib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cfLib, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			displayErr = fmt.Errorf("macos: open %s: %w", cf.CoreFoundationPath, err)
 			return
