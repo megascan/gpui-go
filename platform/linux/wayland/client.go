@@ -274,6 +274,7 @@ type WaylandClientState struct {
 	wlPointer              *wlproto.WlPointer
 	pinchGesture           *wlproto.ZwpPointerGesturePinchV1
 	pinchScale             float32
+	pinchRotated           bool
 	wlKeyboard             *wlproto.WlKeyboard
 	cursorShapeDevice      *wlproto.WpCursorShapeDeviceV1
 	dataDevice             *wlproto.WlDataDevice
@@ -306,6 +307,8 @@ type WaylandClientState struct {
 	scrollEventReceived    bool
 	enterToken             bool
 	buttonPressed          gpui.Option[gpui.MouseButton]
+	pressedButtons         gpui.MouseButtons
+	pendingMotion          pendingPointerMotion
 	mouseFocusedWindow     gpui.Option[WaylandWindowStatePtr]
 	keyboardFocusedWindow  gpui.Option[WaylandWindowStatePtr]
 	loopHandle             *common.LoopHandle
@@ -324,6 +327,7 @@ type WaylandClientState struct {
 	xdpSource              *dbus.XDPEventSource
 	xdpSender              *common.ChannelSender[dbus.Event]
 	windowIdentifiers      map[ObjectID]*waylandWindowIdentifier
+	retryTimers            map[ObjectID]common.RegistrationToken
 }
 
 type fileDragDataOffer interface {
@@ -584,16 +588,24 @@ func (p WaylandClientStatePtr) DispatchScheduledFrames() {
 // immediate retry would spin against the frame-rate throttle that deferred the draw.
 func (p WaylandClientStatePtr) ScheduleFrameRetry(surfaceID ObjectID, interval time.Duration) {
 	state := p.GetClient()
-	state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
+	if state.retryTimers == nil {
+		state.retryTimers = map[ObjectID]common.RegistrationToken{}
+	} else if prev, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(prev)
+		delete(state.retryTimers, surfaceID)
+	}
+	token := state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
 		client, ok := p.TryGetClient()
 		if !ok {
 			return common.TimeoutActionDrop()
 		}
+		delete(client.retryTimers, surfaceID)
 		if window, ok := getWindow(client, surfaceID); ok {
 			window.RetryTimerFired(deadline)
 		}
 		return common.TimeoutActionDrop()
 	})
+	state.retryTimers[surfaceID] = token
 }
 
 // GetSerial returns the latest serial of kind.
@@ -732,6 +744,10 @@ func (p WaylandClientStatePtr) DropWindow(surfaceID ObjectID) {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
 	delete(state.windows, surfaceID)
+	if token, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(token)
+		delete(state.retryTimers, surfaceID)
+	}
 	if identifier, ok := state.windowIdentifiers[surfaceID]; ok {
 		identifier.Destroy()
 		delete(state.windowIdentifiers, surfaceID)
@@ -1084,7 +1100,9 @@ func Attach(handle *common.LoopHandle, linuxCommon *common.LinuxCommon, environm
 		slog.Error(fmt.Sprintf("failed to receive initial Wayland state: %v", err))
 	}
 
-	token, err = handle.InsertEventSource(newWaylandSource(conn))
+	ws := newWaylandSource(conn)
+	ws.onFlush = pointer.flushPendingMotion
+	token, err = handle.InsertEventSource(ws)
 	if err := client.registerSource(token, err, "failed to register Wayland connection source"); err != nil {
 		client.Close()
 		return nil, err
@@ -1816,6 +1834,7 @@ type waylandSource struct {
 	display     *wl.Display
 	readPending bool
 	storedError error
+	onFlush     func()
 }
 
 func newWaylandSource(display *wl.Display) *waylandSource {
@@ -1868,6 +1887,9 @@ func (s *waylandSource) ProcessEvents(common.Readiness) (common.PostAction, erro
 	for {
 		n, err := s.display.DispatchPending()
 		if err != nil {
+			if s.onFlush != nil {
+				s.onFlush()
+			}
 			var protocolError *wl.ProtocolError
 			if errors.As(err, &protocolError) {
 				slog.Error(fmt.Sprintf("Protocol error received on display: %v", err))
@@ -1882,6 +1904,9 @@ func (s *waylandSource) ProcessEvents(common.Readiness) (common.PostAction, erro
 		if n == 0 {
 			break
 		}
+	}
+	if s.onFlush != nil {
+		s.onFlush()
 	}
 	if err := s.flush(); err != nil {
 		return common.PostActionContinue, err
