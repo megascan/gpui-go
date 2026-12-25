@@ -201,6 +201,19 @@ func dispatch(t *testing.T, d *wl.Display) {
 	}
 }
 
+func dispatchUntil(t *testing.T, d *wl.Display, maxDispatches int, done func() bool) {
+	t.Helper()
+	for range maxDispatches {
+		if done() {
+			return
+		}
+		dispatch(t, d)
+	}
+	if !done() {
+		t.Fatalf("predicate not satisfied after %d dispatches", maxDispatches)
+	}
+}
+
 func TestWire_RoundTrip(t *testing.T) {
 	d, s := newPair(t)
 	display := GetDisplay(d)
@@ -408,6 +421,66 @@ func TestWire_InertAfterDestroy(t *testing.T) {
 	GetDisplay(d).Sync()
 	flush(t, d)
 	s.expect(1, 0, new(wire).u32(4))
+}
+
+func TestWire_KeymapAndEnterAcrossSCMRights(t *testing.T) {
+	d, s := newPair(t)
+	reg := GetDisplay(d).GetRegistry()
+	seat := Bind[WlSeat](reg, 7, WlSeatInterface, 5)
+	compositor := Bind[WlCompositor](reg, 8, WlCompositorInterface, 6)
+	keyboard := seat.GetKeyboard()
+	surface := compositor.CreateSurface()
+	flush(t, d)
+	s.expect(1, 1, new(wire).u32(2))
+	s.expect(2, 0, new(wire).u32(7).str("wl_seat").u32(5).u32(3))
+	s.expect(2, 0, new(wire).u32(8).str("wl_compositor").u32(6).u32(4))
+	s.expect(3, 1, new(wire).u32(5))
+	s.expect(4, 0, new(wire).u32(6))
+
+	var gotKeymap bool
+	var keymapFormat WlKeyboardKeymapFormat
+	var keymap []byte
+	var gotEnter bool
+	var enterSerial uint32
+	var enterSurface *WlSurface
+	var enterKeys []byte
+	keyboard.SetListener(WlKeyboardListener{
+		Keymap: func(format WlKeyboardKeymapFormat, fd int, size uint32) {
+			gotKeymap = true
+			keymapFormat = format
+			f := os.NewFile(uintptr(fd), "keymap")
+			defer f.Close()
+			keymap = make([]byte, size)
+			if _, err := f.ReadAt(keymap, 0); err != nil {
+				t.Errorf("read keymap: %v", err)
+			}
+		},
+		Enter: func(serial uint32, surf *WlSurface, keys []byte) {
+			gotEnter = true
+			enterSerial = serial
+			enterSurface = surf
+			enterKeys = keys
+		},
+	})
+
+	file, err := os.CreateTemp(t.TempDir(), "keymap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("xkb_keymap {}"); err != nil {
+		t.Fatal(err)
+	}
+	s.send(5, 0, new(wire).u32(uint32(WlKeyboardKeymapFormatXkbV1)).u32(13), int(file.Fd()))
+	_ = file.Close()
+	s.send(5, 1, new(wire).u32(11).u32(6).arr([]byte{30, 0, 0, 0, 31, 0, 0, 0}))
+	dispatchUntil(t, d, 2, func() bool { return gotKeymap && gotEnter })
+
+	if keymapFormat != WlKeyboardKeymapFormatXkbV1 || string(keymap) != "xkb_keymap {}" {
+		t.Fatalf("keymap %d %q", keymapFormat, keymap)
+	}
+	if enterSerial != 11 || enterSurface != surface || !bytes.Equal(enterKeys, []byte{30, 0, 0, 0, 31, 0, 0, 0}) {
+		t.Fatalf("enter serial %d surface %v keys %v", enterSerial, enterSurface, enterKeys)
+	}
 }
 
 func loadTestPtr(p uintptr) uintptr {
