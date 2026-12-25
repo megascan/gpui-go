@@ -37,7 +37,7 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 - `BindKeys([]gpui.KeyBinding)`, `OnAction[A](func(A, *gpui.App)) *gpui.App`, `DispatchAction(gpui.Action)`
 - `Spawn[R](func(*gpui.AsyncApp) (R, error)) *gpui.Task[R]`, `BackgroundSpawn[R](func(*scheduler.Scope) (R, error))`, `BackgroundExecutor()`, `ToAsync()`
 - `FocusHandle() gpui.FocusHandle`. The caller releases it.
-- `SetMenus([]gpui.Menu)`, `OpenURL(string)`, `WriteToClipboard`/`ReadFromClipboard`, `TextSystem()`, `OnWindowClosed(...) gpui.Subscription`
+- `SetMenus([]gpui.Menu)`, `OpenURL(string)`, `WriteToClipboard`/`ReadFromClipboard`, `TextSystem()`, `OnWindowClosed(...) gpui.Subscription`, `UpdateImage(image *gpui.RenderImage, currentWindow *gpui.Window)`, `DropImage(image *gpui.RenderImage, currentWindow *gpui.Window)`
 
 `*gpui.Context[T]` embeds `*gpui.App`. Pass `cx.App` where an `*App` is wanted. Context-only methods:
 - `Notify()`, `Emit[E](event E)`, `Entity()` (the caller releases it), `WeakEntity()`, `EntityID()`
@@ -55,7 +55,7 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 - Fields: `WindowBounds gpui.Option[gpui.WindowBounds]`, `Titlebar gpui.Option[gpui.TitlebarOptions]` (`TitlebarOptions{Title: gpui.Some[gpui.SharedString]("x")}`), `WindowMinSize`, `WindowDecorations`, `AppID`, `WindowBackground`, `DisplayID`, `Kind`.
 - Bounds: `gpui.BoundsCentered(gpui.None[gpui.DisplayID](), gpui.NewSize(gpui.Px(w), gpui.Px(h)), cx)` wrapped in `gpui.WindowBoundsWindowed(b)`. Also `gpui.WindowBoundsMaximized`, `gpui.WindowBoundsFullscreen`, `gpui.WindowBoundsCentered`.
 - `gpui.WindowHandle[V]`: `Root(cx) (gpui.Entity[V], error)` returns a new count that the caller releases. `Update(cx, func(*V, *gpui.Window, *gpui.Context[V])) error`, `Read(cx *gpui.App) (*V, error)`, `ReadWith(cx, func(*V, *gpui.App) R) (R, error)`, `Entity(cx) (gpui.Entity[V], error)` (the caller releases it), `AnyWindowHandle`.
-- `*gpui.Window` is not a context. It is passed next to `cx`. Its methods include `Focus(h, cx)`, `Blur(cx)`, `FocusNext(cx)`, `FocusPrev(cx)`, `DispatchAction(a, cx)`, `SetWindowTitle(s)`, `Bounds()`, `ViewportSize()`, `ScaleFactor()`, `MousePosition()`, `Modifiers()`, `Refresh()`, `RemoveWindow()`, `ActivateWindow()`, `RequestAnimationFrame()`, `SetInactiveFrameInterval(gpui.Option[time.Duration])` / `InactiveFrameInterval()`, `Prompt(...)`, `Focused(cx) (gpui.FocusHandle, bool)` (the caller releases the result) and `UseState`/`UseKeyedState` (the caller releases the result).
+- `*gpui.Window` is not a context. It is passed next to `cx`. Its methods include `Focus(h, cx)`, `Blur(cx)`, `FocusNext(cx)`, `FocusPrev(cx)`, `DispatchAction(a, cx)`, `SetWindowTitle(s)`, `Bounds()`, `ViewportSize()`, `ScaleFactor()`, `MousePosition()`, `Modifiers()`, `Refresh()`, `RemoveWindow()`, `ActivateWindow()`, `RequestAnimationFrame()`, `InactiveFrameInterval() gpui.Option[time.Duration]`, `SetInactiveFrameInterval(gpui.Option[time.Duration])` (defaults to `None`; non-positive disables throttling), `DeferFrameDrop(func())` (schedules end-of-frame arena cleanup while a draw is in progress), `WithFocusTrap[R](active bool, f func(*gpui.Window) R) R`, `UpdateImageFrame(*gpui.RenderImage, int) error`, `UpdateImage(*gpui.RenderImage) error`, `Prompt(...)`, `Focused(cx) (gpui.FocusHandle, bool)` (the caller releases the result) and `UseState`/`UseKeyedState` (the caller releases the result).
 - Element state stored with `window.WithElementState` that owns handles or resources can implement `gpui.ElementStateDropper` (`DropElementState()`) for deterministic cleanup when evicted at frame swap or window close.
 
 ## Entities and contexts
@@ -106,8 +106,10 @@ Async contexts differ:
 | Handles passed into `Observe`/`Subscribe` callbacks | Borrowed for the call. `Clone()` to keep one |
 | `Subscription` from `Observe`/`Subscribe`/`OnFocus`/`OnBlur`/... | You: `Unsubscribe()` it in `Drop`, or `Detach()` |
 | `*Task[T]` from `Spawn`/`BackgroundSpawn` | You: `Cancel()` it in `Drop`, `Detach()`, or `Await` |
-| `gpui.ListState` (and `ui.VirtualGridState`) | You: `Release()` in `Drop` (releases item focus handles from `SpliceFocusable` and clears items) |
+| `gpui.ListState` (and `ui.VirtualGridState`) | You: `Release()` in `Drop` (releases item focus handles from `SpliceFocusable` and clears items; idempotent, safe on zero value) |
 | `slider.Handle` | You: `Release()` in `Drop` (frees per-thumb focus handles immediately) |
+| Custom element state stored with `window.WithElementState` | Implement `gpui.ElementStateDropper` (`DropElementState()`) for deterministic cleanup on frame swap eviction or window close |
+| Per-frame resources created during a draw | Schedule cleanup with `window.DeferFrameDrop(func())` (call only while a draw is in progress) |
 
 An entity whose state owns handles implements `Drop(cx *gpui.App)`, which the app calls on release:
 
