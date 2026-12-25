@@ -17,6 +17,7 @@ const (
 	statusInterface = "org.a11y.Status"
 	statusService   = "org.a11y.Bus"
 	statusPath      = "/org/a11y/bus"
+	busDriverName   = "org.freedesktop.DBus"
 )
 
 var (
@@ -241,14 +242,49 @@ func syncAdapters(adapters []adapterEntry, atspiBus *Bus) {
 	}
 }
 
+type ownerPin struct {
+	conn  *dbus.Conn
+	name  string
+	owner string
+}
+
+func newOwnerPin(conn *dbus.Conn, name string) *ownerPin {
+	return &ownerPin{conn: conn, name: name}
+}
+
+func (p *ownerPin) set(owner string) {
+	p.owner = owner
+}
+
+func (p *ownerPin) matches(sender string) bool {
+	if sender == "" {
+		return false
+	}
+	if p.owner != "" && sender == p.owner {
+		return true
+	}
+	var owner string
+	if err := p.conn.BusObject().Call(busDriverName+".GetNameOwner", 0, p.name).Store(&owner); err != nil {
+		p.owner = ""
+		return false
+	}
+	p.owner = owner
+	return sender == owner
+}
+
 type statusStream struct {
 	sessionBus *dbus.Conn
 	signals    chan *dbus.Signal
 	initial    []statusChange
+	ownerPin   *ownerPin
 }
 
 func newStatusStream(sessionBus *dbus.Conn) (*statusStream, error) {
-	stream := &statusStream{sessionBus: sessionBus, signals: make(chan *dbus.Signal, 16)}
+	stream := &statusStream{
+		sessionBus: sessionBus,
+		signals:    make(chan *dbus.Signal, 16),
+		ownerPin:   newOwnerPin(sessionBus, statusService),
+	}
 	if err := sessionBus.AddMatchSignal(
 		dbus.WithMatchSender(statusService),
 		dbus.WithMatchObjectPath(statusPath),
@@ -259,8 +295,8 @@ func newStatusStream(sessionBus *dbus.Conn) (*statusStream, error) {
 		return nil, err
 	}
 	if err := sessionBus.AddMatchSignal(
-		dbus.WithMatchSender("org.freedesktop.DBus"),
-		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchSender(busDriverName),
+		dbus.WithMatchInterface(busDriverName),
 		dbus.WithMatchMember("NameOwnerChanged"),
 		dbus.WithMatchArg(0, statusService),
 	); err != nil {
@@ -282,6 +318,9 @@ func (s *statusStream) changes(signal *dbus.Signal) []statusChange {
 		if iface, _ := signal.Body[0].(string); iface != statusInterface {
 			return nil
 		}
+		if !s.ownerPin.matches(signal.Sender) {
+			return nil
+		}
 		if changed, ok := signal.Body[1].(map[string]dbus.Variant); ok {
 			if value, ok := changed["IsEnabled"]; ok {
 				enabled, isBool := value.Value().(bool)
@@ -291,14 +330,15 @@ func (s *statusStream) changes(signal *dbus.Signal) []statusChange {
 		if invalidated, ok := signal.Body[2].([]string); ok && slices.Contains(invalidated, "IsEnabled") {
 			return []statusChange{{}}
 		}
-	case "org.freedesktop.DBus.NameOwnerChanged":
-		if len(signal.Body) < 3 {
+	case busDriverName + ".NameOwnerChanged":
+		if signal.Sender != busDriverName || len(signal.Body) < 3 {
 			return nil
 		}
 		if name, _ := signal.Body[0].(string); name != statusService {
 			return nil
 		}
 		owner, _ := signal.Body[2].(string)
+		s.ownerPin.set(owner)
 		if owner == "" {
 			return []statusChange{{value: false, present: true}}
 		}
