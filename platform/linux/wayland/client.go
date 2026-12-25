@@ -327,6 +327,7 @@ type WaylandClientState struct {
 	xdpSource              *dbus.XDPEventSource
 	xdpSender              *common.ChannelSender[dbus.Event]
 	windowIdentifiers      map[ObjectID]*waylandWindowIdentifier
+	retryTimers            map[ObjectID]common.RegistrationToken
 }
 
 type fileDragDataOffer interface {
@@ -587,16 +588,24 @@ func (p WaylandClientStatePtr) DispatchScheduledFrames() {
 // immediate retry would spin against the frame-rate throttle that deferred the draw.
 func (p WaylandClientStatePtr) ScheduleFrameRetry(surfaceID ObjectID, interval time.Duration) {
 	state := p.GetClient()
-	state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
+	if state.retryTimers == nil {
+		state.retryTimers = map[ObjectID]common.RegistrationToken{}
+	} else if prev, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(prev)
+		delete(state.retryTimers, surfaceID)
+	}
+	token := state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
 		client, ok := p.TryGetClient()
 		if !ok {
 			return common.TimeoutActionDrop()
 		}
+		delete(client.retryTimers, surfaceID)
 		if window, ok := getWindow(client, surfaceID); ok {
 			window.RetryTimerFired(deadline)
 		}
 		return common.TimeoutActionDrop()
 	})
+	state.retryTimers[surfaceID] = token
 }
 
 // GetSerial returns the latest serial of kind.
@@ -735,6 +744,10 @@ func (p WaylandClientStatePtr) DropWindow(surfaceID ObjectID) {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
 	delete(state.windows, surfaceID)
+	if token, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(token)
+		delete(state.retryTimers, surfaceID)
+	}
 	if identifier, ok := state.windowIdentifiers[surfaceID]; ok {
 		identifier.Destroy()
 		delete(state.windowIdentifiers, surfaceID)
