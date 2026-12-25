@@ -162,6 +162,7 @@ func (p WaylandClientStatePtr) keyboardListener() wlproto.WlKeyboardListener {
 			}
 		},
 		Modifiers: func(serial, modsDepressed, modsLatched, modsLocked, group uint32) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			focusedWindow := state.keyboardFocusedWindow
 
@@ -197,6 +198,7 @@ func (p WaylandClientStatePtr) keyboardListener() wlproto.WlKeyboardListener {
 }
 
 func (p WaylandClientStatePtr) handleKey(serial, key uint32, keyState wlproto.WlKeyboardKeyState) {
+	p.flushPendingMotion()
 	state := p.GetClient()
 	if keyState == wlproto.WlKeyboardKeyStatePressed {
 		var focusedSurface *wlproto.WlSurface
@@ -423,14 +425,79 @@ func (s *WaylandClientState) axisModifier(axis wlproto.WlPointerAxis) float32 {
 	return 1.0
 }
 
+type pendingPointerMotion struct {
+	valid          bool
+	window         WaylandWindowStatePtr
+	position       gpui.Point[gpui.Pixels]
+	pressedButton  gpui.Option[gpui.MouseButton]
+	pressedButtons gpui.MouseButtons
+	modifiers      gpui.Modifiers
+}
+
+func (m *pendingPointerMotion) push(next pendingPointerMotion) (flushed pendingPointerMotion, didFlush bool) {
+	if m.valid &&
+		m.window.PtrEq(next.window) &&
+		m.pressedButton == next.pressedButton &&
+		m.pressedButtons == next.pressedButtons &&
+		m.modifiers == next.modifiers {
+		m.position = next.position
+		return pendingPointerMotion{}, false
+	}
+	if m.valid {
+		flushed = *m
+		didFlush = true
+	}
+	*m = next
+	m.valid = true
+	return flushed, didFlush
+}
+
+func (m *pendingPointerMotion) take() (pendingPointerMotion, bool) {
+	if !m.valid {
+		return pendingPointerMotion{}, false
+	}
+	out := *m
+	*m = pendingPointerMotion{}
+	return out, true
+}
+
+func updateWaylandPressedButtons(pressed gpui.MouseButtons, button gpui.MouseButton, buttonState wlproto.WlPointerButtonState) (gpui.MouseButtons, gpui.Option[gpui.MouseButton]) {
+	switch buttonState {
+	case wlproto.WlPointerButtonStatePressed:
+		pressed = pressed.With(button)
+	case wlproto.WlPointerButtonStateReleased:
+		pressed = pressed.Without(button)
+	}
+	return pressed, pressed.Primary()
+}
+
+func (p WaylandClientStatePtr) flushPendingMotion() {
+	state, ok := p.TryGetClient()
+	if !ok {
+		return
+	}
+	motion, ok := state.pendingMotion.take()
+	if !ok {
+		return
+	}
+	motion.window.HandleInput(gpui.MouseMoveEvent{
+		Position:       motion.position,
+		PressedButton:  motion.pressedButton,
+		PressedButtons: motion.pressedButtons,
+		Modifiers:      motion.modifiers,
+	})
+}
+
 func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlproto.WlPointerListener {
 	return wlproto.WlPointerListener{
 		Enter: func(serial uint32, surface *wlproto.WlSurface, surfaceX, surfaceY float64) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			position := gpui.NewPoint(gpui.Px(float32(surfaceX)), gpui.Px(float32(surfaceY)))
 			state.serialTracker.Update(SerialKindMouseEnter, serial)
 			state.MouseLocation = gpui.Some(position)
 			state.buttonPressed = gpui.None[gpui.MouseButton]()
+			state.pressedButtons = gpui.MouseButtonsNone
 
 			window, ok := surfaceWindow(state, surface).Get()
 			if !ok {
@@ -451,12 +518,14 @@ func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlp
 			modifiers := state.Modifiers
 			window.SetHovered(true)
 			window.HandleInput(gpui.MouseMoveEvent{
-				Position:      position,
-				PressedButton: gpui.None[gpui.MouseButton](),
-				Modifiers:     modifiers,
+				Position:       position,
+				PressedButton:  gpui.None[gpui.MouseButton](),
+				PressedButtons: gpui.MouseButtonsNone,
+				Modifiers:      modifiers,
 			})
 		},
 		Leave: func(serial uint32, surface *wlproto.WlSurface) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			focusedWindow, ok := state.mouseFocusedWindow.Get()
 			if !ok {
@@ -470,6 +539,7 @@ func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlp
 			state.mouseFocusedWindow = gpui.None[WaylandWindowStatePtr]()
 			state.MouseLocation = gpui.None[gpui.Point[gpui.Pixels]]()
 			state.buttonPressed = gpui.None[gpui.MouseButton]()
+			state.pressedButtons = gpui.MouseButtonsNone
 			state.cursorHiddenWindow = gpui.None[WaylandWindowStatePtr]()
 
 			focusedWindow.HandleInput(input)
@@ -480,7 +550,8 @@ func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlp
 			if state.mouseFocusedWindow.IsNone() {
 				return
 			}
-			state.MouseLocation = gpui.Some(gpui.NewPoint(gpui.Px(float32(surfaceX)), gpui.Px(float32(surfaceY))))
+			position := gpui.NewPoint(gpui.Px(float32(surfaceX)), gpui.Px(float32(surfaceY)))
+			state.MouseLocation = gpui.Some(position)
 			state.restoreCursorAfterHide()
 
 			window, ok := state.mouseFocusedWindow.Get()
@@ -508,12 +579,21 @@ func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlp
 			if keyboardWindow, ok := state.keyboardFocusedWindow.Get(); ok && window.PtrEq(keyboardWindow) {
 				state.enterToken = false
 			}
-			input := gpui.MouseMoveEvent{
-				Position:      state.MouseLocation.Unwrap(),
-				PressedButton: state.buttonPressed,
-				Modifiers:     state.Modifiers,
+			flushed, didFlush := state.pendingMotion.push(pendingPointerMotion{
+				window:         window,
+				position:       position,
+				pressedButton:  state.buttonPressed,
+				pressedButtons: state.pressedButtons,
+				modifiers:      state.Modifiers,
+			})
+			if didFlush {
+				flushed.window.HandleInput(gpui.MouseMoveEvent{
+					Position:       flushed.position,
+					PressedButton:  flushed.pressedButton,
+					PressedButtons: flushed.pressedButtons,
+					Modifiers:      flushed.modifiers,
+				})
 			}
-			window.HandleInput(input)
 		},
 		Button: func(serial, time_, button uint32, buttonState wlproto.WlPointerButtonState) {
 			if buttonState != wlproto.WlPointerButtonStatePressed && buttonState != wlproto.WlPointerButtonStateReleased {
@@ -596,6 +676,8 @@ func (p WaylandClientStatePtr) pointerListener(wlPointer *wlproto.WlPointer) wlp
 			if !state.scrollEventReceived {
 				return
 			}
+			p.flushPendingMotion()
+			state = p.GetClient()
 			state.scrollEventReceived = false
 			continuous := state.continuousScrollDelta.Take()
 			discrete := state.discreteScrollDelta.Take()
@@ -634,6 +716,7 @@ func (s *WaylandClientState) discreteScrollDeltaOrInsert() *gpui.Point[float32] 
 }
 
 func (p WaylandClientStatePtr) handleButton(serial, rawButton uint32, buttonState wlproto.WlPointerButtonState) {
+	p.flushPendingMotion()
 	state := p.GetClient()
 	if buttonState == wlproto.WlPointerButtonStatePressed {
 		var focusedSurface *wlproto.WlSurface
@@ -678,7 +761,7 @@ func (p WaylandClientStatePtr) handleButton(serial, rawButton uint32, buttonStat
 		state.click.lastMouseButton = gpui.Some(button)
 		state.click.lastLocation = state.MouseLocation.Unwrap()
 
-		state.buttonPressed = gpui.Some(button)
+		state.pressedButtons, state.buttonPressed = updateWaylandPressedButtons(state.pressedButtons, button, buttonState)
 
 		if window, ok := state.mouseFocusedWindow.Get(); ok {
 			firstMouse := state.enterToken
@@ -693,7 +776,7 @@ func (p WaylandClientStatePtr) handleButton(serial, rawButton uint32, buttonStat
 			window.HandleInput(input)
 		}
 	case wlproto.WlPointerButtonStateReleased:
-		state.buttonPressed = gpui.None[gpui.MouseButton]()
+		state.pressedButtons, state.buttonPressed = updateWaylandPressedButtons(state.pressedButtons, button, buttonState)
 
 		if window, ok := state.mouseFocusedWindow.Get(); ok {
 			input := gpui.MouseUpEvent{
@@ -713,12 +796,14 @@ func (p WaylandClientStatePtr) pinchGestureListener() wlproto.ZwpPointerGestureP
 	}
 	return wlproto.ZwpPointerGesturePinchV1Listener{
 		Begin: func(serial, time_ uint32, surface *wlproto.WlSurface, fingers uint32) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			window, ok := state.mouseFocusedWindow.Get()
 			if !ok {
 				return
 			}
 			state.pinchScale = 1.0
+			state.pinchRotated = false
 			input := gpui.PinchEvent{
 				Position:  pinchPosition(state),
 				Delta:     0.0,
@@ -728,6 +813,7 @@ func (p WaylandClientStatePtr) pinchGestureListener() wlproto.ZwpPointerGestureP
 			window.HandleInput(input)
 		},
 		Update: func(time_ uint32, dx, dy, scale, rotation float64) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			window, ok := state.mouseFocusedWindow.Get()
 			if !ok {
@@ -737,29 +823,62 @@ func (p WaylandClientStatePtr) pinchGestureListener() wlproto.ZwpPointerGestureP
 			previousScale := state.pinchScale
 			zoomDelta := newAbsoluteScale - previousScale
 			state.pinchScale = newAbsoluteScale
+			pos := pinchPosition(state)
+			mods := state.Modifiers
 
 			input := gpui.PinchEvent{
-				Position:  pinchPosition(state),
+				Position:  pos,
 				Delta:     zoomDelta,
-				Modifiers: state.Modifiers,
+				Modifiers: mods,
 				Phase:     gpui.TouchPhaseMoved,
 			}
 			window.HandleInput(input)
+
+			if rotation != 0 {
+				if !state.pinchRotated {
+					state.pinchRotated = true
+					window.HandleInput(gpui.RotateEvent{
+						Position:  pos,
+						Delta:     0.0,
+						Modifiers: mods,
+						Phase:     gpui.TouchPhaseStarted,
+					})
+				}
+				window.HandleInput(gpui.RotateEvent{
+					Position:  pos,
+					Delta:     float32(rotation),
+					Modifiers: mods,
+					Phase:     gpui.TouchPhaseMoved,
+				})
+			}
 		},
 		End: func(serial, time_ uint32, cancelled int32) {
+			p.flushPendingMotion()
 			state := p.GetClient()
 			window, ok := state.mouseFocusedWindow.Get()
 			if !ok {
 				return
 			}
 			state.pinchScale = 1.0
+			wasRotated := state.pinchRotated
+			state.pinchRotated = false
+			pos := pinchPosition(state)
+			mods := state.Modifiers
 			input := gpui.PinchEvent{
-				Position:  pinchPosition(state),
+				Position:  pos,
 				Delta:     0.0,
-				Modifiers: state.Modifiers,
+				Modifiers: mods,
 				Phase:     gpui.TouchPhaseEnded,
 			}
 			window.HandleInput(input)
+			if wasRotated {
+				window.HandleInput(gpui.RotateEvent{
+					Position:  pos,
+					Delta:     0.0,
+					Modifiers: mods,
+					Phase:     gpui.TouchPhaseEnded,
+				})
+			}
 		},
 	}
 }

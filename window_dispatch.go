@@ -202,20 +202,88 @@ func (w *Window) applyTextInputConfiguration(cx *App) {
 	}
 }
 
+func mouseListenerKindForType[E MouseEvent]() mouseListenerKind {
+	var zero E
+	switch any(zero).(type) {
+	case MouseMoveEvent:
+		return mouseListenerKindMouseMove
+	case MouseDownEvent:
+		return mouseListenerKindMouseDown
+	case MouseUpEvent:
+		return mouseListenerKindMouseUp
+	case MousePressureEvent:
+		return mouseListenerKindMousePressure
+	case MouseExitEvent:
+		return mouseListenerKindMouseExit
+	case ScrollEvent:
+		return mouseListenerKindScroll
+	case PinchEvent:
+		return mouseListenerKindPinch
+	case RotateEvent:
+		return mouseListenerKindRotate
+	case LongPressEvent:
+		return mouseListenerKindLongPress
+	case TouchDragEvent:
+		return mouseListenerKindTouchDrag
+	case BackGestureEvent:
+		return mouseListenerKindBackGesture
+	default:
+		return mouseListenerKindFileDrop
+	}
+}
+
+func mouseListenerKindForEvent(event any) (mouseListenerKind, bool) {
+	switch event.(type) {
+	case *MouseMoveEvent:
+		return mouseListenerKindMouseMove, true
+	case *MouseDownEvent:
+		return mouseListenerKindMouseDown, true
+	case *MouseUpEvent:
+		return mouseListenerKindMouseUp, true
+	case *MousePressureEvent:
+		return mouseListenerKindMousePressure, true
+	case *MouseExitEvent:
+		return mouseListenerKindMouseExit, true
+	case *ScrollEvent:
+		return mouseListenerKindScroll, true
+	case *PinchEvent:
+		return mouseListenerKindPinch, true
+	case *RotateEvent:
+		return mouseListenerKindRotate, true
+	case *LongPressEvent:
+		return mouseListenerKindLongPress, true
+	case *TouchDragEvent:
+		return mouseListenerKindTouchDrag, true
+	case *BackGestureEvent:
+		return mouseListenerKindBackGesture, true
+	case *FileDropEvent, *FileDropEventEntered, *FileDropEventPending, *FileDropEventSubmit, *FileDropEventExited, *FileDropEventEnded:
+		return mouseListenerKindFileDrop, true
+	default:
+		return 0, false
+	}
+}
+
 // OnMouseEvent registers a mouse event listener for the next frame; it runs for events of type E.
 // Call it only from paint.
 func (w *Window) OnMouseEvent[E MouseEvent](listener func(event *E, phase DispatchPhase, window *Window, cx *App)) {
 	w.invalidator.debugAssertPaint()
 
-	w.nextFrame.mouseListeners = append(w.nextFrame.mouseListeners, func(event any, phase DispatchPhase, window *Window, cx *App) {
+	kind := mouseListenerKindForType[E]()
+	w.nextFrame.mouseListeners[kind] = append(w.nextFrame.mouseListeners[kind], func(event any, phase DispatchPhase, window *Window, cx *App) {
 		if event, ok := event.(*E); ok {
 			listener(event, phase, window, cx)
 		}
 	})
 }
 
+// OnRotate registers a rotation gesture event listener for the next frame.
+// Call it only from paint.
+func (w *Window) OnRotate(listener func(event *RotateEvent, phase DispatchPhase, window *Window, cx *App)) {
+	w.OnMouseEvent(listener)
+}
+
 // OnHitboxMouseEvent registers a mouse event listener for the next frame that runs only while
-// hitbox is hovered (scroll and pinch: while it should handle scroll, so they pass through
+// hitbox is hovered (scroll, pinch, and rotate: while it should handle scroll, so they pass through
 // BlockMouseExceptScroll and after keyboard input), as element listeners do: the hit test clips the hitbox to the content mask it
 // was inserted under (scroll containers, overflow clipping) and stops at elements that block the
 // mouse above it. Use it in a canvas instead of OnMouseEvent plus a bounds check, with the hitbox
@@ -225,7 +293,7 @@ func (w *Window) OnHitboxMouseEvent[E MouseEvent](hitbox Hitbox, listener func(e
 	w.OnMouseEvent(func(event *E, phase DispatchPhase, window *Window, cx *App) {
 		var hit bool
 		switch any(event).(type) {
-		case *ScrollEvent, *PinchEvent:
+		case *ScrollEvent, *PinchEvent, *RotateEvent:
 			hit = hitbox.ShouldHandleScroll(window)
 		default:
 			hit = hitbox.IsHovered(window)
@@ -351,8 +419,8 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	case TouchEvent:
 		w.lastInputModality = inputModalityTouch
 	}
-	if w.lastInputModality != oldModality {
-		w.Refresh()
+	if w.lastInputModality != oldModality && w.tooltipBounds.IsSome() && w.invalidator.notDrawing() {
+		w.invalidator.setDirty(true)
 	}
 
 	cx.propagateEvent = true
@@ -360,6 +428,15 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 
 	switch e := event.(type) {
 	case MouseMoveEvent:
+		if e.PressedButtons == MouseButtonsNone {
+			if btn, ok := e.PressedButton.Get(); ok {
+				e.PressedButtons = btn.Bit()
+				event = e
+			}
+		} else if e.PressedButton.IsNone() {
+			e.PressedButton = e.PressedButtons.Primary()
+			event = e
+		}
 		w.mousePosition = e.Position
 		w.modifiers = e.Modifiers
 	case MouseDownEvent:
@@ -380,6 +457,9 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	case PinchEvent:
 		w.mousePosition = e.Position
 		w.modifiers = e.Modifiers
+	case RotateEvent:
+		w.mousePosition = e.Position
+		w.modifiers = e.Modifiers
 	case FileDropEventEntered:
 		w.mousePosition = e.Position
 		sourceWindow := w.handle.WindowID()
@@ -398,16 +478,18 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 			})
 		}
 		event = MouseMoveEvent{
-			Position:      e.Position,
-			PressedButton: Some(MouseButtonLeft),
-			Modifiers:     Modifiers{},
+			Position:       e.Position,
+			PressedButton:  Some(MouseButtonLeft),
+			PressedButtons: MouseButtonsLeft,
+			Modifiers:      Modifiers{},
 		}
 	case FileDropEventPending:
 		w.mousePosition = e.Position
 		event = MouseMoveEvent{
-			Position:      e.Position,
-			PressedButton: Some(MouseButtonLeft),
-			Modifiers:     Modifiers{},
+			Position:       e.Position,
+			PressedButton:  Some(MouseButtonLeft),
+			PressedButtons: MouseButtonsLeft,
+			Modifiers:      Modifiers{},
 		}
 	case FileDropEventSubmit:
 		cx.Activate(true)
@@ -444,7 +526,19 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	}
 
 	if anyMouseEvent := platformInputMouseEvent(event); anyMouseEvent != nil {
+		var prevTooltipHitTest []HitboxID
+		trackDismissedTooltipMove := false
+		if _, isMouseMove := anyMouseEvent.(*MouseMoveEvent); isMouseMove && w.hasDismissedTooltip {
+			prevTooltipHitTest = slices.Clone(w.mouseHitTest.ids)
+			trackDismissedTooltipMove = true
+		}
 		w.dispatchMouseEvent(anyMouseEvent, cx)
+		if trackDismissedTooltipMove && !slices.Equal(w.mouseHitTest.ids, prevTooltipHitTest) {
+			w.hasDismissedTooltip = false
+			if w.invalidator.notDrawing() {
+				w.invalidator.setDirty(true)
+			}
+		}
 	} else if anyKeyEvent := platformInputKeyboardEvent(event); anyKeyEvent != nil {
 		w.dispatchKeyEvent(anyKeyEvent, cx)
 	} else if touchEvent, ok := event.TouchEvent(); ok {
@@ -662,26 +756,29 @@ func (w *Window) dispatchMouseEvent(event any, cx *App) {
 		return
 	}
 
-	mouseListeners := w.renderedFrame.mouseListeners
-	w.renderedFrame.mouseListeners = nil
+	if kind, ok := mouseListenerKindForEvent(event); ok {
+		frame := w.renderedFrame
+		mouseListeners := frame.mouseListeners[kind]
+		frame.mouseListeners[kind] = nil
 
-	for _, listener := range mouseListeners {
-		listener(event, DispatchPhaseCapture, w, cx)
-		if !cx.propagateEvent {
-			break
-		}
-	}
-
-	if cx.propagateEvent {
-		for i := len(mouseListeners) - 1; i >= 0; i-- {
-			mouseListeners[i](event, DispatchPhaseBubble, w, cx)
+		for _, listener := range mouseListeners {
+			listener(event, DispatchPhaseCapture, w, cx)
 			if !cx.propagateEvent {
 				break
 			}
 		}
-	}
 
-	w.renderedFrame.mouseListeners = mouseListeners
+		if cx.propagateEvent {
+			for i := len(mouseListeners) - 1; i >= 0; i-- {
+				mouseListeners[i](event, DispatchPhaseBubble, w, cx)
+				if !cx.propagateEvent {
+					break
+				}
+			}
+		}
+
+		frame.mouseListeners[kind] = mouseListeners
+	}
 
 	_, isMouseMove := event.(*MouseMoveEvent)
 	_, isMouseUp := event.(*MouseUpEvent)
@@ -726,8 +823,24 @@ func releasePendingInput(pending *pendingInput) {
 	}
 }
 
+func (w *Window) needsKeyDispatchDraw() bool {
+	if !w.invalidator.isDirty() {
+		return false
+	}
+	if w.renderedFrame.dispatchTree.len() == 0 {
+		return true
+	}
+	if w.focusGeneration != w.renderedFocusGeneration {
+		return true
+	}
+	if w.prompt.IsSome() != w.renderedHadPrompt {
+		return true
+	}
+	return w.keyDispatchDirty
+}
+
 func (w *Window) dispatchKeyEvent(event any, cx *App) {
-	if w.invalidator.isDirty() {
+	if w.needsKeyDispatchDraw() {
 		w.Draw(cx).Clear(cx)
 	}
 
@@ -784,8 +897,16 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 
 	cx.propagateEvent = true
 	w.dispatchKeystrokeInterceptors(&ks, inputPreference, w.ContextStack(), cx)
-	if cx.propagateEvent && w.dismissTooltipOnEscape(&ks, cx) {
-		return
+	if cx.propagateEvent {
+		hadDismissible := len(w.dismissibleTooltips) != 0
+		consumed := w.dismissTooltipOnEscape(&ks, cx)
+		if hadDismissible && len(w.dismissibleTooltips) == 0 {
+			w.hasDismissedTooltip = true
+		}
+		if consumed {
+			w.lastTooltipShownAt = None[scheduler.Instant]()
+			return
+		}
 	}
 	if !cx.propagateEvent {
 		w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, w.ContextStack(), cx)
@@ -1338,6 +1459,7 @@ func (w *Window) buildCustomPrompt(builder promptBuilder, level PromptLevel, mes
 	if previous, ok := w.prompt.Replace(renderable).Get(); ok {
 		previous.release()
 	}
+	w.keyDispatchDirty = true
 	return receiver
 }
 
@@ -1621,6 +1743,7 @@ func (w *Window) ToggleInspector(cx *App) {
 	} else {
 		w.inspector = Some(cx.New(func(*Context[Inspector]) *Inspector { return newInspector() }))
 	}
+	w.keyDispatchDirty = true
 	w.Refresh()
 }
 
