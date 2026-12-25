@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"syscall"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/render"
@@ -111,6 +112,19 @@ func openCursor(theme string, hasTheme bool, name string) (cursorFile, bool) {
 	return findCursor("default", name)
 }
 
+func openRegularFile(path string) (*os.File, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
 func findCursor(theme, name string) (cursorFile, bool) {
 	if theme == "core" {
 		if id, ok := cursorShapeToID(name); ok {
@@ -118,7 +132,7 @@ func findCursor(theme, name string) (cursorFile, bool) {
 		}
 	}
 	if path, ok := LoadCursorTheme(theme).LoadIcon(name); ok {
-		if f, err := os.Open(path); err == nil {
+		if f, ok := openRegularFile(path); ok {
 			return cursorFile{file: f}, true
 		}
 	}
