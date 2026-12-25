@@ -1718,7 +1718,7 @@ func (c X11Client) IsCursorVisible() bool { return c.s.cursorHiddenWindow.IsNone
 
 // OpenURI opens uri with the desktop's handler.
 func (c X11Client) OpenURI(uri string) {
-	common.OpenURIInternal(c.s.common.BackgroundExecutor, c.s.common.SessionBus, uri, gpui.None[string](), c.GraphicalEnvironment())
+	common.OpenURIInternal(c.s.common.BackgroundExecutor, c.s.common.SessionBus, uri, gpui.None[string](), c.GraphicalEnvironment(), c.s.common.AllowedURLSchemes()...)
 }
 
 // RevealPath shows path in the file manager.

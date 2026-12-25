@@ -197,6 +197,7 @@ type Platform interface {
 	ReduceMotion() bool
 	OnReduceMotionChange(callback func())
 	OpenURL(url string)
+	SetAllowedURLSchemes(schemes []string)
 	OnOpenURLs(callback func(urls []string))
 	RegisterURLScheme(url string) *Task[struct{}]
 	PromptForPaths(options PathPromptOptions) *scheduler.OneshotReceiver[scheduler.Result[Option[[]string]]]
@@ -277,6 +278,9 @@ func (d *PlatformDefaults) bound() Platform {
 
 // SetInitialWindowing sets the windowing mode the platform starts in; the default ignores it.
 func (d *PlatformDefaults) SetInitialWindowing(request WindowingRequest) {}
+
+// SetAllowedURLSchemes sets additional custom URL schemes allowed by OpenURL; the default ignores it.
+func (d *PlatformDefaults) SetAllowedURLSchemes(schemes []string) {}
 
 // RequestWindowing switches a capable platform between headless and windowed modes.
 func (d *PlatformDefaults) RequestWindowing(request WindowingRequest) *Task[struct{}] {
