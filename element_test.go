@@ -47,6 +47,241 @@ func TestElementGlobalElementIDTests_EqualPathsAreEqualAndHashAlike(t *testing.T
 	if !DefaultGlobalElementID().Equal(newGlobalElementID(nil)) {
 		t.Fatalf("default != new(&[])")
 	}
+	if !DefaultGlobalElementID().Equal(GlobalElementID{}) {
+		t.Fatalf("default != zero value")
+	}
+}
+
+func TestElementGlobalElementIDTests_SharedAncestorPrefixAndIndependentFrames(t *testing.T) {
+	var stack elementIDStack
+	stack.push(ElementIDName("root"))
+	stack.push(ElementIDNamedInteger("container", 3))
+
+	stack.push(ElementIDNamedInteger("leaf", 1))
+	idA := stack.globalID()
+	stack.pop()
+
+	stack.push(ElementIDNamedInteger("leaf", 2))
+	idB := stack.globalID()
+	stack.pop()
+
+	if idA.tail.parent != idB.tail.parent {
+		t.Fatalf("expected shared ancestor node between siblings")
+	}
+	if idA.Equal(idB) || idB.Equal(idA) {
+		t.Fatalf("distinct sibling paths compared equal")
+	}
+
+	collidedB := GlobalElementID{tail: idB.tail, hash: idA.hash}
+	if idA.Equal(collidedB) || collidedB.Equal(idA) {
+		t.Fatalf("distinct paths with matching hash compared equal")
+	}
+	collidedEmpty := GlobalElementID{tail: nil, hash: idA.hash}
+	if idA.Equal(collidedEmpty) || collidedEmpty.Equal(idA) {
+		t.Fatalf("non-empty and empty paths with matching hash compared equal")
+	}
+	collidedShallow := GlobalElementID{tail: idA.tail.parent, hash: idA.hash}
+	if idA.Equal(collidedShallow) || collidedShallow.Equal(idA) {
+		t.Fatalf("different-depth paths with matching hash compared equal")
+	}
+
+	var frame2Stack elementIDStack
+	frame2Stack.push(ElementIDName("root"))
+	frame2Stack.push(ElementIDNamedInteger("container", 3))
+	frame2Stack.push(ElementIDNamedInteger("leaf", 1))
+	idAFrame2 := frame2Stack.globalID()
+
+	if idA.tail == idAFrame2.tail {
+		t.Fatalf("expected independent node chains across frames")
+	}
+	if !idA.Equal(idAFrame2) || !idAFrame2.Equal(idA) {
+		t.Fatalf("identical paths built independently across frames compared unequal")
+	}
+	if Hash(idA) != Hash(idAFrame2) {
+		t.Fatalf("hashes differ across frames: %d != %d", Hash(idA), Hash(idAFrame2))
+	}
+	if !slices.Equal(idA.IDs(), idAFrame2.IDs()) {
+		t.Fatalf("IDs differ across frames: %v != %v", idA.IDs(), idAFrame2.IDs())
+	}
+	if idA.String() != idAFrame2.String() {
+		t.Fatalf("String differs across frames: %q != %q", idA.String(), idAFrame2.String())
+	}
+}
+
+type retainedGlobalIDProbe struct {
+	id              ElementID
+	onRequestLayout func(GlobalElementID)
+	onWithGlobalID  func(GlobalElementID)
+	onPrepaint      func(GlobalElementID)
+	onPaint         func(GlobalElementID)
+}
+
+func (p *retainedGlobalIDProbe) ElementID() (ElementID, bool) {
+	return p.id, true
+}
+
+func (p *retainedGlobalIDProbe) SourceLocation() *SourceLocation {
+	return nil
+}
+
+func (p *retainedGlobalIDProbe) RequestLayout(id *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, struct{}) {
+	if p.onRequestLayout != nil {
+		p.onRequestLayout(*id)
+	}
+	window.WithGlobalID(ElementIDName("with-global-first"), func(gid *GlobalElementID, window *Window) struct{} {
+		if p.onWithGlobalID != nil {
+			p.onWithGlobalID(*gid)
+		}
+		window.WithID(ElementIDName("nested-push"), func(_ *Window) struct{} {
+			return struct{}{}
+		})
+		return struct{}{}
+	})
+	window.WithGlobalID(ElementIDName("with-global-sibling"), func(_ *GlobalElementID, _ *Window) struct{} {
+		return struct{}{}
+	})
+	return window.RequestLayout(DefaultStyle(), nil, cx), struct{}{}
+}
+
+func (p *retainedGlobalIDProbe) Prepaint(id *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, _ *Window, _ *App) struct{} {
+	if p.onPrepaint != nil {
+		p.onPrepaint(*id)
+	}
+	return struct{}{}
+}
+
+func (p *retainedGlobalIDProbe) Paint(id *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, _ *struct{}, _ *Window, _ *App) {
+	if p.onPaint != nil {
+		p.onPaint(*id)
+	}
+}
+
+func (p *retainedGlobalIDProbe) IntoAnyElement() AnyElement {
+	return NewAnyElement[struct{}, struct{}](p)
+}
+
+type retainedGlobalIDView struct {
+	frame            int
+	requestLayoutIDs []GlobalElementID
+	withGlobalIDs    []GlobalElementID
+	prepaintIDs      []GlobalElementID
+	paintIDs         []GlobalElementID
+}
+
+func (v *retainedGlobalIDView) Render(_ *Window, _ *Context[retainedGlobalIDView]) IntoElement {
+	v.frame++
+	probe := &retainedGlobalIDProbe{
+		id: ElementIDName("probe"),
+		onRequestLayout: func(id GlobalElementID) {
+			v.requestLayoutIDs = append(v.requestLayoutIDs, id)
+		},
+		onWithGlobalID: func(id GlobalElementID) {
+			v.withGlobalIDs = append(v.withGlobalIDs, id)
+		},
+		onPrepaint: func(id GlobalElementID) {
+			v.prepaintIDs = append(v.prepaintIDs, id)
+		},
+		onPaint: func(id GlobalElementID) {
+			v.paintIDs = append(v.paintIDs, id)
+		},
+	}
+	return NewDiv().
+		ID(ElementIDName("outer")).
+		Child(
+			NewDiv().
+				ID(ElementIDName("inner")).
+				Child(probe).
+				Child(NewDiv().ID(ElementIDNamedInteger("sibling", uint64(v.frame)))),
+		)
+}
+
+func TestElementGlobalElementIDTests_RetainedIDImmutableAcrossPushesAndFrames(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		var viewEntity Entity[retainedGlobalIDView]
+		window := cx.AddWindow(func(_ *Window, cx *Context[retainedGlobalIDView]) *retainedGlobalIDView {
+			viewEntity = cx.Entity()
+			return &retainedGlobalIDView{}
+		}).AnyWindowHandle
+		defer viewEntity.Release()
+
+		drawFrame := func() {
+			divTestUpdateWindow(cx, window, func(window *Window, cx *App) {
+				window.Refresh()
+				window.Draw(cx).Clear(cx)
+			})
+		}
+
+		drawFrame()
+
+		var reqFrame1, withFrame1 GlobalElementID
+		var reqIDs1, withIDs1 []ElementID
+		var reqHash1, withHash1 uint64
+		var reqStr1, withStr1 string
+		var initialCount int
+		cx.Update(func(cx *App) {
+			v := viewEntity.Read(cx)
+			if len(v.requestLayoutIDs) == 0 || len(v.withGlobalIDs) == 0 {
+				t.Fatalf("expected captured ids, got req=%d with=%d", len(v.requestLayoutIDs), len(v.withGlobalIDs))
+			}
+			initialCount = len(v.requestLayoutIDs)
+			reqFrame1 = v.requestLayoutIDs[0]
+			withFrame1 = v.withGlobalIDs[0]
+			reqIDs1 = slices.Clone(reqFrame1.IDs())
+			withIDs1 = slices.Clone(withFrame1.IDs())
+			reqHash1 = Hash(reqFrame1)
+			withHash1 = Hash(withFrame1)
+			reqStr1 = reqFrame1.String()
+			withStr1 = withFrame1.String()
+			if !reqFrame1.Equal(v.prepaintIDs[0]) || !reqFrame1.Equal(v.paintIDs[0]) {
+				t.Fatalf("frame 1 requestLayout/prepaint/paint ids diverged")
+			}
+		})
+
+		drawFrame()
+		drawFrame()
+
+		cx.Update(func(cx *App) {
+			v := viewEntity.Read(cx)
+			if len(v.requestLayoutIDs) != initialCount+2 || len(v.withGlobalIDs) != initialCount+2 {
+				t.Fatalf("expected %d frames of ids, got req=%d with=%d", initialCount+2, len(v.requestLayoutIDs), len(v.withGlobalIDs))
+			}
+			lastReq := v.requestLayoutIDs[len(v.requestLayoutIDs)-1]
+			lastWith := v.withGlobalIDs[len(v.withGlobalIDs)-1]
+
+			if !slices.Equal(reqFrame1.IDs(), reqIDs1) {
+				t.Fatalf("retained RequestLayout IDs mutated: got %v want %v", reqFrame1.IDs(), reqIDs1)
+			}
+			if Hash(reqFrame1) != reqHash1 {
+				t.Fatalf("retained RequestLayout Hash mutated: got %d want %d", Hash(reqFrame1), reqHash1)
+			}
+			if reqFrame1.String() != reqStr1 {
+				t.Fatalf("retained RequestLayout String mutated: got %q want %q", reqFrame1.String(), reqStr1)
+			}
+			if !reqFrame1.Equal(lastReq) {
+				t.Fatalf("retained RequestLayout ID no longer equals latest frame ID")
+			}
+			if reqFrame1.tail == lastReq.tail {
+				t.Fatalf("expected distinct tail nodes across frames")
+			}
+
+			if !slices.Equal(withFrame1.IDs(), withIDs1) {
+				t.Fatalf("retained WithGlobalID IDs mutated: got %v want %v", withFrame1.IDs(), withIDs1)
+			}
+			if Hash(withFrame1) != withHash1 {
+				t.Fatalf("retained WithGlobalID Hash mutated: got %d want %d", Hash(withFrame1), withHash1)
+			}
+			if withFrame1.String() != withStr1 {
+				t.Fatalf("retained WithGlobalID String mutated: got %q want %q", withFrame1.String(), withStr1)
+			}
+			if !withFrame1.Equal(lastWith) {
+				t.Fatalf("retained WithGlobalID no longer equals latest frame ID")
+			}
+			if withFrame1.tail == lastWith.tail {
+				t.Fatalf("expected distinct WithGlobalID tail nodes across frames")
+			}
+		})
+	})
 }
 
 func TestElementGlobalElementIDTests_HashCost(t *testing.T) {
