@@ -6,98 +6,167 @@ import (
 	"testing"
 )
 
-func TestNoticeCompleteness(t *testing.T) {
-	data, err := os.ReadFile("NOTICE")
+func TestNoticeAttributions(t *testing.T) {
+	noticeBytes, err := os.ReadFile("NOTICE")
 	if err != nil {
 		t.Fatalf("read NOTICE: %v", err)
 	}
-	text := string(data)
+	licenseBytes, err := os.ReadFile("LICENSE")
+	if err != nil {
+		t.Fatalf("read LICENSE: %v", err)
+	}
 
-	crates := parseNoticePortedCrates(t, text)
+	notice := strings.ReplaceAll(string(noticeBytes), "\r\n", "\n")
+	license := strings.ReplaceAll(string(licenseBytes), "\r\n", "\n")
+
+	for _, forbidden := range []string{
+		"are not claimed",
+		"have no licence file",
+	} {
+		if strings.Contains(notice, forbidden) {
+			t.Errorf("NOTICE still contains unclaimed-crate disclaimer %q", forbidden)
+		}
+	}
+
+	crates := parseNoticePortedCrates(t, notice)
 	if len(crates) < 17 {
 		t.Fatalf("expected at least 17 ported crates in NOTICE, got %d (%v)", len(crates), crates)
 	}
 
-	entries := parseNoticeCopyrightEntries(text)
+	entries := parseNoticeCopyrightEntries(notice)
 	for _, crate := range crates {
-		notice, ok := entries[crate]
+		text, ok := entries[crate]
 		if !ok {
-			t.Errorf("ported crate %q has no copyright entry in NOTICE", crate)
+			t.Errorf("NOTICE missing copyright entry for declared crate %q", crate)
 			continue
 		}
-		if !strings.Contains(notice, "Copyright") {
-			t.Errorf("ported crate %q entry %q lacks a Copyright line", crate, notice)
+		if !strings.Contains(text, "Copyright") {
+			t.Errorf("NOTICE entry for crate %q has no Copyright line: %q", crate, text)
 		}
 	}
 
-	requiredSubstrings := []string{
+	for _, want := range []string{
 		"Dual-licensed MIT OR Apache-2.0",
 		"\nMIT:\n",
 		"\nBSD-3-Clause:\n",
 		"non-OSI",
-		"Permission to use, copy, modify, merge, publish, distribute, sublicense, and/or sell",
-		"higher competitive rank",
-		"Valorant (Riot Games, 2020)",
 		"internal/taffy/",
 		"internal/linux/xkb/",
 		"hdrhistogram",
 		"MIT permission notice",
 		"BSD-3-Clause permission notice",
-	}
-	for _, sub := range requiredSubstrings {
-		if !strings.Contains(text, sub) {
-			t.Errorf("NOTICE is missing required text %q", sub)
+	} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("NOTICE missing required text %q", want)
 		}
 	}
 
-	if strings.Contains(text, "Crates not listed here have no licence file") {
-		t.Errorf("NOTICE still contains outdated missing-licence disclaimer")
+	if strings.Contains(notice, "Apache-2.0") {
+		for _, want := range []string{
+			"Apache License",
+			"Version 2.0, January 2004",
+			"END OF TERMS AND CONDITIONS",
+		} {
+			if !strings.Contains(license, want) {
+				t.Errorf("LICENSE missing Apache-2.0 text %q", want)
+			}
+		}
+	}
+
+	if strings.Contains(notice, "\nMIT:\n") || strings.Contains(notice, "MIT OR Apache-2.0") {
+		for _, want := range []string{
+			"Permission is hereby granted, free of charge, to any person obtaining a copy",
+			"to deal\nin the Software without restriction",
+			`THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND`,
+		} {
+			if !strings.Contains(notice, want) {
+				t.Errorf("NOTICE missing standard MIT permission text %q", want)
+			}
+		}
+	}
+
+	if strings.Contains(notice, "\nModified MIT") {
+		for _, want := range []string{
+			"Permission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\").",
+			"Permission to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software is only granted to those that have a higher competitive rank\nthan the copyright holder in Valorant (Riot Games, 2020), subject to the following\nconditions:",
+		} {
+			if !strings.Contains(notice, want) {
+				t.Errorf("NOTICE missing verbatim modified MIT permission text %q", want)
+			}
+		}
+	}
+
+	if strings.Contains(notice, "BSD-3-Clause") {
+		for _, want := range []string{
+			"Redistribution and use in source and binary forms, with or without\nmodification, are permitted provided that the following conditions are\nmet:",
+			"THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS",
+		} {
+			if !strings.Contains(notice, want) {
+				t.Errorf("NOTICE missing BSD-3-Clause permission text %q", want)
+			}
+		}
 	}
 }
 
-func parseNoticePortedCrates(t *testing.T, text string) []string {
+func parseNoticePortedCrates(t *testing.T, notice string) []string {
 	t.Helper()
 	const prefix = "Parts of this product are ported from third-party Rust crates"
-	start := strings.Index(text, prefix)
-	if start < 0 {
+	var para string
+	for _, block := range strings.Split(notice, "\n\n") {
+		if strings.HasPrefix(block, prefix) {
+			para = block
+			break
+		}
+	}
+	if para == "" {
 		t.Fatalf("NOTICE missing ported crates paragraph starting with %q", prefix)
 	}
-	rest := text[start:]
-	end := strings.Index(rest, "\n\n")
-	if end >= 0 {
-		rest = rest[:end]
-	}
-	colon := strings.Index(rest, ":")
+	colon := strings.Index(para, ":")
 	if colon < 0 {
-		t.Fatalf("ported crates paragraph missing colon: %q", rest)
+		t.Fatalf("ported crates paragraph missing colon: %q", para)
 	}
-	list := strings.TrimSpace(rest[colon+1:])
-	list = strings.TrimSuffix(list, ".")
-	list = strings.ReplaceAll(list, "\n", " ")
-	list = strings.ReplaceAll(list, " and ", ", ")
+	listText := strings.TrimSpace(para[colon+1:])
+	listText = strings.TrimSuffix(listText, ".")
+	listText = strings.ReplaceAll(listText, "\n", " ")
 
 	var crates []string
-	for part := range strings.SplitSeq(list, ",") {
-		name := strings.TrimSpace(part)
-		if name != "" {
-			crates = append(crates, name)
+	for _, part := range strings.Split(listText, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
 		}
+		if before, after, ok := strings.Cut(part, " and "); ok {
+			if a := strings.TrimSpace(before); a != "" {
+				crates = append(crates, a)
+			}
+			if b := strings.TrimSpace(after); b != "" {
+				crates = append(crates, b)
+			}
+			continue
+		}
+		crates = append(crates, part)
 	}
 	return crates
 }
 
-func parseNoticeCopyrightEntries(text string) map[string]string {
+func parseNoticeCopyrightEntries(notice string) map[string]string {
 	entries := make(map[string]string)
-	for line := range strings.SplitSeq(text, "\n") {
-		if !strings.HasPrefix(line, "- ") {
+	var current string
+	for _, line := range strings.Split(notice, "\n") {
+		if strings.HasPrefix(line, "- ") {
+			rest := strings.TrimPrefix(line, "- ")
+			name, val, ok := strings.Cut(rest, ":")
+			if ok {
+				current = strings.TrimSpace(name)
+				entries[current] = strings.TrimSpace(val)
+				continue
+			}
+		}
+		if current != "" && strings.HasPrefix(line, "  ") {
+			entries[current] += "\n" + strings.TrimSpace(line)
 			continue
 		}
-		body := strings.TrimPrefix(line, "- ")
-		name, notice, ok := strings.Cut(body, ":")
-		if !ok {
-			continue
-		}
-		entries[strings.TrimSpace(name)] = strings.TrimSpace(notice)
+		current = ""
 	}
 	return entries
 }

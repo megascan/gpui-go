@@ -251,6 +251,24 @@ func (c *assetCache) trim(keep *assetSlot, cx *App) {
 	}
 }
 
+func (c *assetCache) clear(cx *App) {
+	for element := c.order.Front(); element != nil; {
+		next := element.Next()
+		slot := element.Value.(*assetSlot)
+		if slot.load != nil {
+			if dropper, ok := slot.load.(interface{ dropEvicted(*App) }); ok {
+				dropper.dropEvicted(cx)
+			}
+			slot.load.release()
+		}
+		element = next
+	}
+	clear(c.entries)
+	c.order.Init()
+	c.bytes = 0
+	clear(c.windowFrames)
+}
+
 func assetResultBytes(result any) int64 {
 	switch result := result.(type) {
 	case scheduler.Result[*RenderImage]:
