@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -110,6 +111,25 @@ func (s *Svg) ElementID() (ElementID, bool) {
 // SourceLocation returns where the element was created.
 func (s *Svg) SourceLocation() *SourceLocation {
 	return s.interactivity.SourceLocation()
+}
+
+// A11yRole returns the SVG's accessible role, defaulting to RoleImage when labeled.
+func (s *Svg) A11yRole() (a11y.Role, bool) {
+	if role, ok := s.interactivity.overrideRole.Get(); ok {
+		if role == a11y.RoleGenericContainer {
+			return 0, false
+		}
+		return role, true
+	}
+	if label, ok := s.interactivity.aria.label.Get(); ok && label != "" {
+		return a11y.RoleImage, true
+	}
+	return 0, false
+}
+
+// WriteA11yInfo writes the SVG's accessibility properties to node.
+func (s *Svg) WriteA11yInfo(node *a11y.Node) {
+	s.interactivity.writeA11yInfo(node)
 }
 
 // RequestLayout requests the element's layout.
