@@ -158,9 +158,9 @@ func (a *windowA11y) applyActiveElementTransform(transform affine2, scale float3
 
 func (a *windowA11y) endFrame(frame frameDebugInfo) a11y.TreeUpdate {
 	update := a.nodes.finalize()
-	a.debug.capture(&update, a.nodes.focus, a.nodes.activeDescendant, a.windowTitle, frame)
+	a.nodes.allNodes = a.debug.capture(update, a.nodes.focus, a.nodes.activeDescendant, a.windowTitle, frame)
 	if gpuiutil.DebugAssertions {
-		a.debug.captureNodeInfo(a.nodes.nodeInfo)
+		a.nodes.nodeInfo = a.debug.captureNodeInfo(a.nodes.nodeInfo)
 	}
 	return update
 }
@@ -371,6 +371,7 @@ func (b *a11yNodeBuilder) popAny() {
 	id := b.idsStack[len(b.idsStack)-1]
 	node := b.nodesStack[len(b.nodesStack)-1]
 	b.idsStack = b.idsStack[:len(b.idsStack)-1]
+	b.nodesStack[len(b.nodesStack)-1] = a11y.Node{}
 	b.nodesStack = b.nodesStack[:len(b.nodesStack)-1]
 	if top := len(b.childrenStack) - 1; top >= 0 {
 		children := b.childrenStack[top]
@@ -383,8 +384,10 @@ func (b *a11yNodeBuilder) popAny() {
 }
 
 func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
+	clear(b.allNodes)
 	b.allNodes = b.allNodes[:0]
 	b.idsStack = b.idsStack[:0]
+	clear(b.nodesStack)
 	b.nodesStack = b.nodesStack[:0]
 	b.childrenStack = b.childrenStack[:0]
 	if b.seenIDs == nil {
@@ -393,8 +396,7 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	clear(b.seenIDs)
 	if b.nodeInfo == nil {
 		b.nodeInfo = make(map[a11y.NodeID]nodeDebugInfo)
-	}
-	if gpuiutil.DebugAssertions {
+	} else if gpuiutil.DebugAssertions {
 		clear(b.nodeInfo)
 	}
 	rootNode := a11y.NewNode(a11y.RoleWindow)
