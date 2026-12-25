@@ -116,7 +116,7 @@ func loadSecurity() error {
 			securityErr = err
 			return
 		}
-		lib, err := purego.Dlopen(securityPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(securityPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			securityErr = fmt.Errorf("apple: open %s: %w", securityPath, err)
 			return
