@@ -9,6 +9,15 @@ import (
 	"github.com/megascan/gpui-go/a11y"
 )
 
+func findA11yNodeByID(update a11y.TreeUpdate, id a11y.NodeID) (a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if entry.ID == id {
+			return entry.Node, true
+		}
+	}
+	return a11y.Node{}, false
+}
+
 type tooltipHost struct {
 	focusA gpui.FocusHandle
 	focusB gpui.FocusHandle
@@ -112,15 +121,18 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		if authorID, ok := tipNode.AuthorID(); !ok || authorID != "ui-tooltip-tip-a" {
 			t.Fatalf("tooltip authorID = %q (%v), want ui-tooltip-tip-a", authorID, ok)
 		}
-		_, saveNode, ok = findA11yNodeByLabel(update, "Save")
-		if !ok {
-			t.Fatal("missing Save button node while tooltip visible")
+		_, saveNode, found := findA11yNodeByLabel(update, "Save")
+		if !found {
+			t.Fatal("missing Save button node on hover")
 		}
 		if desc, ok := saveNode.Description(); !ok || desc != "Save changes" {
 			t.Fatalf("trigger description while visible = %q (%v), want Save changes", desc, ok)
 		}
 		if got := saveNode.DescribedBy(); !slices.Equal(got, []a11y.NodeID{tipID}) {
 			t.Fatalf("trigger DescribedBy = %v, want [%v]", got, tipID)
+		}
+		if ks, ok := saveNode.KeyboardShortcut(); !ok || ks != "Ctrl+S" {
+			t.Fatalf("Save KeyboardShortcut = %q (%v), want Ctrl+S", ks, ok)
 		}
 
 		tipBounds, ok := tipNode.Bounds()
@@ -157,7 +169,10 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); found {
 			t.Fatal("tooltip still in a11y tree after Escape")
 		}
-		_, saveNode, _ = findA11yNodeByLabel(update, "Save")
+		_, saveNode, found = findA11yNodeByLabel(update, "Save")
+		if !found {
+			t.Fatal("missing Save button node after Escape")
+		}
 		if got := saveNode.DescribedBy(); len(got) != 0 {
 			t.Fatalf("trigger DescribedBy after Escape = %v, want empty (no dangling IDs)", got)
 		}
@@ -171,8 +186,19 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		cx.RunUntilParked()
 
 		update, _ = cx.LastA11yTreeUpdate()
-		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); !found {
+		tipID, _, found = findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !found {
 			t.Fatal("expected RoleTooltip node on keyboard focus")
+		}
+		focusedNode, found := findA11yNodeByID(update, update.Focus)
+		if !found {
+			t.Fatalf("missing focused node %v", update.Focus)
+		}
+		if !slices.Contains(focusedNode.DescribedBy(), tipID) {
+			t.Fatalf("focused Save DescribedBy = %v, want to contain %v", focusedNode.DescribedBy(), tipID)
+		}
+		if ks, ok := focusedNode.KeyboardShortcut(); !ok || ks != "Ctrl+S" {
+			t.Fatalf("focused Save KeyboardShortcut = %q (%v), want Ctrl+S", ks, ok)
 		}
 
 		cx.SimulateKeystrokes("tab")
@@ -181,8 +207,23 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		cx.RunUntilParked()
 
 		update, _ = cx.LastA11yTreeUpdate()
-		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); !found {
+		customTipID, _, found := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !found {
 			t.Fatal("expected custom TooltipView RoleTooltip node on keyboard focus")
+		}
+		focusedNode, found = findA11yNodeByID(update, update.Focus)
+		if !found {
+			t.Fatalf("missing focused custom button node %v", update.Focus)
+		}
+		if !slices.Contains(focusedNode.DescribedBy(), customTipID) {
+			t.Fatalf("focused Custom DescribedBy = %v, want to contain %v", focusedNode.DescribedBy(), customTipID)
+		}
+		_, saveNode, found = findA11yNodeByLabel(update, "Save")
+		if !found {
+			t.Fatal("missing Save button node after blur")
+		}
+		if len(saveNode.DescribedBy()) != 0 {
+			t.Fatalf("Save DescribedBy after blur = %v, want empty", saveNode.DescribedBy())
 		}
 
 		cx.SimulateKeystrokes("escape")
@@ -190,6 +231,110 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		update, _ = cx.LastA11yTreeUpdate()
 		if _, _, found := findA11yNodeByRole(update, a11y.RoleTooltip); found {
 			t.Fatal("custom tooltip still in a11y tree after Escape")
+		}
+		focusedNode, found = findA11yNodeByID(update, update.Focus)
+		if !found {
+			t.Fatalf("missing focused custom button node after Escape")
+		}
+		if slices.Contains(focusedNode.DescribedBy(), customTipID) {
+			t.Fatalf("focused Custom DescribedBy still contains dismissed tooltip %v: %v", customTipID, focusedNode.DescribedBy())
+		}
+		if len(focusedNode.DescribedBy()) != 0 {
+			t.Fatalf("focused Custom DescribedBy after Escape = %v, want empty", focusedNode.DescribedBy())
+		}
+	})
+}
+
+type explicitTooltipMetadataHost struct {
+	focus gpui.FocusHandle
+}
+
+func (h *explicitTooltipMetadataHost) Drop(_ *gpui.App) {
+	h.focus.Release()
+}
+
+func (h *explicitTooltipMetadataHost) Render(window *gpui.Window, cx *gpui.Context[explicitTooltipMetadataHost]) gpui.IntoElement {
+	btn := WithTooltip(
+		Button(ButtonOptions{
+			ID:          gpui.ElementIDName("explicit-btn"),
+			Label:       "Export",
+			FocusHandle: &h.focus,
+			Style: ButtonStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+					return el.W(gpui.Px(80)).H(gpui.Px(28))
+				},
+			},
+		}, window, cx.App).
+			AriaKeyshortcuts("Alt+E").
+			AriaDescription("Explicit description").
+			AriaDescribedBy("extra-hint"),
+		"Export report",
+		TooltipShortcut("Ctrl+E"),
+	)
+
+	hint := gpui.NewDiv().
+		ID("extra-hint-div").
+		Role(a11y.RoleLabel).
+		AccessibilityID("extra-hint").
+		AriaLabel("Exports CSV")
+
+	return gpui.NewDiv().
+		SizeFull().
+		P(gpui.Px(20)).
+		Child(btn).
+		Child(hint)
+}
+
+func TestTooltip_PreservesExplicitTriggerMetadata(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[explicitTooltipMetadataHost]) *explicitTooltipMetadataHost {
+			return &explicitTooltipMetadataHost{focus: cx.FocusHandle()}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
+		cx.RunUntilParked()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		tipID, _, found := findA11yNodeByRole(update, a11y.RoleTooltip)
+		if !found {
+			t.Fatal("expected RoleTooltip node on focus")
+		}
+		hintID, _, found := findA11yNodeByLabel(update, "Exports CSV")
+		if !found {
+			t.Fatal("missing extra-hint node")
+		}
+		focusedNode, found := findA11yNodeByID(update, update.Focus)
+		if !found {
+			t.Fatalf("missing focused node %v", update.Focus)
+		}
+		if ks, ok := focusedNode.KeyboardShortcut(); !ok || ks != "Alt+E" {
+			t.Fatalf("KeyboardShortcut = %q (%v), want Alt+E", ks, ok)
+		}
+		if desc, ok := focusedNode.Description(); !ok || desc != "Explicit description" {
+			t.Fatalf("Description = %q (%v), want Explicit description", desc, ok)
+		}
+		wantDescribedBy := []a11y.NodeID{hintID, tipID}
+		if !slices.Equal(focusedNode.DescribedBy(), wantDescribedBy) {
+			t.Fatalf("DescribedBy = %v, want %v", focusedNode.DescribedBy(), wantDescribedBy)
+		}
+
+		cx.SimulateKeystrokes("escape")
+		cx.RunUntilParked()
+		update, _ = cx.LastA11yTreeUpdate()
+		focusedNode, found = findA11yNodeByID(update, update.Focus)
+		if !found {
+			t.Fatalf("missing focused node after Escape")
+		}
+		if !slices.Equal(focusedNode.DescribedBy(), []a11y.NodeID{hintID}) {
+			t.Fatalf("DescribedBy after Escape = %v, want [%v]", focusedNode.DescribedBy(), hintID)
 		}
 	})
 }

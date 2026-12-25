@@ -160,9 +160,11 @@ func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOptio
 		}
 	}
 	authorID := tooltipAuthorID(el)
-	el = el.AriaDescribedBy(authorID)
 	if text != "" && !el.Interactivity().HasAriaDescription() {
 		el = el.AriaDescription(gpui.SharedString(text))
+	}
+	if cfg.shortcut != "" && !el.Interactivity().HasAriaKeyshortcuts() {
+		el = el.AriaKeyshortcuts(gpui.SharedString(cfg.shortcut))
 	}
 	builder := tooltipWithShortcutAndAuthorID(text, cfg.shortcut, cfg.style, authorID)
 	if cfg.hoverable {
