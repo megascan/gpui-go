@@ -30,8 +30,10 @@ func NewMetalAtlas(device mtl.Device, supportsSharedStorage bool) *MetalAtlas {
 }
 
 // NewMetalAtlasWithQueue returns an empty atlas that retains device and commandQueue; when
-// commandQueue is non-zero, in-place tile updates stage through an MTLBlitCommandEncoder on the
-// queue so they serialize cleanly against in-flight render passes.
+// commandQueue is non-zero and supportsSharedStorage is true, in-place tile updates stage through
+// an MTLBlitCommandEncoder on the queue so they serialize cleanly against in-flight render passes.
+// Managed atlases (supportsSharedStorage == false) use ReplaceRegion so CPU and GPU copies stay
+// coherent.
 func NewMetalAtlasWithQueue(device mtl.Device, commandQueue mtl.CommandQueue, supportsSharedStorage bool) *MetalAtlas {
 	return &MetalAtlas{state: gpui.NewAtlasState(&metalAtlasTextures{
 		device:                mtl.Retain(device),
@@ -229,7 +231,7 @@ func (t *metalAtlasTextures) Update(tile gpui.AtlasTile, bytes []byte) error {
 	if !ok {
 		return errors.New("looking up atlas texture")
 	}
-	if t.commandQueue != 0 {
+	if t.commandQueue != 0 && t.supportsSharedStorage {
 		return t.uploadBlit(texture, tile.Bounds.Origin, &upload)
 	}
 	return texture.upload(tile.Bounds.Origin, &upload)

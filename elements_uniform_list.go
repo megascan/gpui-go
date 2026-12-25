@@ -62,8 +62,9 @@ type UniformList struct {
 
 // UniformListFrameState is the frame state used by the UniformList.
 type UniformListFrameState struct {
-	items       []AnyElement
-	decorations []AnyElement
+	items        []AnyElement
+	decorations  []AnyElement
+	measuredItem Option[Size[Pixels]]
 }
 
 // UniformListScrollHandle is a handle for controlling the scroll position of a uniform list.
@@ -248,13 +249,17 @@ func (l *UniformList) SourceLocation() *SourceLocation {
 	return nil
 }
 
-// RequestLayout measures an item and requests the list's layout.
+// RequestLayout measures an item when sizing requires it and requests the list's layout.
 func (l *UniformList) RequestLayout(globalID *GlobalElementID, inspectorID *InspectorElementID, window *Window, cx *App) (LayoutID, UniformListFrameState) {
 	maxItems := l.itemCount
-	itemSize := l.measureItem(None[Pixels](), window, cx)
+	var measuredItem Option[Size[Pixels]]
+	if l.sizingBehavior == ListSizingBehaviorInfer {
+		measuredItem = Some(l.measureItem(None[Pixels](), window, cx))
+	}
 	layoutID := l.interactivity.RequestLayout(globalID, inspectorID, window, cx, func(style Style, window *Window, cx *App) LayoutID {
 		switch l.sizingBehavior {
 		case ListSizingBehaviorInfer:
+			itemSize := measuredItem.UnwrapOrDefault()
 			return window.WithTextStyle(optionalTextStyle(&style), func(window *Window) LayoutID {
 				return window.RequestMeasuredLayout(style, func(knownDimensions SizeOf[Option[Pixels]], availableSpace SizeOf[AvailableSpace], _ *Window, _ *App) Size[Pixels] {
 					desiredHeight := pixelsMulUsize(itemSize.Height, maxItems)
@@ -280,7 +285,7 @@ func (l *UniformList) RequestLayout(globalID *GlobalElementID, inspectorID *Insp
 		}
 	})
 
-	return layoutID, UniformListFrameState{}
+	return layoutID, UniformListFrameState{measuredItem: measuredItem}
 }
 
 // Prepaint lays out and prepaints the visible items and decorations.
@@ -296,7 +301,11 @@ func (l *UniformList) Prepaint(globalID *GlobalElementID, inspectorID *Inspector
 
 	canScrollHorizontally := l.horizontalSizingBehavior == ListHorizontalSizingBehaviorUnconstrained
 
-	longestItemSize := l.measureItem(None[Pixels](), window, cx)
+	longestItemSize, ok := frameState.measuredItem.Get()
+	if !ok {
+		longestItemSize = l.measureItem(None[Pixels](), window, cx)
+		frameState.measuredItem = Some(longestItemSize)
+	}
 	contentWidth := paddedBounds.Size.Width
 	if canScrollHorizontally {
 		contentWidth = max(paddedBounds.Size.Width, longestItemSize.Width)
