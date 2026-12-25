@@ -1,6 +1,7 @@
 package textinput
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/megascan/gpui-go"
@@ -11,7 +12,11 @@ func TestForm_TypeAndSubmit(t *testing.T) {
 		view, cx := tc.Cx().AddWindowView(NewForm)
 		defer view.Release()
 		cx.SimulateInput("Night mode")
-		cx.SimulateKeystrokes("ctrl-backspace enter")
+		wordDelete := "ctrl-backspace"
+		if runtime.GOOS == "darwin" {
+			wordDelete = "alt-backspace"
+		}
+		cx.SimulateKeystrokes(wordDelete + " enter")
 		cx.SimulateKeystrokes("down")
 		cx.Update(func(_ *gpui.Window, cx *gpui.App) {
 			f := view.Read(cx)

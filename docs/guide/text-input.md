@@ -137,11 +137,15 @@ The field reports `RoleTextInput` (`RoleMultilineTextInput` when multi-line, `Ro
 
 ## Testing
 
-Drive the field with a `VisualTestContext`: focus it, then use `SimulateInput` for text and `SimulateKeystrokes` for keys:
+Drive the field with a `VisualTestContext`: focus it, then use `SimulateInput` for text and `SimulateKeystrokes` for keys (on macOS, word deletion uses `alt-backspace` instead of `ctrl-backspace`):
 
 ```go
 view, cx := tc.Cx().AddWindowView(NewForm)
 defer view.Release()
 cx.SimulateInput("Night mode")
-cx.SimulateKeystrokes("ctrl-backspace enter")
+wordDelete := "ctrl-backspace"
+if runtime.GOOS == "darwin" {
+	wordDelete = "alt-backspace"
+}
+cx.SimulateKeystrokes(wordDelete + " enter")
 ```
