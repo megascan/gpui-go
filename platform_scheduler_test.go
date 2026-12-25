@@ -1,9 +1,11 @@
 package gpui
 
 import (
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -211,5 +213,130 @@ func TestPlatformScheduler_SpawnDedicatedDetachedChildOutlivesRoot(t *testing.T)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("detached child failed to complete after gate was released")
+	}
+}
+
+func TestPlatformScheduler_BlockOnPumpsMainThreadTasks(t *testing.T) {
+	dispatcher := NewThreadedDispatcher()
+	foreground := NewForegroundExecutor(dispatcher)
+	background := NewBackgroundExecutor(dispatcher)
+	defer runtime.KeepAlive(foreground)
+	defer runtime.KeepAlive(background)
+
+	future := scheduler.Async(func(s *scheduler.Scope) int {
+		inner := foreground.Spawn(func(*scheduler.Scope) (int, error) {
+			if !dispatcher.IsMainThread() {
+				t.Error("inner foreground task must run on the main thread")
+			}
+			return 21, nil
+		})
+		a, err := inner.Await(s)
+		if err != nil {
+			t.Errorf("inner task failed: %v", err)
+		}
+
+		delayed := background.Spawn(func(bs *scheduler.Scope) (int, error) {
+			time.Sleep(10 * time.Millisecond)
+			fg := foreground.ToSend().Spawn(func(*scheduler.Scope) (int, error) {
+				if !dispatcher.IsMainThread() {
+					t.Error("delayed foreground task must run on the main thread")
+				}
+				return 21, nil
+			})
+			return fg.Await(bs)
+		})
+		b, err := delayed.Await(s)
+		if err != nil {
+			t.Errorf("delayed task failed: %v", err)
+		}
+		return a + b
+	})
+
+	done := make(chan int, 1)
+	go func() {
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			panic("ForegroundExecutor.BlockOn deadlocked on main thread")
+		}
+	}()
+
+	got := foreground.BlockOn(future)
+	done <- got
+	if got != 42 {
+		t.Fatalf("BlockOn = %d, want 42", got)
+	}
+}
+
+func TestPlatformScheduler_BlockFinalPollOnExpiredTimeout(t *testing.T) {
+	s := NewPlatformScheduler(newSmokeDispatcher())
+
+	polls := 0
+	zeroTimeout := time.Duration(0)
+	readyOnSecondPoll := scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
+		polls++
+		return struct{}{}, polls >= 2
+	})
+	if !s.Block(nil, readyOnSecondPoll, &zeroTimeout) {
+		t.Fatal("Block with zero timeout must perform a final poll before returning false")
+	}
+	if polls != 2 {
+		t.Fatalf("polls = %d, want 2", polls)
+	}
+
+	var ready atomic.Bool
+	shortTimeout := 5 * time.Millisecond
+	pollCount := 0
+	readyOnExpiry := scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
+		pollCount++
+		if pollCount == 1 {
+			go func() {
+				time.Sleep(2 * time.Millisecond)
+				ready.Store(true)
+			}()
+			return struct{}{}, false
+		}
+		return struct{}{}, ready.Load()
+	})
+	if !s.Block(nil, readyOnExpiry, &shortTimeout) {
+		t.Fatal("Block with expired timeout must return true when future became ready concurrently")
+	}
+}
+
+func TestPlatformScheduler_ForegroundExecutorExpiredWeakClosesRunnable(t *testing.T) {
+	dispatcher := NewThreadedDispatcher()
+	s := NewPlatformScheduler(dispatcher)
+	weakS := weak.Make(s)
+	sender, receiver := scheduler.Oneshot[struct{}]()
+
+	var unwound atomic.Bool
+	s.ForegroundExecutor().Spawn(func(sc *scheduler.Scope) (struct{}, error) {
+		defer unwound.Store(true)
+		_, _ = receiver.Recv(sc)
+		return struct{}{}, nil
+	}).Detach()
+
+	dispatcher.RunUntilIdle()
+	if unwound.Load() {
+		t.Fatal("coroutine unwound before wake")
+	}
+
+	s = nil
+	collected := false
+	for range 20 {
+		runtime.GC()
+		if weakS.Value() == nil {
+			collected = true
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !collected {
+		t.Fatal("PlatformScheduler was not garbage collected")
+	}
+
+	sender.Close()
+	if !unwound.Load() {
+		t.Fatal("expired weak PlatformScheduler dispatch must close runnable and unwind coroutine")
 	}
 }

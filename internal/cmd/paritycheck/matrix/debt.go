@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 func lintDebtLedger(root string) ([]Problem, error) {
@@ -180,10 +181,12 @@ func sortedKeys(m map[string]int) []string {
 	return out
 }
 
+const apiFactsRel = "docs/port/api-facts.md"
+
 var docReferenceTargets = []string{
 	"docs/api-contracts.md",
 	"AGENT.md",
-	"docs/port/api-facts.md",
+	apiFactsRel,
 }
 
 var absentPathChecks = []struct {
@@ -194,29 +197,61 @@ var absentPathChecks = []struct {
 	{relPath: "internal/jsonschema", needle: "internal/jsonschema"},
 }
 
-var standardBuildTags = map[string]bool{
-	"aix": true, "android": true, "darwin": true, "dragonfly": true, "freebsd": true,
-	"hurd": true, "illumos": true, "ios": true, "js": true, "linux": true,
-	"nacl": true, "netbsd": true, "openbsd": true, "plan9": true, "solaris": true,
-	"tamago": true, "unix": true, "wasip1": true, "windows": true, "zos": true,
-
-	"386": true, "amd64": true, "amd64p32": true, "arm": true, "armbe": true,
-	"arm64": true, "arm64be": true, "loong64": true, "mips": true, "mipsle": true,
-	"mips64": true, "mips64le": true, "mips64p32": true, "mips64p32le": true,
-	"ppc": true, "ppc64": true, "ppc64le": true, "riscv": true, "riscv64": true,
-	"s390": true, "s390x": true, "sparc": true, "sparc64": true, "wasm": true,
-
-	"asan": true, "boringcrypto": true, "cgo": true, "cmd_go_bootstrap": true,
-	"compiler_bootstrap": true, "fuzz": true, "gc": true, "gccgo": true,
-	"ignore": true, "msan": true, "netgo": true, "osusergo": true, "purego": true,
-	"race": true, "timetzdata": true,
-}
+var standardBuildTags = func() map[string]bool {
+	m := map[string]bool{
+		"386":                true,
+		"amd64":              true,
+		"amd64p32":           true,
+		"arm":                true,
+		"armbe":              true,
+		"arm64":              true,
+		"arm64be":            true,
+		"loong64":            true,
+		"mips":               true,
+		"mipsle":             true,
+		"mips64":             true,
+		"mips64le":           true,
+		"mips64p32":          true,
+		"mips64p32le":        true,
+		"ppc":                true,
+		"ppc64":              true,
+		"ppc64le":            true,
+		"riscv":              true,
+		"riscv64":            true,
+		"s390":               true,
+		"s390x":              true,
+		"sparc":              true,
+		"sparc64":            true,
+		"wasm":               true,
+		"tamago":             true,
+		"unix":               true,
+		"asan":               true,
+		"boringcrypto":       true,
+		"cgo":                true,
+		"cmd_go_bootstrap":   true,
+		"compiler_bootstrap": true,
+		"fuzz":               true,
+		"gc":                 true,
+		"gccgo":              true,
+		"ignore":             true,
+		"msan":               true,
+		"netgo":              true,
+		"osusergo":           true,
+		"purego":             true,
+		"race":               true,
+		"timetzdata":         true,
+	}
+	for _, g := range knownGOOS {
+		m[g] = true
+	}
+	return m
+}()
 
 func isStandardBuildTag(tag string) bool {
 	if standardBuildTags[tag] {
 		return true
 	}
-	return strings.HasPrefix(tag, "go1.") || strings.HasPrefix(tag, "goexperiment.")
+	return tag == "go1" || strings.HasPrefix(tag, "go1.") || strings.HasPrefix(tag, "goexperiment.")
 }
 
 func lintDocs(root string, byDir map[string][]*goFile) ([]Problem, error) {
@@ -238,7 +273,6 @@ func lintDocs(root string, byDir map[string][]*goFile) ([]Problem, error) {
 		}
 	}
 
-	apiFactsRel := "docs/port/api-facts.md"
 	apiFactsData, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(apiFactsRel)))
 	if errors.Is(err, os.ErrNotExist) {
 		return probs, nil
@@ -248,9 +282,9 @@ func lintDocs(root string, byDir map[string][]*goFile) ([]Problem, error) {
 	}
 	apiFactsLines := splitLines(string(apiFactsData))
 
-	probs = append(probs, lintCustomBuildTags(apiFactsRel, apiFactsLines, byDir)...)
+	probs = append(probs, lintAPIFactsBuildTags(apiFactsLines, byDir)...)
 
-	exProbs, err := lintExamplesCatalog(root, apiFactsRel, apiFactsLines)
+	exProbs, err := lintAPIFactsExamples(root, apiFactsLines)
 	if err != nil {
 		return nil, err
 	}
@@ -304,35 +338,73 @@ func splitLines(s string) []string {
 	return raw
 }
 
-func lintCustomBuildTags(apiFactsRel string, apiFactsLines []string, byDir map[string][]*goFile) []Problem {
-	tags := collectCustomBuildTags(byDir)
-	if len(tags) == 0 {
+func lintAPIFactsBuildTags(lines []string, byDir map[string][]*goFile) []Problem {
+	customTags := collectCustomBuildTags(byDir)
+	if len(customTags) == 0 {
 		return nil
 	}
-	sectionLine, sectionText := extractBuildTagsBlock(apiFactsLines)
-	reportLine := sectionLine
-	if reportLine == 0 {
-		reportLine = 1
+
+	buildTagsLine := 0
+	inBuildTags := false
+	documented := map[string]bool{}
+	for i, line := range lines {
+		lineNum := i + 1
+		trimmed := strings.TrimSpace(line)
+		if !inBuildTags {
+			if strings.HasPrefix(trimmed, "Build tags") || strings.HasPrefix(trimmed, "## Build tags") || strings.HasPrefix(trimmed, "### Build tags") {
+				inBuildTags = true
+				buildTagsLine = lineNum
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "## ") {
+			break
+		}
+		if trimmed != "" && !strings.HasPrefix(trimmed, "-") && !strings.HasPrefix(trimmed, "### ") && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			break
+		}
+		for _, tok := range extractBacktickTokens(line) {
+			documented[tok] = true
+		}
 	}
+
+	if buildTagsLine == 0 {
+		return []Problem{{
+			File: apiFactsRel,
+			Line: 1,
+			Msg:  "missing Build tags section for custom //go:build tags",
+		}}
+	}
+
+	tags := make([]string, 0, len(customTags))
+	for tag := range customTags {
+		tags = append(tags, tag)
+	}
+	sort.Strings(tags)
+
 	var probs []Problem
 	for _, tag := range tags {
-		if !strings.Contains(sectionText, "`"+tag+"`") {
+		if !documented[tag] {
 			probs = append(probs, Problem{
 				File: apiFactsRel,
-				Line: reportLine,
-				Msg:  fmt.Sprintf("missing custom build tag %q in Build tags section", tag),
+				Line: buildTagsLine,
+				Msg:  fmt.Sprintf("missing custom build tag %q (used in %s)", tag, customTags[tag]),
 			})
 		}
 	}
 	return probs
 }
 
-func collectCustomBuildTags(byDir map[string][]*goFile) []string {
-	seen := map[string]bool{}
+func collectCustomBuildTags(byDir map[string][]*goFile) map[string]string {
+	found := map[string]string{}
 	for _, files := range byDir {
 		for _, f := range files {
 			if f.ast == nil {
 				continue
+			}
+			fileRel := f.name
+			if f.rel != "" && f.rel != "." {
+				fileRel = f.rel + "/" + f.name
 			}
 			for _, cg := range f.ast.Comments {
 				if cg.Pos() >= f.ast.Package {
@@ -346,75 +418,154 @@ func collectCustomBuildTags(byDir map[string][]*goFile) []string {
 					if err != nil {
 						continue
 					}
-					collectConstraintTags(expr, seen)
+					collectCustomTags(expr, fileRel, found)
 				}
 			}
 		}
 	}
-	var out []string
-	for tag := range seen {
-		if !isStandardBuildTag(tag) {
-			out = append(out, tag)
+	return found
+}
+
+func collectCustomTags(expr constraint.Expr, rel string, out map[string]string) {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		if !isStandardBuildTag(e.Tag) {
+			if prev, ok := out[e.Tag]; !ok || rel < prev {
+				out[e.Tag] = rel
+			}
 		}
+	case *constraint.NotExpr:
+		collectCustomTags(e.X, rel, out)
+	case *constraint.AndExpr:
+		collectCustomTags(e.X, rel, out)
+		collectCustomTags(e.Y, rel, out)
+	case *constraint.OrExpr:
+		collectCustomTags(e.X, rel, out)
+		collectCustomTags(e.Y, rel, out)
 	}
-	sort.Strings(out)
+}
+
+func extractBacktickTokens(line string) []string {
+	var out []string
+	rest := line
+	for {
+		start := strings.IndexByte(rest, '`')
+		if start < 0 {
+			break
+		}
+		rest = rest[start+1:]
+		end := strings.IndexByte(rest, '`')
+		if end < 0 {
+			break
+		}
+		tok := strings.TrimSpace(rest[:end])
+		if tok != "" {
+			out = append(out, tok)
+		}
+		rest = rest[end+1:]
+	}
 	return out
 }
 
-func collectConstraintTags(expr constraint.Expr, dst map[string]bool) {
-	switch e := expr.(type) {
-	case *constraint.TagExpr:
-		dst[e.Tag] = true
-	case *constraint.NotExpr:
-		collectConstraintTags(e.X, dst)
-	case *constraint.AndExpr:
-		collectConstraintTags(e.X, dst)
-		collectConstraintTags(e.Y, dst)
-	case *constraint.OrExpr:
-		collectConstraintTags(e.X, dst)
-		collectConstraintTags(e.Y, dst)
+func lintAPIFactsExamples(root string, lines []string) ([]Problem, error) {
+	exampleDirs, err := runnableExampleDirs(root)
+	if err != nil {
+		return nil, err
 	}
-}
 
-func extractBuildTagsBlock(lines []string) (int, string) {
-	start := 0
+	examplesLine := 0
+	inExamples := false
+	documented := map[string]int{}
+	var probs []Problem
+
 	for i, line := range lines {
-		if strings.HasPrefix(line, "Build tags") {
-			start = i + 1
-			break
-		}
-	}
-	if start == 0 {
-		return 0, ""
-	}
-	var b strings.Builder
-	seenBullet := false
-	for i := start; i < len(lines); i++ {
-		line := lines[i]
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "## ") {
-			break
-		}
-		if trimmed == "" {
-			if seenBullet {
-				break
+		lineNum := i + 1
+		if !inExamples {
+			if strings.HasPrefix(line, "## Examples") {
+				inExamples = true
+				examplesLine = lineNum
 			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "- ") {
-			seenBullet = true
-			b.WriteString(line)
-			b.WriteByte('\n')
-			continue
-		}
-		if seenBullet {
+		if strings.HasPrefix(line, "## ") {
 			break
 		}
+		if !strings.HasPrefix(line, "- ") {
+			continue
+		}
+		body := strings.TrimPrefix(line, "- ")
+		rawName, desc, ok := strings.Cut(body, ":")
+		if !ok {
+			continue
+		}
+		name := strings.Trim(strings.TrimSpace(rawName), "`")
+		if name == "" {
+			continue
+		}
+		if _, dup := documented[name]; dup {
+			probs = append(probs, Problem{
+				File: apiFactsRel,
+				Line: lineNum,
+				Msg:  fmt.Sprintf("duplicate example %q in Examples section", name),
+			})
+			continue
+		}
+		documented[name] = lineNum
+
+		if exampleDirs[name] && containsWordCI(desc, "todo") {
+			hasGo, err := dirHasGoFile(filepath.Join(root, "examples", name))
+			if err != nil {
+				return nil, err
+			}
+			if hasGo {
+				probs = append(probs, Problem{
+					File: apiFactsRel,
+					Line: lineNum,
+					Msg:  fmt.Sprintf("example %q is marked todo but examples/%s already has a Go implementation", name, name),
+				})
+			}
+		}
 	}
-	return start, b.String()
+
+	if len(exampleDirs) > 0 && examplesLine == 0 {
+		return append(probs, Problem{
+			File: apiFactsRel,
+			Line: 1,
+			Msg:  "missing ## Examples section",
+		}), nil
+	}
+
+	if examplesLine > 0 {
+		dirNames := make([]string, 0, len(exampleDirs))
+		for name := range exampleDirs {
+			dirNames = append(dirNames, name)
+		}
+		sort.Strings(dirNames)
+		for _, name := range dirNames {
+			if _, ok := documented[name]; !ok {
+				probs = append(probs, Problem{
+					File: apiFactsRel,
+					Line: examplesLine,
+					Msg:  fmt.Sprintf("missing runnable example %q from Examples section", name),
+				})
+			}
+		}
+
+		for _, name := range sortedKeys(documented) {
+			if !exampleDirs[name] {
+				probs = append(probs, Problem{
+					File: apiFactsRel,
+					Line: documented[name],
+					Msg:  fmt.Sprintf("stale example %q in Examples section (directory examples/%s does not exist)", name, name),
+				})
+			}
+		}
+	}
+
+	return probs, nil
 }
 
-func lintExamplesCatalog(root, apiFactsRel string, apiFactsLines []string) ([]Problem, error) {
+func runnableExampleDirs(root string) (map[string]bool, error) {
 	entries, err := os.ReadDir(filepath.Join(root, "examples"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -422,7 +573,7 @@ func lintExamplesCatalog(root, apiFactsRel string, apiFactsLines []string) ([]Pr
 	if err != nil {
 		return nil, err
 	}
-	var dirs []string
+	out := map[string]bool{}
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
@@ -431,64 +582,49 @@ func lintExamplesCatalog(root, apiFactsRel string, apiFactsLines []string) ([]Pr
 		if name == "internal" || strings.HasPrefix(name, ".") {
 			continue
 		}
-		dirs = append(dirs, name)
+		out[name] = true
 	}
-	if len(dirs) == 0 {
-		return nil, nil
-	}
-	sort.Strings(dirs)
-
-	sectionLine, documented := extractExamplesSection(apiFactsLines)
-	reportLine := sectionLine
-	if reportLine == 0 {
-		reportLine = 1
-	}
-	var probs []Problem
-	for _, name := range dirs {
-		if !documented[name] {
-			probs = append(probs, Problem{
-				File: apiFactsRel,
-				Line: reportLine,
-				Msg:  fmt.Sprintf("missing runnable example %q in ## Examples section", name),
-			})
-		}
-	}
-	return probs, nil
+	return out, nil
 }
 
-func extractExamplesSection(lines []string) (int, map[string]bool) {
-	headingLine := 0
-	found := map[string]bool{}
-	inSection := false
-	for i, line := range lines {
-		if strings.HasPrefix(line, "## ") {
-			if strings.HasPrefix(line, "## Examples") {
-				inSection = true
-				headingLine = i + 1
-				continue
-			}
-			if inSection {
-				break
-			}
-		}
-		if !inSection {
-			continue
-		}
-		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "- ")
-		if !ok {
-			continue
-		}
-		colon := strings.IndexByte(rest, ':')
-		if colon < 0 {
-			continue
-		}
-		name := strings.TrimSpace(rest[:colon])
-		name = strings.Trim(name, "`")
-		if name != "" {
-			found[name] = true
+func dirHasGoFile(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".go") {
+			return true, nil
 		}
 	}
-	return headingLine, found
+	return false, nil
+}
+
+func containsWordCI(s, word string) bool {
+	lower := strings.ToLower(s)
+	target := strings.ToLower(word)
+	for offset := 0; offset < len(lower); {
+		idx := strings.Index(lower[offset:], target)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(target)
+		leftOK := start == 0 || !isWordChar(rune(lower[start-1]))
+		rightOK := end == len(lower) || !isWordChar(rune(lower[end]))
+		if leftOK && rightOK {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func isWordChar(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
 func lintGoOnlyPackages(root, apiFactsRel string, apiFactsLines []string) ([]Problem, error) {

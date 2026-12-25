@@ -258,7 +258,7 @@ Env vars read by the code
 				"custom_tag.go": "//go:build linux && custom_feature\n\npackage m\n",
 			}),
 			wantFile: "docs/port/api-facts.md",
-			wantMsg:  `missing custom build tag "custom_feature" in Build tags section`,
+			wantMsg:  `missing custom build tag "custom_feature" (used in custom_tag.go)`,
 		},
 		{
 			name: "missing runnable example fails",
@@ -266,7 +266,7 @@ Env vars read by the code
 				"examples/new_demo/main.go": "package main\n",
 			}),
 			wantFile: "docs/port/api-facts.md",
-			wantMsg:  `missing runnable example "new_demo" in ## Examples section`,
+			wantMsg:  `missing runnable example "new_demo" from Examples section`,
 		},
 		{
 			name: "missing Go-only package fails",
@@ -299,6 +299,122 @@ Env vars read by the code
 			}
 			if !found {
 				t.Fatalf("want problem on %q with positive line number, got %v", tt.wantFile, probs)
+			}
+		})
+	}
+}
+
+func TestLint_APIFacts(t *testing.T) {
+	validAPIFacts := `# gpui-go API fact sheet (verified)
+
+Build tags (2 custom tags)
+- User-facing:
+  - ` + "`gpui_release`" + `: disables debug assertions.
+- Internal and test-only:
+  - ` + "`deps`" + `: pins third-party dependencies.
+
+Env vars read by the code
+- ` + "`ZED_HEADLESS`" + `
+
+## Examples (examples/, one line each)
+
+- alpha: alpha example.
+- beta: beta example.
+`
+
+	baseFiles := func(extra map[string]string) map[string]string {
+		files := map[string]string{
+			"docs/port/api-facts.md":               validAPIFacts,
+			"release.go":                           "//go:build gpui_release\n\npackage m\n",
+			"deps.go":                              "//go:build deps && linux && amd64 && cgo && unix && !race && go1.21\n\npackage m\n",
+			"examples/alpha/main.go":               "package main\n\nfunc main() {}\n",
+			"examples/beta/main.go":                "package main\n\nfunc main() {}\n",
+			"examples/internal/support/support.go": "package support\n",
+		}
+		for k, v := range extra {
+			if v == "" {
+				delete(files, k)
+			} else {
+				files[k] = v
+			}
+		}
+		return files
+	}
+
+	tests := []struct {
+		name    string
+		files   map[string]string
+		wantMsg string
+	}{
+		{
+			name:  "valid api-facts passes with standard tags ignored",
+			files: baseFiles(nil),
+		},
+		{
+			name: "references nonexistent internal/jsonschema",
+			files: baseFiles(map[string]string{
+				"docs/port/api-facts.md": validAPIFacts + "\n- imports `internal/jsonschema`\n",
+			}),
+			wantMsg: "references internal/jsonschema, which does not exist",
+		},
+		{
+			name: "undocumented custom build tag",
+			files: baseFiles(map[string]string{
+				"extra_tag.go": "//go:build custom_flag && !windows\n\npackage m\n",
+			}),
+			wantMsg: `missing custom build tag "custom_flag"`,
+		},
+		{
+			name: "missing runnable example",
+			files: baseFiles(map[string]string{
+				"examples/gamma/main.go": "package main\n\nfunc main() {}\n",
+			}),
+			wantMsg: `missing runnable example "gamma"`,
+		},
+		{
+			name: "stale example entry",
+			files: baseFiles(map[string]string{
+				"docs/port/api-facts.md": validAPIFacts + "- ghost: removed example.\n",
+			}),
+			wantMsg: `stale example "ghost"`,
+		},
+		{
+			name: "duplicate example entry",
+			files: baseFiles(map[string]string{
+				"docs/port/api-facts.md": validAPIFacts + "- alpha: duplicate entry.\n",
+			}),
+			wantMsg: `duplicate example "alpha"`,
+		},
+		{
+			name: "implemented example marked todo",
+			files: baseFiles(map[string]string{
+				"docs/port/api-facts.md": `# gpui-go API fact sheet (verified)
+
+Build tags
+- ` + "`gpui_release`" + `
+- ` + "`deps`" + `
+
+## Examples (examples/, one line each)
+
+- alpha: alpha example; still todo.
+- beta: beta example.
+`,
+			}),
+			wantMsg: `example "alpha" is marked todo but examples/alpha already has a Go implementation`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			probs := lintTree(t, tt.files)
+			if tt.wantMsg == "" {
+				if len(probs) != 0 {
+					t.Fatalf("unexpected problems: %v", probs)
+				}
+				return
+			}
+			if !hasProblem(probs, tt.wantMsg) {
+				t.Fatalf("want problem containing %q, got %v", tt.wantMsg, probs)
 			}
 		})
 	}
