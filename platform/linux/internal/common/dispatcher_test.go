@@ -3,11 +3,13 @@
 package common
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/scheduler"
+	"golang.org/x/sys/unix"
 )
 
 func TestDispatcher_CalloopWorks(t *testing.T) {
@@ -59,5 +61,44 @@ func TestDispatcher_CalloopWorks(t *testing.T) {
 	}
 	if !d.gotMsg || !d.gotClosed {
 		t.Fatalf("got %+v after the sender was dropped", d)
+	}
+}
+
+func TestDispatcher_ProcessEventsDoesNotRepingDrainedQueue(t *testing.T) {
+	tx, rx := NewPriorityQueueCalloopReceiver[int]()
+	defer tx.Close()
+	defer rx.Close()
+
+	if err := tx.Send(scheduler.PriorityMedium, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Send(scheduler.PriorityHigh, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []int
+	action, err := rx.ProcessEvents(Readiness{Readable: true}, func(evt ChannelEvent[int]) {
+		if evt.Closed {
+			t.Fatal("unexpected Closed event")
+		}
+		got = append(got, evt.Msg)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action != PostActionContinue {
+		t.Fatalf("action = %v, want PostActionContinue", action)
+	}
+	if !slices.Equal(got, []int{2, 1}) {
+		t.Fatalf("got = %v, want [2 1]", got)
+	}
+
+	fds := []unix.PollFd{{Fd: int32(rx.Fd()), Events: unix.POLLIN}}
+	n, err := unix.Poll(fds, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 || fds[0].Revents != 0 {
+		t.Fatalf("eventfd remained readable after draining batch: n=%d revents=%#x", n, fds[0].Revents)
 	}
 }

@@ -667,3 +667,138 @@ func sizeMoveTimerModalRoundTrip() string {
 	}
 	return ""
 }
+
+func TestModal_NestedSizeMoveAndMenuLoopsPreserveTimer(t *testing.T) {
+	prevSet := setModalLoopTimer
+	prevKill := killModalLoopTimer
+	t.Cleanup(func() {
+		setModalLoopTimer = prevSet
+		killModalLoopTimer = prevKill
+	})
+
+	sets := 0
+	kills := 0
+	setModalLoopTimer = func(HWND) bool {
+		sets++
+		return true
+	}
+	killModalLoopTimer = func(HWND) {
+		kills++
+	}
+
+	w := &WindowsWindowInner{}
+	const dummyHwnd HWND = 1
+
+	w.handleSizeMoveLoop(dummyHwnd)
+	if sets != 1 || kills != 0 || w.state.modalLoopDepth != 1 {
+		t.Fatalf("after outer enter: sets=%d kills=%d depth=%d", sets, kills, w.state.modalLoopDepth)
+	}
+
+	w.handleSizeMoveLoop(dummyHwnd)
+	if sets != 1 || kills != 0 || w.state.modalLoopDepth != 2 {
+		t.Fatalf("after nested enter: sets=%d kills=%d depth=%d", sets, kills, w.state.modalLoopDepth)
+	}
+
+	w.handleSizeMoveLoopExit(dummyHwnd)
+	if sets != 1 || kills != 0 || w.state.modalLoopDepth != 1 {
+		t.Fatalf("after inner exit: sets=%d kills=%d depth=%d", sets, kills, w.state.modalLoopDepth)
+	}
+
+	w.handleSizeMoveLoopExit(dummyHwnd)
+	if sets != 1 || kills != 1 || w.state.modalLoopDepth != 0 {
+		t.Fatalf("after outer exit: sets=%d kills=%d depth=%d", sets, kills, w.state.modalLoopDepth)
+	}
+
+	w.handleSizeMoveLoopExit(dummyHwnd)
+	if sets != 1 || kills != 1 || w.state.modalLoopDepth != 0 {
+		t.Fatalf("after unbalanced exit: sets=%d kills=%d depth=%d", sets, kills, w.state.modalLoopDepth)
+	}
+}
+
+func TestDispatcher_RepostDeferredWakeCoalescesWhenWakePosted(t *testing.T) {
+	prevPost := postMainThreadWake
+	t.Cleanup(func() {
+		postMainThreadWake = prevPost
+	})
+
+	posts := 0
+	postMainThreadWake = func(HWND, uintptr) error {
+		posts++
+		return nil
+	}
+
+	d, _ := newTestDispatcher(t)
+	d.WakePosted.Store(true)
+	d.ForegroundDeferred.Store(true)
+
+	d.RepostDeferredWake()
+	if posts != 0 {
+		t.Fatalf("RepostDeferredWake posted %d wakes while WakePosted was true, want 0", posts)
+	}
+	if d.ForegroundDeferred.Load() {
+		t.Fatal("ForegroundDeferred was not cleared")
+	}
+	if !d.WakePosted.Load() {
+		t.Fatal("WakePosted was unexpectedly cleared")
+	}
+
+	d.WakePosted.Store(false)
+	d.ForegroundDeferred.Store(true)
+	d.RepostDeferredWake()
+	if posts != 1 {
+		t.Fatalf("RepostDeferredWake posted %d wakes while WakePosted was false, want 1", posts)
+	}
+	if !d.WakePosted.Load() {
+		t.Fatal("WakePosted was not set after posting")
+	}
+}
+
+func TestRunForegroundTask_TimeoutCoalescesWakePost(t *testing.T) {
+	prevPost := postMainThreadWake
+	t.Cleanup(func() {
+		postMainThreadWake = prevPost
+	})
+
+	posts := 0
+	postMainThreadWake = func(HWND, uintptr) error {
+		posts++
+		return nil
+	}
+
+	d, receiver := newTestDispatcher(t)
+	inner := &windowsPlatformInner{
+		validationNumber: 1,
+		mainReceiver:     receiver,
+		dispatcher:       d,
+	}
+
+	secondRan := false
+	d.WakePosted.Store(true)
+	if err := d.mainSender.Send(scheduler.PriorityMedium, scheduler.NewCallbackRunnable(func() {
+		time.Sleep(mainTaskTimeout + 5*time.Millisecond)
+	})); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.mainSender.Send(scheduler.PriorityMedium, scheduler.NewCallbackRunnable(func() {
+		secondRan = true
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	inner.runForegroundTask()
+	if secondRan {
+		t.Fatal("second runnable ran after foreground task timeout")
+	}
+	if posts != 1 {
+		t.Fatalf("timeout posted %d wakes, want 1", posts)
+	}
+	if !d.WakePosted.Load() {
+		t.Fatal("WakePosted was false after timeout repost")
+	}
+
+	if runnable, ok, err := receiver.TryPop(); err != nil || !ok {
+		t.Fatalf("remaining runnable missing: ok=%v err=%v", ok, err)
+	} else {
+		runnable.Close()
+	}
+}
