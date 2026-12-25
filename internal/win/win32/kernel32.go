@@ -19,7 +19,6 @@ var (
 	procGlobalLock                  = kernel32.NewProc("GlobalLock")
 	procGlobalSize                  = kernel32.NewProc("GlobalSize")
 	procGlobalUnlock                = kernel32.NewProc("GlobalUnlock")
-	procLoadLibraryA                = kernel32.NewProc("LoadLibraryA")
 	procPowerClearRequest           = kernel32.NewProc("PowerClearRequest")
 	procPowerCreateRequest          = kernel32.NewProc("PowerCreateRequest")
 	procPowerSetRequest             = kernel32.NewProc("PowerSetRequest")
@@ -130,15 +129,6 @@ func GlobalSize(mem HGLOBAL) uintptr {
 func GlobalUnlock(mem HGLOBAL) bool {
 	r, _, _ := procGlobalUnlock.Call(uintptr(mem))
 	return r != 0
-}
-
-// LoadLibraryA loads a module by its ANSI name.
-func LoadLibraryA(name *byte) (HMODULE, error) {
-	r, _, err := procLoadLibraryA.Call(uintptr(unsafe.Pointer(name)))
-	if r == 0 {
-		return 0, lastError(err)
-	}
-	return HMODULE(r), nil
 }
 
 // PowerClearRequest decrements a power request type.
