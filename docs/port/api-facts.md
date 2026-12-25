@@ -2,7 +2,7 @@
 
 Single source of truth for the user guide and the agent skill. Signatures and facts are verified against the repository at the cited `file:line` (branch `main`, reconciled 2026-12-17; drift checks enforced by `paritycheck -lint`). Module `github.com/megascan/gpui-go`; root package `gpui`, platform picker `github.com/megascan/gpui-go/platform`.
 
-Staleness warning: `docs/port/DESIGN.md` 6.x and `docs/api-contracts.md` signatures are abbreviated and partly stale (TECH_DEBT.md `M0-EXIT-OPEN`). Examples: DESIGN says `AppContextNew` returns `(Entity[T], error)`, code returns `Entity[T]` (gpui.go:58); DESIGN puts `ID`/`OnClick` on `Interactive`, code puts `ID` on `InteractiveID` and `OnClick` on `StatefulInteractive`. `docs/contexts.md` says async-context entity calls return `error`; `AsyncApp.Update` returns nothing and panics if the app is gone (app_async_context.go:188). Trust this file / the code, not those.
+Staleness warning: `docs/port/DESIGN.md` 6.x and `docs/api-contracts.md` signatures are abbreviated and partly stale (TECH_DEBT.md `M0-EXIT-OPEN`). Examples: DESIGN says `AppContextNew` returns `(Entity[T], error)`, code returns `Entity[T]` (gpui.go:58); DESIGN puts `ID`/`OnClick` on `Interactive`, code puts `ID` on `InteractiveID` and `OnClick` on `StatefulInteractive`. Trust this file / the code, not those.
 
 ## 1. Install, build, first window
 
@@ -625,8 +625,8 @@ func TestTesting_CounterInWindow(t *testing.T) {
 - Web: `GOOS=js GOARCH=wasm`; build `GOOS=js GOARCH=wasm go build -o <dir>/gpui-web-examples.wasm ./examples/web_hello_web` (OWNER-CHECKS.md:74). Single-threaded only (L-WEBTHREADS).
 - iOS: `platform/ios` ported and `examples/ios_ios/main.go:1-30` implements `IosExample` (PARITY.md section 6 `done`); simulator/device verification remains an owner check (OWNER-CHECKS.md:61-65, :129-133).
 - Other GOOS: `errPlatformNotPorted` (platform/platform_other.go).
-- Verified on: Linux only. Every Linux example has a checked screenshot under docs/port/screenshots (AGENT.md "State after M3-exit"; native_view*, ownership_post, web, iOS excepted).
-- UNVERIFIED (TECH_DEBT `PENDING-REAL-OS-TESTS`, 2026-11-24): M4-ci-macos, M4-ci-windows, M4-exit not run because GitHub Actions is blocked by billing (`CI-BILLING`). macOS/iOS/Windows are verified only by cross `go vet` + `go test -c`; Windows tests also run under Wine (`WINE-TEST`) with known Wine-only failures (DirectWrite font matching E_NOTIMPL, UIA stubs, WinRT activation, a cross-built path test).
+- Verified on: Linux (Wayland and X11; every Linux example has a checked screenshot under docs/port/screenshots, AGENT.md "State after M3-exit"; native_view*, ownership_post, web, iOS excepted) and Windows 11 x64 (full test suite passes and examples run; per-monitor DPI scaling, IME composition, and toast banners are unconfirmed; README.md:14, docs/guide/platforms.md:9,88).
+- UNVERIFIED (TECH_DEBT `PENDING-REAL-OS-TESTS`): macOS, iOS, and web (`GOOS=js`) are verified only by cross-compilation, `go vet`, and `go test -c` and have not yet been run on real hardware/devices/browsers. Windows unit tests also run under Wine (`WINE-TEST`) with known Wine-only failures (DirectWrite font matching E_NOTIMPL, UIA stubs, WinRT activation).
 - Known limits (PARITY.md section 5): L-GLYPH (Linux glyph pixels differ from swash), L-JPEG (JPEG decode pixel values may differ), L-SVGTEXT (text and embedded images in SVG not rendered), L-WGPUVER (wgpu-native v29 vs upstream wgpu 30; fallbacks when `EnumerateAdapters`, `DUAL_SOURCE_BLENDING`, `TRANSIENT_ATTACHMENT` are missing), L-WEBTHREADS (no multi-threaded web dispatcher).
 - Other open issues (TECH_DEBT M3-exit): window_positioning on Hyprland intermittently aborts in `wgpuSurfaceConfigure` (negative size wrapped to u32); some element states (list/uniform-list scroll handles, image cache items, `UseKeyedState` entities) still rely on the GC safety net (M0-EXIT-OPEN).
 
@@ -865,6 +865,13 @@ Not a D-id but a port-wide shape rule (AGENT.md "API shape"): generic methods on
 18. On the web, `Application.Run` blocks so standard apps stay alive, while `Application.RunEmbedded` returns immediately so embedders must keep `main` alive (`select {}`, examples/web_hello_web/main.go:368). There are no system fonts: call `cx.TextSystem().AddFonts(...)` before rendering text (examples/web_hello_web/main.go:334).
 19. `Svg.Path` and `ImageSourceFromString` with an asset path resolve through the app's `AssetSource`, which is set by `Application.WithAssets` (examples/svg_example/main.go:79-81). Without an asset source nothing renders. `ImageSourceFromPath` reads the filesystem directly.
 20. Docs drift: DESIGN 6.x and api-contracts.md disagree with the code in places (`AppContextNew` returns no error; `AppContextWithWindow` takes `EntityID` and returns `(R, bool)` at gpui.go:118). Copy signatures from code.
+
+## Go-only packages
+
+- `textinput/`: single- and multi-line text input (`TextInput` view + pure `Model` with undo/redo, masking, read-only/disabled, word/line drag selection, and `RoleTextRun` a11y). Guide `docs/guide/text-input.md`, example `examples/text_input`.
+- `slider/`: multi-thumb horizontal slider widget. Guide `docs/guide/slider.md`, example `examples/slider`.
+- `sticky/`: pinned section headers for scrollable lists. Guide `docs/guide/lists-and-scrolling.md`, example `examples/sticky`.
+- `ui/`: unstyled-by-default core form and chrome primitives (`Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, `VirtualGrid`), importing only `gpui`, `a11y`, and stdlib. Guide `docs/guide/ui-primitives.md`, example `examples/ui_primitives`.
 
 ## Examples (examples/, one line each)
 
