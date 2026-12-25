@@ -837,7 +837,6 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-platform
 
-- `platform/windows/platform.go` `scapScreenSources` returns a stub error (`"screen capture sources are not available yet"`) instead of wiring up the root `ScapScreenSources(executor)` glue.
 - `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
 - `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
 - `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
