@@ -18,6 +18,7 @@ import (
 	godbus "github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
 	"github.com/jezek/xgb"
+	"github.com/jezek/xgb/randr"
 	"github.com/jezek/xgb/shm"
 	"github.com/jezek/xgb/xproto"
 
@@ -359,18 +360,6 @@ func TestX11_CapturesADisplayFrame(t *testing.T) {
 	if os.Getenv("GPUI_TEST_DISPLAY") != "1" || os.Getenv("DISPLAY") == "" {
 		t.Skip("needs an X server; set GPUI_TEST_DISPLAY=1 and DISPLAY")
 	}
-	probeConn, err := xgb.NewConn()
-	if err != nil {
-		t.Skipf("X11 connection unavailable: %v", err)
-	}
-	wmClientList, atomErr := getAtom(probeConn, "_NET_CLIENT_LIST")
-	probeConn.Close()
-	if atomErr != nil {
-		t.Skipf("X11 EWMH check failed: %v", atomErr)
-	}
-	if wmClientList == atomNone {
-		t.Skip("X11 server does not support EWMH (_NET_CLIENT_LIST)")
-	}
 	targets, err := getX11Targets()
 	if err != nil {
 		t.Skipf("X11 targets unavailable: %v", err)
@@ -420,5 +409,52 @@ func TestX11_CapturesADisplayFrame(t *testing.T) {
 	}
 	if f.Width != int32(d.Width) || f.Height != int32(d.Height) || len(f.Data) < int(d.Width)*int(d.Height)*4 {
 		t.Fatalf("frame %dx%d len %d for display %+v", f.Width, f.Height, len(f.Data), d)
+	}
+}
+
+func TestX11_GetX11TargetsWithoutEWMH(t *testing.T) {
+	if os.Getenv("GPUI_TEST_DISPLAY") != "1" || os.Getenv("DISPLAY") == "" {
+		t.Skip("needs an X server; set GPUI_TEST_DISPLAY=1 and DISPLAY")
+	}
+	conn, err := xgb.NewConn()
+	if err != nil {
+		t.Skipf("X11 connection unavailable: %v", err)
+	}
+	defer conn.Close()
+	if err := randr.Init(conn); err != nil {
+		t.Skipf("RandR unavailable: %v", err)
+	}
+	expectedDisplays := 0
+	for _, screen := range xproto.Setup(conn).Roots {
+		resources, err := randr.GetScreenResources(conn, screen.Root).Reply()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, output := range resources.Outputs {
+			info, err := randr.GetOutputInfo(conn, output, 0).Reply()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Connection == randr.ConnectionConnected {
+				expectedDisplays++
+			}
+		}
+	}
+
+	targets, err := getX11Targets()
+	if err != nil {
+		t.Fatalf("getX11Targets: %v", err)
+	}
+	gotDisplays := 0
+	for _, target := range targets {
+		if d, ok := target.(*gpui.ScapDisplay); ok {
+			if d.Width == 0 || d.Height == 0 {
+				t.Fatalf("display has zero dimensions: %+v", d)
+			}
+			gotDisplays++
+		}
+	}
+	if gotDisplays != expectedDisplays {
+		t.Fatalf("got %d RandR displays, want %d", gotDisplays, expectedDisplays)
 	}
 }

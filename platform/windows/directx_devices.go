@@ -13,12 +13,52 @@ import (
 	"github.com/megascan/gpui-go/internal/win/d3d"
 )
 
+var errVsyncStopped = errors.New("vsync stopped")
+
+func isCanceled(stop <-chan struct{}) bool {
+	if stop == nil {
+		return false
+	}
+	select {
+	case <-stop:
+		return true
+	default:
+		return false
+	}
+}
+
+func sleepOrCancel(d time.Duration, stop <-chan struct{}) bool {
+	if isCanceled(stop) {
+		return false
+	}
+	if d <= 0 {
+		return true
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-stop:
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 func tryToRecoverFromDeviceLost[T any](f func() (T, error)) (T, error) {
+	return tryToRecoverFromDeviceLostCancelable(nil, f)
+}
+
+func tryToRecoverFromDeviceLostCancelable[T any](stop <-chan struct{}, f func() (T, error)) (T, error) {
 	var result T
 	var err error
 	for i := range 5 {
+		if isCanceled(stop) {
+			return result, errVsyncStopped
+		}
 		if i > 0 {
-			time.Sleep(time.Duration(100+i*10) * time.Millisecond)
+			if !sleepOrCancel(time.Duration(100+i*10)*time.Millisecond, stop) {
+				return result, errVsyncStopped
+			}
 		}
 		result, err = f()
 		if err == nil {
@@ -70,6 +110,9 @@ func NewDirectXDevices() (*DirectXDevices, error) {
 
 // Clone returns a copy holding its own references, as cloning the Rust struct does.
 func (d *DirectXDevices) Clone() *DirectXDevices {
+	if d == nil {
+		return nil
+	}
 	var adapter *d3d.IDXGIAdapter1
 	if d.Adapter != nil {
 		adapter = d.Adapter.Clone()
@@ -78,11 +121,19 @@ func (d *DirectXDevices) Clone() *DirectXDevices {
 	if d.DxgiFactory != nil {
 		dxgiFactory = d.DxgiFactory.Clone()
 	}
+	var device *d3d.ID3D11Device
+	if d.Device != nil {
+		device = d.Device.Clone()
+	}
+	var deviceContext *d3d.ID3D11DeviceContext
+	if d.DeviceContext != nil {
+		deviceContext = d.DeviceContext.Clone()
+	}
 	return &DirectXDevices{
 		Adapter:       adapter,
 		DxgiFactory:   dxgiFactory,
-		Device:        d.Device.Clone(),
-		DeviceContext: d.DeviceContext.Clone(),
+		Device:        device,
+		DeviceContext: deviceContext,
 	}
 }
 

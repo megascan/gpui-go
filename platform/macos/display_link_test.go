@@ -40,10 +40,8 @@ func TestDisplayLink_MetalFramesPauseOnlyWhenGpuiNeitherDrawsNorAsksAgain(t *tes
 	}
 }
 
-func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *testing.T) {
-	if !apple.MetalFrameSourceIsAvailable() {
-		return
-	}
+func skipWithoutMetal(t *testing.T) {
+	t.Helper()
 	if err := mtl.Load(); err != nil {
 		t.Skipf("Metal unavailable: %v", err)
 	}
@@ -52,6 +50,13 @@ func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *t
 		t.Skip("no Metal device")
 	}
 	mtl.Release(device)
+}
+
+func TestDisplayLink_ARendererDrawsNormallyAfterItsDisplayLinkIsInvalidated(t *testing.T) {
+	if !apple.MetalFrameSourceIsAvailable() {
+		t.Skip("CAMetalDisplayLink unavailable")
+	}
+	skipWithoutMetal(t)
 	renderer, err := apple.NewMetalRenderer(apple.NewInstanceBufferPool(), false, false)
 	if err != nil {
 		t.Fatal(err)
