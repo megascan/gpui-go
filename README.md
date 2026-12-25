@@ -11,11 +11,11 @@ The port follows upstream GPUI at Zed commit [`6501df15`](https://github.com/zed
 | Platform | State |
 |---|---|
 | Linux (Wayland, X11) | Tested. Every example runs, and each is checked with a screenshot. |
-| Windows | Tested on Windows 11. The full test suite passes, and the examples run. Per-monitor DPI scaling, IME composition and toast banners are unconfirmed. |
-| macOS | Ported and cross-compiled. Not yet run on real hardware. |
+| Windows | The full test suite and examples ran successfully on Windows 11 x64. Clipboard, Narrator spoken output, per-monitor DPI scaling, IME composition and toast banners are unconfirmed. |
+| macOS | Cross-compiled. Hosted tests report failures, and interactive checks are pending. |
 | iOS, web (`GOOS=js`) | Ported and cross-compiled. Not yet run on a device or in a browser. |
 
-macOS, iOS and web are checked by cross-compiling, `go vet` and building their tests. Expect bugs there until they have been run on real machines; the open items are tracked in [TECH_DEBT.md](TECH_DEBT.md#pending-real-os-tests), and known limits are in [Platforms](docs/guide/platforms.md#known-limits).
+Cross-compilation, `go vet` and test builds cover macOS, iOS and web. See [TECH_DEBT.md](TECH_DEBT.md#pending-real-os-tests) for pending platform checks and [Platforms](docs/guide/platforms.md#known-limits) for known limits.
 
 There is no tagged release yet, and the API may still change.
 
@@ -44,6 +44,7 @@ replace github.com/megascan/gpui-go => ../gpui-go
 - **Linux**: cgo and a C compiler (`gcc` or `clang`), because the renderer links wgpu-native through cgo; `CGO_ENABLED=0` does not build. At run time it loads `libwayland-client.so.0`, `libwayland-cursor.so.0` and `libxkbcommon.so.0` (Wayland) or `libxkbcommon-x11.so.0` and `libxcb.so.1` (X11), plus a Vulkan driver, with OpenGL as a fallback. These are loaded with `dlopen`, so no development headers are needed.
 - **macOS**: no cgo. Renders with Metal.
 - **Windows**: no cgo. Uses Direct3D 11, DirectComposition and DirectWrite.
+- **iOS**: requires macOS with Xcode and `CGO_ENABLED=1` (built with `-buildmode=c-archive` and linked into an app bundle). Uses UIKit and Metal.
 - **Web**: build with `GOOS=js GOARCH=wasm`. Needs a browser with WebGPU or WebGL2.
 
 Per-platform details are in [Platforms](docs/guide/platforms.md).
