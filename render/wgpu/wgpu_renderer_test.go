@@ -321,14 +321,49 @@ func TestWgpuRenderer_WebglQuadLayoutMatchesFixedDecoder(t *testing.T) {
 	}
 }
 
+func BenchmarkWgpuHeadlessRenderer_RenderScene(b *testing.B) {
+	renderer, err := NewWgpuHeadlessRenderer()
+	if err != nil {
+		if strings.Contains(err.Error(), "No usable headless GPU adapter found") {
+			b.Skipf("no GPU adapter: %v", err)
+		}
+		b.Fatal(err)
+	}
+	b.Cleanup(renderer.Destroy)
+
+	var scene gpui.Scene
+	for i := range 32 {
+		x := float32((i % 8) * 16)
+		y := float32((i / 8) * 16)
+		scene.InsertPrimitive(solidQuad(x, y, 14, 14, gpui.Blue()))
+	}
+	scene.Finish()
+	size := deviceSize(128, 64)
+
+	if err := renderer.RenderScene(&scene, size); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := renderer.RenderScene(&scene, size); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
 	renderer := newTestHeadlessRenderer(t)
 	if renderer.core.usesTextureInstanceData {
 		t.Skip("shrink only applies to storage instance buffers")
 	}
 
+	initialTotalCap := renderer.core.instanceDataCapacity
+	initialQuadCap := renderer.core.resources.instanceData.storage.quads.initialCapacity
+
 	var spike gpui.Scene
-	quadCount := int(initialInstanceDataCapacity/uint64(unsafe.Sizeof(gpui.Quad{}))) + 1024
+	quadCount := int(initialQuadCap/uint64(unsafe.Sizeof(gpui.Quad{}))) + 1024
 	for range quadCount {
 		spike.InsertPrimitive(solidQuad(0, 0, 8, 8, gpui.Blue()))
 	}
@@ -337,8 +372,8 @@ func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
 		t.Fatalf("spike frame failed: %v", err)
 	}
 	grownCap := renderer.core.instanceDataCapacity
-	if grownCap <= initialInstanceDataCapacity {
-		t.Fatalf("instanceDataCapacity did not grow after spike: got %d, want > %d", grownCap, initialInstanceDataCapacity)
+	if grownCap <= initialTotalCap {
+		t.Fatalf("instanceDataCapacity did not grow after spike: got %d, want > %d", grownCap, initialTotalCap)
 	}
 
 	var small gpui.Scene
@@ -353,7 +388,7 @@ func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
 		}
 		assertPixel(t, img, 4, 4, red)
 	}
-	if renderer.core.instanceDataCapacity != initialInstanceDataCapacity {
-		t.Fatalf("instanceDataCapacity did not shrink: got %d, want %d", renderer.core.instanceDataCapacity, initialInstanceDataCapacity)
+	if renderer.core.instanceDataCapacity != initialTotalCap {
+		t.Fatalf("instanceDataCapacity did not shrink: got %d, want %d", renderer.core.instanceDataCapacity, initialTotalCap)
 	}
 }
