@@ -154,7 +154,7 @@ func Load() error {
 			loadErr = err
 			return
 		}
-		cfh, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cfh, err := purego.Dlopen(cf.CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("ct: open %s: %w", cf.CoreFoundationPath, err)
 			return
@@ -184,7 +184,7 @@ func Load() error {
 			loadErr = err
 			return
 		}
-		h, err := purego.Dlopen(CoreTextPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := purego.Dlopen(CoreTextPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("ct: open %s: %w", CoreTextPath, err)
 			return
