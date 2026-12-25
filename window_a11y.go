@@ -266,6 +266,7 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 type a11yNodeBuilder struct {
 	idsStack         []a11y.NodeID
 	nodesStack       []a11y.Node
+	childrenStack    [][]a11y.NodeID
 	allNodes         []a11y.NodeEntry
 	seenIDs          map[a11y.NodeID]struct{}
 	focus            Option[a11y.NodeID]
@@ -298,15 +299,31 @@ func (b *a11yNodeBuilder) canPush(id a11y.NodeID) bool {
 	return true
 }
 
+func (b *a11yNodeBuilder) pushChildrenFrame() {
+	n := len(b.childrenStack)
+	if n < cap(b.childrenStack) {
+		b.childrenStack = b.childrenStack[:n+1]
+		b.childrenStack[n] = b.childrenStack[n][:0]
+	} else {
+		b.childrenStack = append(b.childrenStack, nil)
+	}
+}
+
+func (b *a11yNodeBuilder) appendChildID(id a11y.NodeID) {
+	top := len(b.childrenStack) - 1
+	if top >= 0 {
+		b.childrenStack[top] = append(b.childrenStack[top], id)
+	}
+}
+
 func (b *a11yNodeBuilder) push(id a11y.NodeID, node a11y.Node) bool {
 	if !b.canPush(id) {
 		return false
 	}
-	if len(b.nodesStack) > 0 {
-		b.nodesStack[len(b.nodesStack)-1].PushChild(id)
-	}
+	b.appendChildID(id)
 	b.idsStack = append(b.idsStack, id)
 	b.nodesStack = append(b.nodesStack, node)
+	b.pushChildrenFrame()
 	return true
 }
 
@@ -314,9 +331,7 @@ func (b *a11yNodeBuilder) pushLeaf(id a11y.NodeID, node a11y.Node) bool {
 	if !b.canPush(id) {
 		return false
 	}
-	if len(b.nodesStack) > 0 {
-		b.nodesStack[len(b.nodesStack)-1].PushChild(id)
-	}
+	b.appendChildID(id)
 	b.allNodes = append(b.allNodes, a11y.NodeEntry{ID: id, Node: node})
 	return true
 }
@@ -357,6 +372,13 @@ func (b *a11yNodeBuilder) popAny() {
 	node := b.nodesStack[len(b.nodesStack)-1]
 	b.idsStack = b.idsStack[:len(b.idsStack)-1]
 	b.nodesStack = b.nodesStack[:len(b.nodesStack)-1]
+	if top := len(b.childrenStack) - 1; top >= 0 {
+		children := b.childrenStack[top]
+		b.childrenStack = b.childrenStack[:top]
+		if len(children) > 0 {
+			node.SetChildren(children)
+		}
+	}
 	b.allNodes = append(b.allNodes, a11y.NodeEntry{ID: id, Node: node})
 }
 
@@ -364,6 +386,7 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	b.allNodes = b.allNodes[:0]
 	b.idsStack = b.idsStack[:0]
 	b.nodesStack = b.nodesStack[:0]
+	b.childrenStack = b.childrenStack[:0]
 	if b.seenIDs == nil {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
@@ -380,6 +403,7 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	}
 	b.idsStack = append(b.idsStack, rootNodeID)
 	b.nodesStack = append(b.nodesStack, rootNode)
+	b.pushChildrenFrame()
 	b.focus = None[a11y.NodeID]()
 	b.activeDescendant = None[a11y.NodeID]()
 }
@@ -466,13 +490,18 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		TreeID: a11y.TreeIDRoot(),
 		Focus:  focus,
 	}
-	return repairTreeUpdate(update)
+	if b.seenIDs != nil && len(nodes) > 0 {
+		b.seenIDs[rootNodeID] = struct{}{}
+	}
+	return repairTreeUpdate(update, b.seenIDs)
 }
 
-func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
-	nodeIDs := make(map[a11y.NodeID]struct{}, len(update.Nodes))
-	for _, entry := range update.Nodes {
-		nodeIDs[entry.ID] = struct{}{}
+func repairTreeUpdate(update a11y.TreeUpdate, nodeIDs map[a11y.NodeID]struct{}) a11y.TreeUpdate {
+	if nodeIDs == nil {
+		nodeIDs = make(map[a11y.NodeID]struct{}, len(update.Nodes))
+		for _, entry := range update.Nodes {
+			nodeIDs[entry.ID] = struct{}{}
+		}
 	}
 	contains := func(id a11y.NodeID) bool {
 		_, ok := nodeIDs[id]
