@@ -14,6 +14,11 @@ type ExampleWindow struct {
 	focusHandle gpui.FocusHandle
 }
 
+// Drop releases the window's focus handle.
+func (e *ExampleWindow) Drop(_ *gpui.App) {
+	e.focusHandle.Release()
+}
+
 // Render renders the window content.
 func (e *ExampleWindow) Render(_ *gpui.Window, _ *gpui.Context[ExampleWindow]) gpui.IntoElement {
 	return gpui.NewDiv().

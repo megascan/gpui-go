@@ -206,6 +206,10 @@ const (
 	VK_LEFT                             = 37
 	VK_LMENU                            = 164
 	VK_LWIN                             = 91
+	VK_MEDIA_NEXT_TRACK                 = 176
+	VK_MEDIA_PLAY_PAUSE                 = 179
+	VK_MEDIA_PREV_TRACK                 = 177
+	VK_MEDIA_STOP                       = 178
 	VK_MENU                             = 18
 	VK_NEXT                             = 34
 	VK_OEM_1                            = 186

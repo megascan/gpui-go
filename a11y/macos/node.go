@@ -15,357 +15,11 @@ import (
 const scrollToVisibleAction = "AXScrollToVisible"
 
 func nsRole(node consumer.Node) objc.ID {
-	role := node.Role()
-	switch role {
-	case a11y.RoleUnknown:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleTextRun:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleCell, a11y.RoleGridCell:
-		return axConst("NSAccessibilityCellRole")
-	case a11y.RoleLabel:
-		return axConst("NSAccessibilityStaticTextRole")
-	case a11y.RoleImage:
-		return axConst("NSAccessibilityImageRole")
-	case a11y.RoleLink:
-		return axConst("NSAccessibilityLinkRole")
-	case a11y.RoleRow:
-		return axConst("NSAccessibilityRowRole")
-	case a11y.RoleListItem:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleListMarker:
-		return nsString("AXListMarker")
-	case a11y.RoleTreeItem:
-		return axConst("NSAccessibilityRowRole")
-	case a11y.RoleListBoxOption:
-		return axConst("NSAccessibilityStaticTextRole")
-	case a11y.RoleMenuItem:
-		return axConst("NSAccessibilityMenuItemRole")
-	case a11y.RoleMenuListOption:
-		return axConst("NSAccessibilityMenuItemRole")
-	case a11y.RoleParagraph:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleGenericContainer:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleCheckBox:
-		return axConst("NSAccessibilityCheckBoxRole")
-	case a11y.RoleRadioButton:
-		return axConst("NSAccessibilityRadioButtonRole")
-	case a11y.RoleTextInput, a11y.RoleSearchInput, a11y.RoleEmailInput, a11y.RoleNumberInput, a11y.RolePasswordInput, a11y.RolePhoneNumberInput, a11y.RoleUrlInput:
-		return axConst("NSAccessibilityTextFieldRole")
-	case a11y.RoleButton:
-		if _, ok := node.Toggled(); ok {
-			return axConst("NSAccessibilityCheckBoxRole")
-		}
-		return axConst("NSAccessibilityButtonRole")
-	case a11y.RoleDefaultButton:
-		return axConst("NSAccessibilityButtonRole")
-	case a11y.RolePane:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleRowHeader:
-		return axConst("NSAccessibilityCellRole")
-	case a11y.RoleColumnHeader:
-		return axConst("NSAccessibilityCellRole")
-	case a11y.RoleRowGroup:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleList:
-		return axConst("NSAccessibilityListRole")
-	case a11y.RoleTable:
-		return axConst("NSAccessibilityTableRole")
-	case a11y.RoleLayoutTableCell:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleLayoutTableRow:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleLayoutTable:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSwitch:
-		return axConst("NSAccessibilityCheckBoxRole")
-	case a11y.RoleMenu:
-		return axConst("NSAccessibilityMenuRole")
-	case a11y.RoleMultilineTextInput:
-		return axConst("NSAccessibilityTextAreaRole")
-	case a11y.RoleDateInput, a11y.RoleDateTimeInput, a11y.RoleWeekInput, a11y.RoleMonthInput:
-		return nsString("AXDateField")
-	case a11y.RoleTimeInput:
-		return nsString("AXTimeField")
-	case a11y.RoleAbbr:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleAlert:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleAlertDialog:
-		return axConst("NSAccessibilityWindowRole")
-	case a11y.RoleApplication:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleArticle:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleAudio:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleBanner:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleBlockquote:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleCanvas:
-		return axConst("NSAccessibilityImageRole")
-	case a11y.RoleCaption:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleCaret:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleCode:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleColorWell:
-		return axConst("NSAccessibilityColorWellRole")
-	case a11y.RoleComboBox:
-		return axConst("NSAccessibilityPopUpButtonRole")
-	case a11y.RoleEditableComboBox:
-		return axConst("NSAccessibilityComboBoxRole")
-	case a11y.RoleComplementary:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleComment:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleContentDeletion:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleContentInsertion:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleContentInfo:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDefinition:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDescriptionList:
-		return axConst("NSAccessibilityListRole")
-	case a11y.RoleDetails:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDialog:
-		return axConst("NSAccessibilityWindowRole")
-	case a11y.RoleDisclosureTriangle:
-		return axConst("NSAccessibilityButtonRole")
-	case a11y.RoleDocument:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleEmbeddedObject:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleEmphasis:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleFeed:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleFigureCaption:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleFigure:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleFooter:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleForm:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleGrid:
-		return axConst("NSAccessibilityTableRole")
-	case a11y.RoleGroup:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleHeader:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleHeading:
-		return nsString("Heading")
-	case a11y.RoleIframe:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleIframePresentational:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleImeCandidate:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleKeyboard:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleLegend:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleLineBreak:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleListBox:
-		return axConst("NSAccessibilityListRole")
-	case a11y.RoleLog:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleMain:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleMark:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleMarquee:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleMath:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleMenuBar:
-		return axConst("NSAccessibilityMenuBarRole")
-	case a11y.RoleMenuItemCheckBox:
-		return axConst("NSAccessibilityMenuItemRole")
-	case a11y.RoleMenuItemRadio:
-		return axConst("NSAccessibilityMenuItemRole")
-	case a11y.RoleMenuListPopup:
-		return axConst("NSAccessibilityMenuRole")
-	case a11y.RoleMeter:
-		return axConst("NSAccessibilityLevelIndicatorRole")
-	case a11y.RoleNavigation:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleNote:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RolePluginObject:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleProgressIndicator:
-		return axConst("NSAccessibilityProgressIndicatorRole")
-	case a11y.RoleRadioGroup:
-		return axConst("NSAccessibilityRadioGroupRole")
-	case a11y.RoleRegion:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleRootWebArea:
-		return nsString("AXWebArea")
-	case a11y.RoleRuby:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleRubyAnnotation:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleScrollBar:
-		return axConst("NSAccessibilityScrollBarRole")
-	case a11y.RoleScrollView:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleSearch:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSection:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSectionFooter:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSectionHeader:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSlider:
-		return axConst("NSAccessibilitySliderRole")
-	case a11y.RoleSpinButton:
-		return axConst("NSAccessibilityIncrementorRole")
-	case a11y.RoleSplitter:
-		return axConst("NSAccessibilitySplitterRole")
-	case a11y.RoleStatus:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleStrong:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSuggestion:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleSvgRoot:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTab:
-		return axConst("NSAccessibilityRadioButtonRole")
-	case a11y.RoleTabList:
-		return axConst("NSAccessibilityTabGroupRole")
-	case a11y.RoleTabPanel:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTerm:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTime:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTimer:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTitleBar:
-		return axConst("NSAccessibilityStaticTextRole")
-	case a11y.RoleToolbar:
-		return axConst("NSAccessibilityToolbarRole")
-	case a11y.RoleTooltip:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleTree:
-		return axConst("NSAccessibilityOutlineRole")
-	case a11y.RoleTreeGrid:
-		return axConst("NSAccessibilityTableRole")
-	case a11y.RoleVideo:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleWebView:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleWindow:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RolePdfActionableHighlight:
-		return axConst("NSAccessibilityButtonRole")
-	case a11y.RolePdfRoot:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleGraphicsDocument:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleGraphicsObject:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleGraphicsSymbol:
-		return axConst("NSAccessibilityImageRole")
-	case a11y.RoleDocAbstract:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocAcknowledgements:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocAfterword:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocAppendix:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocBackLink:
-		return axConst("NSAccessibilityLinkRole")
-	case a11y.RoleDocBiblioEntry:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocBibliography:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocBiblioRef:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocChapter:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocColophon:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocConclusion:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocCover:
-		return axConst("NSAccessibilityImageRole")
-	case a11y.RoleDocCredit:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocCredits:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocDedication:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocEndnote:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocEndnotes:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocEpigraph:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocEpilogue:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocErrata:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocExample:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocFootnote:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocForeword:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocGlossary:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocGlossRef:
-		return axConst("NSAccessibilityLinkRole")
-	case a11y.RoleDocIndex:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocIntroduction:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocNoteRef:
-		return axConst("NSAccessibilityLinkRole")
-	case a11y.RoleDocNotice:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPageBreak:
-		return axConst("NSAccessibilitySplitterRole")
-	case a11y.RoleDocPageFooter:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPageHeader:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPageList:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPart:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPreface:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPrologue:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocPullquote:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocQna:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocSubtitle:
-		return nsString("AXHeading")
-	case a11y.RoleDocTip:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleDocToc:
-		return axConst("NSAccessibilityGroupRole")
-	case a11y.RoleListGrid:
-		return axConst("NSAccessibilityUnknownRole")
-	case a11y.RoleTerminal:
-		return axConst("NSAccessibilityTextAreaRole")
+	spec := roleForNode(node)
+	if spec.kind == roleLiteral {
+		return nsString(spec.name)
 	}
-	return axConst("NSAccessibilityUnknownRole")
+	return axConst(spec.name)
 }
 
 func nsSubRole(node consumer.Node) objc.ID {
@@ -472,83 +126,6 @@ func canBeFocused(node *consumer.Node) bool {
 	return filter(node) == consumer.FilterResultInclude && node.Role() != a11y.RoleWindow
 }
 
-type valueKind uint8
-
-const (
-	valueNone valueKind = iota
-	valueBool
-	valueNumber
-	valueString
-)
-
-// Value is the value a node exposes through accessibilityValue.
-type Value struct {
-	kind   valueKind
-	bool   bool
-	number float64
-	string string
-}
-
-func (v Value) isSome() bool {
-	return v.kind != valueNone
-}
-
-type nodeWrapper struct {
-	node *consumer.Node
-}
-
-func (w nodeWrapper) isRoot() bool {
-	return w.node.IsRoot()
-}
-
-func (w nodeWrapper) title() (string, bool) {
-	if w.isRoot() && w.node.Role() == a11y.RoleWindow {
-		return "", false
-	}
-	return w.node.Label()
-}
-
-func (w nodeWrapper) description() (string, bool) {
-	return w.node.Description()
-}
-
-func (w nodeWrapper) placeholder() (string, bool) {
-	return w.node.Placeholder()
-}
-
-func (w nodeWrapper) value() Value {
-	if toggled, ok := w.node.Toggled(); ok {
-		return Value{kind: valueBool, bool: toggled != a11y.ToggledFalse}
-	}
-	if w.node.Role() == a11y.RoleTab {
-		selected, _ := w.node.IsSelected()
-		return Value{kind: valueBool, bool: selected}
-	}
-	if value, ok := w.node.Value(); ok {
-		return Value{kind: valueString, string: value}
-	}
-	if value, ok := w.node.NumericValue(); ok {
-		return Value{kind: valueNumber, number: value}
-	}
-	return Value{}
-}
-
-func (w nodeWrapper) supportsTextRanges() bool {
-	return w.node.SupportsTextRanges()
-}
-
-func (w nodeWrapper) rawTextSelection() (a11y.TextSelection, bool) {
-	return w.node.RawTextSelection()
-}
-
-func (w nodeWrapper) isContainerWithSelectableChildren() bool {
-	return w.node.IsContainerWithSelectableChildren() && w.node.Role() != a11y.RoleTabList
-}
-
-func (w nodeWrapper) isItemLike() bool {
-	return w.node.IsItemLike() && w.node.Role() != a11y.RoleTab
-}
-
 func downcastRef(obj objc.ID, class string) bool {
 	return obj != objc.Nil && objc.Send[bool](obj, objc.Sel("isKindOfClass:"), objc.GetClass(class))
 }
@@ -627,6 +204,9 @@ func registerPlatformNodeClass() {
 		{Cmd: objc.Sel("isAccessibilityRequired"), Fn: platformNodeIsRequired},
 		{Cmd: objc.Sel("isAccessibilitySelected"), Fn: platformNodeIsSelected},
 		{Cmd: objc.Sel("setAccessibilitySelected:"), Fn: platformNodeSetSelected},
+		{Cmd: objc.Sel("isAccessibilityExpanded"), Fn: platformNodeIsExpanded},
+		{Cmd: objc.Sel("isAccessibilityDisclosed"), Fn: platformNodeIsDisclosed},
+		{Cmd: objc.Sel("accessibilityDisclosureLevel"), Fn: platformNodeDisclosureLevel},
 		{Cmd: objc.Sel("accessibilityAttributeValue:"), Fn: platformNodeAccessibilityAttributeValue},
 		{Cmd: objc.Sel("accessibilityRows"), Fn: platformNodeRows},
 		{Cmd: objc.Sel("accessibilitySelectedRows"), Fn: platformNodeSelectedRows},
@@ -854,6 +434,8 @@ func platformNodeValue(this objc.ID, _ objc.SEL) objc.ID {
 		switch value.kind {
 		case valueBool:
 			return nsNumberWithBool(value.bool)
+		case valueInteger:
+			return nsNumberWithInteger(objc.NSInteger(value.integer))
 		case valueNumber:
 			return nsNumberWithDouble(value.number)
 		case valueString:
@@ -1287,8 +869,32 @@ func platformNodeSetSelected(this objc.ID, _ objc.SEL, selected bool) {
 	})
 }
 
+func platformNodeIsExpanded(this objc.ID, _ objc.SEL) bool {
+	return resolveBool(this, func(node *consumer.Node) bool {
+		expanded, _ := (nodeWrapper{node}).isExpanded()
+		return expanded
+	})
+}
+
+func platformNodeIsDisclosed(this objc.ID, _ objc.SEL) bool {
+	return resolveBool(this, func(node *consumer.Node) bool {
+		disclosed, _ := (nodeWrapper{node}).isDisclosed()
+		return disclosed
+	})
+}
+
+func platformNodeDisclosureLevel(this objc.ID, _ objc.SEL) objc.NSInteger {
+	level, _ := resolve(this, func(node *consumer.Node) objc.NSInteger {
+		if depth, ok := (nodeWrapper{node}).disclosureLevel(); ok {
+			return objc.NSInteger(depth)
+		}
+		return 0
+	})
+	return level
+}
+
 func platformNodeAccessibilityAttributeValue(this objc.ID, _ objc.SEL, attr objc.ID) objc.ID {
-	return flatten(resolve(this, func(node *consumer.Node) objc.ID {
+	value, ok := resolve(this, func(node *consumer.Node) objc.ID {
 		if nsStringEqual(attr, nsString("AXBrailleLabel")) && node.HasBrailleLabel() {
 			label, _ := node.BrailleLabel()
 			return nsStringAutoreleased(label)
@@ -1297,7 +903,11 @@ func platformNodeAccessibilityAttributeValue(this objc.ID, _ objc.SEL, attr objc
 			return nsStringAutoreleased(description)
 		}
 		return objc.Nil
-	}))
+	})
+	if ok && value != objc.Nil {
+		return value
+	}
+	return objc.SendSuper[objc.ID](this, objc.Sel("accessibilityAttributeValue:"), attr)
 }
 
 func platformNodeRows(this objc.ID, _ objc.SEL) objc.ID {
@@ -1358,113 +968,40 @@ func platformNodeIsModal(this objc.ID, _ objc.SEL) bool {
 }
 
 func platformNodeActionNames(this objc.ID, _ objc.SEL) objc.ID {
-	var result []objc.ID
-	resolve(this, func(node *consumer.Node) struct{} {
-		if node.SupportsAction(a11y.ActionScrollIntoView, filter) {
-			result = append(result, nsString(scrollToVisibleAction))
-		}
-		return struct{}{}
+	superNames := objc.SendSuper[objc.ID](this, objc.Sel("accessibilityActionNames"))
+	supportsScrollIntoView := resolveBool(this, func(node *consumer.Node) bool {
+		return node.SupportsAction(a11y.ActionScrollIntoView, filter)
 	})
-	return nsArrayAutoreleased(result)
+	if !supportsScrollIntoView {
+		return superNames
+	}
+	names := objc.NSArrayToIDs(superNames)
+	scrollAction := nsString(scrollToVisibleAction)
+	for _, name := range names {
+		if nsStringEqual(name, scrollAction) {
+			return superNames
+		}
+	}
+	names = append(names, scrollAction)
+	return nsArrayAutoreleased(names)
 }
 
 func platformNodePerformAction(this objc.ID, _ objc.SEL, action objc.ID) {
-	resolveWithContext(this, func(node *consumer.Node, tree *consumer.Tree, context *Context) struct{} {
-		if nsStringEqual(action, nsString(scrollToVisibleAction)) {
+	if nsStringEqual(action, nsString(scrollToVisibleAction)) {
+		resolveWithContext(this, func(node *consumer.Node, tree *consumer.Tree, context *Context) struct{} {
 			doActionOn(node, tree, context, a11y.ActionScrollIntoView, nil)
-		}
-		return struct{}{}
-	})
+			return struct{}{}
+		})
+		return
+	}
+	objc.SendSuper[objc.ID](this, objc.Sel("accessibilityPerformAction:"), action)
 }
 
 func platformNodeIsSelectorAllowed(this objc.ID, _ objc.SEL, selector objc.SEL) bool {
 	return resolveBool(this, func(node *consumer.Node) bool {
-		is := func(names ...string) bool {
-			for _, name := range names {
-				if selector == objc.Sel(name) {
-					return true
-				}
-			}
-			return false
-		}
-		if is("setAccessibilityFocused:") {
-			return node.IsFocusable(filter)
-		}
-		if is("accessibilityPerformPress") {
-			return node.IsClickable(filter)
-		}
-		if is("accessibilityPerformIncrement") {
-			return node.SupportsIncrement(filter)
-		}
-		if is("accessibilityPerformDecrement") {
-			return node.SupportsDecrement(filter)
-		}
-		if is("accessibilityNumberOfCharacters",
-			"accessibilitySelectedText",
-			"accessibilitySelectedTextRange",
-			"accessibilityInsertionPointLineNumber",
-			"accessibilityRangeForLine:",
-			"accessibilityRangeForPosition:",
-			"accessibilityStringForRange:",
-			"accessibilityAttributedStringForRange:",
-			"accessibilityFrameForRange:",
-			"accessibilityLineForIndex:",
-			"accessibilityRangeForIndex:",
-			"accessibilityStyleRangeForIndex:",
-			"setAccessibilitySelectedTextRange:") {
-			return node.SupportsTextRanges()
-		}
-		if is("setAccessibilityValue:") {
-			return (node.SupportsTextRanges() && !node.IsReadOnly()) || node.SupportsAction(a11y.ActionSetValue, filter)
-		}
-		if is("isAccessibilitySelected") {
-			return nodeWrapper{node}.isItemLike()
-		}
-		if is("accessibilityRows", "accessibilitySelectedRows") {
-			return nodeWrapper{node}.isContainerWithSelectableChildren()
-		}
-		if is("setAccessibilitySelected:", "accessibilityPerformPick") {
-			return node.IsClickable(filter) && nodeWrapper{node}.isItemLike() && node.IsSelectable()
-		}
-		if is("accessibilityTabs") {
-			return node.Role() == a11y.RoleTabList
-		}
-		if is("isAccessibilityModal") {
-			return node.IsDialog()
-		}
-		if is("accessibilityAttributeValue:") {
-			return node.HasBrailleLabel() || node.HasBrailleRoleDescription()
-		}
-		if is("accessibilityURL") {
-			return node.SupportsURL()
-		}
-		return is("accessibilityParent",
-			"accessibilityChildren",
-			"accessibilityChildrenInNavigationOrder",
-			"accessibilitySelectedChildren",
-			"accessibilityFrame",
-			"accessibilityRole",
-			"accessibilitySubrole",
-			"isAccessibilityEnabled",
-			"accessibilityWindow",
-			"accessibilityTopLevelUIElement",
-			"accessibilityLinkedUIElements",
-			"accessibilityRoleDescription",
-			"accessibilityIdentifier",
-			"accessibilityTitle",
-			"accessibilityHelp",
-			"accessibilityPlaceholderValue",
-			"accessibilityValue",
-			"accessibilityMinValue",
-			"accessibilityMaxValue",
-			"isAccessibilityRequired",
-			"accessibilityOrientation",
-			"isAccessibilityElement",
-			"isAccessibilityFocused",
-			"accessibilityNotifiesWhenDestroyed",
-			"isAccessibilitySelectorAllowed:",
-			"accessibilityActionNames",
-			"accessibilityPerformAction:")
+		return isSelectorAllowedMatch(node, func(name string) bool {
+			return selector == objc.Sel(name)
+		})
 	})
 }
 
