@@ -148,12 +148,25 @@ func (q *eventQueue) poll() (xgb.Event, bool, error) {
 		ev := q.items[0]
 		q.items[0] = nil
 		q.items = q.items[1:]
+		if len(q.items) == 0 {
+			if cap(q.items) > 256 {
+				q.items = nil
+			} else {
+				q.items = q.items[:0]
+			}
+		}
 		return ev, true, nil
 	}
 	if q.closed {
 		return nil, false, errConnectionClosed
 	}
 	return nil, false, nil
+}
+
+func (q *eventQueue) hasPending() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items) > 0 || q.closed
 }
 
 // X11ClientState is the state of one X server connection.
@@ -605,8 +618,10 @@ func (c X11Client) registerSources(handle *common.LoopHandle, pingSource *common
 		if !ok {
 			return
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 	})
 	if err != nil {
@@ -2006,8 +2021,10 @@ func (s *X11ClientState) startRefreshLoop(xWindow xproto.Window, refreshRate tim
 				SignalSource:        gpui.FrameRequestSourceLocalSchedule,
 			})
 		}
-		if err := client.processX11Events(); err != nil {
-			slog.Error(err.Error())
+		if client.s.events.hasPending() {
+			if err := client.processX11Events(); err != nil {
+				slog.Error(err.Error())
+			}
 		}
 		now := time.Now()
 		for instant.Before(now) {
@@ -2049,7 +2066,7 @@ func (s *X11ClientState) getCursorIcon(style gpui.CursorStyle) gpui.Option[xprot
 		}
 	}
 	if !found {
-		if errs.Len() == 0 {
+		if errs.Len() != 0 {
 			resultErr = fmt.Errorf("errors while loading cursor icons %q:\n%s", cursorIconNames, errs.String())
 		} else {
 			resultErr = fmt.Errorf("did not find cursor icons %q", cursorIconNames)
