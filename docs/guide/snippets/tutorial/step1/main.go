@@ -39,5 +39,6 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
+		cx.Activate(true)
 	})
 }

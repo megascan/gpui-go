@@ -16,7 +16,8 @@ func TestForm_TypeAndSubmit(t *testing.T) {
 		if runtime.GOOS == "darwin" {
 			wordDelete = "alt-backspace"
 		}
-		cx.SimulateKeystrokes(wordDelete + " enter down")
+		cx.SimulateKeystrokes(wordDelete + " enter")
+		cx.SimulateKeystrokes("down")
 		cx.Update(func(_ *gpui.Window, cx *gpui.App) {
 			f := view.Read(cx)
 			if f.saved != "Night " || !f.jumped {

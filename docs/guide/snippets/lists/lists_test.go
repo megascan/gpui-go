@@ -43,3 +43,14 @@ func TestLog_Append(t *testing.T) {
 		}
 	})
 }
+
+func TestMenu_Sticky(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		menu, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[Menu]) *Menu {
+			return NewMenu()
+		})
+		defer menu.Release()
+
+		vcx.RunUntilParked()
+	})
+}

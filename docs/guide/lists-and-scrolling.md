@@ -173,6 +173,12 @@ type Menu struct {
 	sticky sticky.Handle
 }
 
+// NewMenu creates a Menu with an initialized sticky handle.
+func NewMenu() *Menu {
+	return &Menu{sticky: sticky.NewHandle()}
+}
+
+// Render renders the sectioned menu.
 func (m *Menu) Render(_ *gpui.Window, _ *gpui.Context[Menu]) gpui.IntoElement {
 	sections := []sticky.Section{{
 		Header: func(pinned bool) gpui.IntoElement { return header("Tempo") },

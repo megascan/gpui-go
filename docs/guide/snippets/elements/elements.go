@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/platform"
 )
 
 func card(title string, body string) *gpui.Div {
@@ -184,6 +185,96 @@ func spinner() gpui.IntoElement {
 		gpui.NewAnimation(time.Second).Repeat(),
 		func(svg *gpui.Svg, delta float32) *gpui.Svg {
 			return svg.WithTransformation(gpui.TransformationRotate(gpui.NewPercentage(delta).ToRadians()))
+		},
+	)
+}
+
+func antialias() *gpui.Div {
+	return gpui.NewDiv().Antialias(false).Child(
+		gpui.NewDiv().Size(gpui.Px(32)).RoundedFull().Bg(gpui.White()),
+	)
+}
+
+// Tip renders tooltip text.
+type Tip struct {
+	Text string
+}
+
+// Render renders the tooltip.
+func (t *Tip) Render(_ *gpui.Window, _ *gpui.Context[Tip]) gpui.IntoElement {
+	return gpui.NewDiv().ChildText(t.Text)
+}
+
+func saveTooltip(saveHandle gpui.FocusHandle) *gpui.Stateful[*gpui.Div] {
+	return gpui.NewDiv().
+		ID("save").
+		TrackFocus(saveHandle).
+		ChildText("Save").
+		Tooltip(func(_ *gpui.Window, cx *gpui.App) gpui.AnyView {
+			return gpui.AnyViewFromEntity(cx.New(func(*gpui.Context[Tip]) *Tip { return &Tip{Text: "Save (Ctrl+S)"} }))
+		}).
+		TooltipOptions(gpui.AnchoredTooltipOptions())
+}
+
+func runWithAssets() {
+	platform.Application().
+		WithAssets(Assets{}).
+		Run(func(cx *gpui.App) {
+			_ = cx
+		})
+}
+
+func animatedMenu(menu *gpui.Stateful[*gpui.Div]) gpui.IntoElement {
+	return gpui.WithAnimation(menu, "menu-open", gpui.NewAnimation(150*time.Millisecond).WithEasing(gpui.EaseOutQuint()),
+		func(m *gpui.Stateful[*gpui.Div], t float32) *gpui.Stateful[*gpui.Div] {
+			return m.TransformOrigin(0.5, 0).Scale(0.95 + 0.05*t).Opacity(t)
+		})
+}
+
+func clippedShadow(div *gpui.Div) *gpui.Div {
+	return div.Shadow([]gpui.BoxShadow{
+		gpui.NewBoxShadow(gpui.Px(0), gpui.Px(6), gpui.NewHsla(0, 0, 0, 0.8)).BlurRadius(gpui.Px(10)).ClipOutside(),
+	})
+}
+
+type menuView struct {
+	menuOpen bool
+}
+
+func menuCard() *gpui.Div {
+	return gpui.NewDiv().P2().Bg(gpui.Rgb(0x1e1e2e)).RoundedMd()
+}
+
+func (v *menuView) presenceMenu() gpui.IntoElement {
+	return gpui.NewPresence("menu", v.menuOpen, func(state gpui.PresenceState) *gpui.Div {
+		return gpui.NewDiv().Child(gpui.NewDeferred(gpui.NewAnchored().Child(
+			menuCard().Opacity(state.Visibility).TransformOrigin(0.5, 0).Scale(0.95 + 0.05*state.Visibility),
+		)))
+	}).Exit(gpui.NewAnimation(120 * time.Millisecond))
+}
+
+func anchoredTrigger(label gpui.IntoElement, menu gpui.IntoElement) *gpui.Stateful[*gpui.Div] {
+	return gpui.NewDiv().ID("trigger").Child(label).Child(gpui.NewDeferred(
+		gpui.NewAnchored().
+			AttachToParent(gpui.AnchorBottomRight).
+			Anchor(gpui.AnchorTopRight).
+			Offset(gpui.NewPoint(gpui.Px(0), gpui.Px(4))).
+			ClampToWindowWithMargin(gpui.Edges[gpui.Pixels]{Top: gpui.Px(8), Right: gpui.Px(8), Bottom: gpui.Px(8), Left: gpui.Px(8)}).
+			Child(menu),
+	))
+}
+
+func dragCanvas(startDrag func(gpui.Point[gpui.Pixels])) gpui.IntoElement {
+	return gpui.NewCanvas(
+		func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, _ *gpui.App) gpui.Hitbox {
+			return window.InsertHitbox(bounds, gpui.HitboxBehaviorNormal)
+		},
+		func(bounds gpui.Bounds[gpui.Pixels], hitbox gpui.Hitbox, window *gpui.Window, _ *gpui.App) {
+			window.OnHitboxMouseEvent(hitbox, func(e *gpui.MouseDownEvent, phase gpui.DispatchPhase, window *gpui.Window, cx *gpui.App) {
+				if phase == gpui.DispatchPhaseBubble {
+					startDrag(e.Position)
+				}
+			})
 		},
 	)
 }

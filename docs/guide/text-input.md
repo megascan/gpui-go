@@ -143,5 +143,9 @@ Drive the field with a `VisualTestContext`: focus it, then use `SimulateInput` f
 view, cx := tc.Cx().AddWindowView(NewForm)
 defer view.Release()
 cx.SimulateInput("Night mode")
-cx.SimulateKeystrokes("ctrl-backspace enter") // alt-backspace on macOS
+wordDelete := "ctrl-backspace"
+if runtime.GOOS == "darwin" {
+	wordDelete = "alt-backspace"
+}
+cx.SimulateKeystrokes(wordDelete + " enter")
 ```
