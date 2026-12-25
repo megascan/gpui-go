@@ -612,14 +612,14 @@ func (w nodeWrapper) currentValue() (float64, bool) {
 	return w.node.NumericValue()
 }
 
-func (w nodeWrapper) notifyChanges(windowBounds *WindowBounds, handler *adapterChangeHandler, old nodeWrapper) {
-	w.notifyStateChanges(handler, old)
-	w.notifyPropertyChanges(handler, old)
-	w.notifyBoundsChanges(windowBounds, handler, old)
-	w.notifyChildrenChanges(handler, old)
+func (w nodeWrapper) notifyChanges(windowBounds *WindowBounds, emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
+	w.notifyStateChanges(emit, old)
+	w.notifyPropertyChanges(emit, old)
+	w.notifyBoundsChanges(windowBounds, emit, old)
+	w.notifyChildrenChanges(emit, old)
 }
 
-func (w nodeWrapper) notifyStateChanges(handler *adapterChangeHandler, old nodeWrapper) {
+func (w nodeWrapper) notifyStateChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	oldState := old.state(true)
 	newState := w.state(true)
 	changedStates := oldState.Xor(newState)
@@ -627,43 +627,43 @@ func (w nodeWrapper) notifyStateChanges(handler *adapterChangeHandler, old nodeW
 		if state == StateFocused {
 			continue
 		}
-		handler.emitObjectEvent(w.id(), ObjectEventStateChanged{State: state, Value: newState.Contains(state)})
+		emit(w.id(), ObjectEventStateChanged{State: state, Value: newState.Contains(state)})
 	}
 }
 
-func (w nodeWrapper) notifyPropertyChanges(handler *adapterChangeHandler, old nodeWrapper) {
+func (w nodeWrapper) notifyPropertyChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	name, hasName := w.name()
 	oldName, oldHasName := old.name()
 	if name != oldName || hasName != oldHasName {
-		handler.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
 		if live := w.live(); live != PolitenessNone {
-			handler.emitObjectEvent(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
+			emit(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
 		}
 	}
 	description, hasDescription := w.description()
 	oldDescription, oldHasDescription := old.description()
 	if description != oldDescription || hasDescription != oldHasDescription {
-		handler.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyDescription(description)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyDescription(description)})
 	}
 	parentID, hasParent := w.parentID()
 	oldParentID, oldHasParent := old.parentID()
 	if parentID != oldParentID || hasParent != oldHasParent {
-		handler.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyParent(filteredParentOrRoot(w.node))})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyParent(filteredParentOrRoot(w.node))})
 	}
 	if role := w.role(); role != old.role() {
-		handler.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyRole(role)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyRole(role)})
 	}
 	if value, ok := w.currentValue(); ok {
 		if oldValue, oldOK := old.currentValue(); !oldOK || value != oldValue {
-			handler.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyValue(value)})
+			emit(w.id(), ObjectEventPropertyChanged{Property: PropertyValue(value)})
 		}
 	}
 }
 
-func (w nodeWrapper) notifyBoundsChanges(windowBounds *WindowBounds, handler *adapterChangeHandler, old nodeWrapper) {
+func (w nodeWrapper) notifyBoundsChanges(windowBounds *WindowBounds, emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	if w.rawBoundsAndTransform() != old.rawBoundsAndTransform() {
 		if extents, ok := w.extents(windowBounds, CoordTypeWindow); ok {
-			handler.emitObjectEvent(w.id(), ObjectEventBoundsChanged{Rect: RectFromAccessKit(extents)})
+			emit(w.id(), ObjectEventBoundsChanged{Rect: RectFromAccessKit(extents)})
 		}
 	}
 }
@@ -677,17 +677,17 @@ func containsID(ids []consumer.NodeID, id consumer.NodeID) bool {
 	return false
 }
 
-func (w nodeWrapper) notifyChildrenChanges(handler *adapterChangeHandler, old nodeWrapper) {
+func (w nodeWrapper) notifyChildrenChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	oldFilteredChildren := old.filteredChildIDs()
 	newFilteredChildren := w.filteredChildIDs()
 	for index, child := range newFilteredChildren {
 		if !containsID(oldFilteredChildren, child) {
-			handler.emitObjectEvent(w.id(), ObjectEventChildAdded{Index: index, Child: child})
+			emit(w.id(), ObjectEventChildAdded{Index: index, Child: child})
 		}
 	}
 	for _, child := range oldFilteredChildren {
 		if !containsID(newFilteredChildren, child) {
-			handler.emitObjectEvent(w.id(), ObjectEventChildRemoved{Child: child})
+			emit(w.id(), ObjectEventChildRemoved{Child: child})
 		}
 	}
 }
@@ -946,7 +946,7 @@ func (p PlatformNode) MapChildren[I any](f func(consumer.NodeID) I) ([]I, error)
 	})
 }
 
-func adapterIndexOf(context *Context, adapterID int) (int32, error) {
+func adapterIndexInAppContext(context *Context, adapterID int) (int32, error) {
 	appContext, done := context.readAppContext()
 	index, ok := appContext.adapterIndex(adapterID)
 	done()
@@ -962,19 +962,23 @@ func (p PlatformNode) IndexInParent() (int32, error) {
 	if err != nil {
 		return 0, err
 	}
-	tree, done := context.readTree()
-	node, ok := tree.State().NodeByID(p.id)
-	if !ok {
-		done()
-		return 0, ErrorDefunct
-	}
-	if _, hasParent := node.FilteredParent(filter); hasParent {
-		index, err := toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
-		done()
+	index, hasParent, err := func() (int32, bool, error) {
+		tree, done := context.readTree()
+		defer done()
+		node, ok := tree.State().NodeByID(p.id)
+		if !ok {
+			return 0, false, ErrorDefunct
+		}
+		if _, ok := node.FilteredParent(filter); ok {
+			idx, err := toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
+			return idx, true, err
+		}
+		return 0, false, nil
+	}()
+	if err != nil || hasParent {
 		return index, err
 	}
-	done()
-	return adapterIndexOf(context, p.adapterID)
+	return adapterIndexInAppContext(context, p.adapterID)
 }
 
 // CacheNode returns the node's AT-SPI cache entry.
@@ -983,38 +987,41 @@ func (p PlatformNode) CacheNode() (CacheNode, error) {
 	if err != nil {
 		return CacheNode{}, err
 	}
-	tree, done := context.readTree()
-	node, ok := tree.State().NodeByID(p.id)
-	if !ok {
-		done()
-		return CacheNode{}, ErrorDefunct
-	}
-	var indexInParent int32
-	needsAdapterIndex := false
-	if _, hasParent := node.FilteredParent(filter); hasParent {
-		indexInParent, err = toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
-		if err != nil {
-			done()
-			return CacheNode{}, err
+	cacheNode, needsAdapterIndex, err := func() (CacheNode, bool, error) {
+		tree, done := context.readTree()
+		defer done()
+		node, ok := tree.State().NodeByID(p.id)
+		if !ok {
+			return CacheNode{}, false, ErrorDefunct
 		}
-	} else {
-		needsAdapterIndex = true
-	}
-	childCount, err := toI32(filteredChildCount(&node), ErrorTooManyChildren)
+		var indexInParent int32
+		needsAdapterIndex := true
+		if _, ok := node.FilteredParent(filter); ok {
+			var err error
+			indexInParent, err = toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
+			if err != nil {
+				return CacheNode{}, false, err
+			}
+			needsAdapterIndex = false
+		}
+		childCount, err := toI32(filteredChildCount(&node), ErrorTooManyChildren)
+		if err != nil {
+			return CacheNode{}, false, err
+		}
+		_, focused := tree.State().FocusID()
+		return nodeWrapper{&node}.cacheNode(p.adapterID, indexInParent, childCount, focused), needsAdapterIndex, nil
+	}()
 	if err != nil {
-		done()
 		return CacheNode{}, err
 	}
-	_, focused := tree.State().FocusID()
-	cache := nodeWrapper{&node}.cacheNode(p.adapterID, indexInParent, childCount, focused)
-	done()
 	if needsAdapterIndex {
-		cache.IndexInParent, err = adapterIndexOf(context, p.adapterID)
+		indexInParent, err := adapterIndexInAppContext(context, p.adapterID)
 		if err != nil {
 			return CacheNode{}, err
 		}
+		cacheNode.IndexInParent = indexInParent
 	}
-	return cache, nil
+	return cacheNode, nil
 }
 
 // RelationSet returns the node's relations, mapping each related node through f.
@@ -1850,7 +1857,7 @@ func (r PlatformRoot) snapshotAdapterAt(index int) (adapterEntry, bool, error) {
 		if index < 0 || index >= len(c.adapters) {
 			return result{}, nil
 		}
-		return result{c.adapters[index], true}, nil
+		return result{entry: c.adapters[index], ok: true}, nil
 	})
 	return res.entry, res.ok, err
 }

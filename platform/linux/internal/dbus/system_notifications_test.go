@@ -80,4 +80,88 @@ func TestSystemNotifications_ShowForwardsActionInvoked(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no response")
 	}
+	state.Close()
+}
+
+func TestSystemNotifications_CloseCancelsWaitersAndIgnoresLaterShow(t *testing.T) {
+	address := startTestBus(t)
+	server := connectTestBus(t, address)
+	fake := &fakeNotifications{calls: make(chan []string, 2)}
+	if err := server.Export(fake, notificationsPath, notificationsInterface); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.RequestName(notificationsService, godbus.NameFlagDoNotQueue); err != nil {
+		t.Fatal(err)
+	}
+	state := NewSystemNotificationState(connectTestBus(t, address))
+	state.OnResponse(func(f func()) { f() }, func(gpui.SystemNotificationResponse) {})
+	state.Show(gpui.Some("app"), gpui.SystemNotification{
+		Tag: "tag", Title: "title", Body: "body",
+	})
+	select {
+	case <-fake.calls:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Notify was not called")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		state.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocked with active waiter")
+	}
+
+	state.Close()
+
+	state.Show(gpui.Some("app"), gpui.SystemNotification{
+		Tag: "after-close", Title: "title", Body: "body",
+	})
+	select {
+	case call := <-fake.calls:
+		t.Fatalf("Notify called after Close: %v", call)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestSystemNotifications_CloseUnblocksFullResponseBuffer(t *testing.T) {
+	address := startTestBus(t)
+	server := connectTestBus(t, address)
+	fake := &fakeNotifications{calls: make(chan []string, 1)}
+	if err := server.Export(fake, notificationsPath, notificationsInterface); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.RequestName(notificationsService, godbus.NameFlagDoNotQueue); err != nil {
+		t.Fatal(err)
+	}
+	state := NewSystemNotificationState(connectTestBus(t, address))
+	for range cap(state.responses) {
+		state.responses <- gpui.SystemNotificationResponse{Tag: "full"}
+	}
+	state.Show(gpui.Some("app"), gpui.SystemNotification{
+		Tag: "tag", Title: "title", Body: "body",
+		Actions: []gpui.SystemNotificationAction{{ID: "open", Label: "Open"}},
+	})
+	select {
+	case <-fake.calls:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Notify was not called")
+	}
+	if err := server.Emit(notificationsPath, notificationsInterface+".ActionInvoked", uint32(7), "gpui-action-0"); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		state.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocked when responses buffer was full")
+	}
 }

@@ -12,20 +12,26 @@ import (
 	"github.com/megascan/gpui-go/gpuiutil"
 )
 
-type pendingActionKind uint8
+type pendingOpKind uint8
 
 const (
-	pendingRegisterInterfaces pendingActionKind = iota
+	pendingRegisterInterfaces pendingOpKind = iota
 	pendingUnregisterInterfaces
-	pendingEmitEvent
+	pendingCacheAdded
+	pendingCacheRemoved
+	pendingObjectEvent
 	pendingWindowCreated
+	pendingWindowDestroyed
+	pendingWindowActivated
+	pendingWindowDeactivated
 )
 
-type pendingAction struct {
-	kind       pendingActionKind
-	id         consumer.NodeID
-	interfaces InterfaceSet
-	event      Event
+type pendingOp struct {
+	kind        pendingOpKind
+	nodeID      consumer.NodeID
+	interfaces  InterfaceSet
+	objectEvent ObjectEvent
+	windowName  string
 }
 
 type adapterChangeHandler struct {
@@ -35,7 +41,7 @@ type adapterChangeHandler struct {
 	checkedTextChange map[consumer.NodeID]struct{}
 	selectionChanged  map[consumer.NodeID]struct{}
 	selectionOrder    []consumer.NodeID
-	pending           []pendingAction
+	pending           []pendingOp
 }
 
 func newAdapterChangeHandler(adapter *Adapter) *adapterChangeHandler {
@@ -48,85 +54,68 @@ func newAdapterChangeHandler(adapter *Adapter) *adapterChangeHandler {
 	}
 }
 
-func (h *adapterChangeHandler) registerInterfaces(id consumer.NodeID, newInterfaces InterfaceSet) {
-	h.pending = append(h.pending, pendingAction{
-		kind:       pendingRegisterInterfaces,
-		id:         id,
-		interfaces: newInterfaces,
-	})
+func (h *adapterChangeHandler) enqueueRegisterInterfaces(id consumer.NodeID, interfaces InterfaceSet) {
+	h.pending = append(h.pending, pendingOp{kind: pendingRegisterInterfaces, nodeID: id, interfaces: interfaces})
 }
 
-func (h *adapterChangeHandler) unregisterInterfaces(id consumer.NodeID, oldInterfaces InterfaceSet) {
-	h.pending = append(h.pending, pendingAction{
-		kind:       pendingUnregisterInterfaces,
-		id:         id,
-		interfaces: oldInterfaces,
-	})
+func (h *adapterChangeHandler) enqueueUnregisterInterfaces(id consumer.NodeID, interfaces InterfaceSet) {
+	h.pending = append(h.pending, pendingOp{kind: pendingUnregisterInterfaces, nodeID: id, interfaces: interfaces})
 }
 
-func (h *adapterChangeHandler) emitEvent(event Event) {
-	h.pending = append(h.pending, pendingAction{
-		kind:  pendingEmitEvent,
-		event: event,
-	})
+func (h *adapterChangeHandler) enqueueCacheAdded(id consumer.NodeID) {
+	h.pending = append(h.pending, pendingOp{kind: pendingCacheAdded, nodeID: id})
 }
 
-func (h *adapterChangeHandler) emitObjectEvent(target consumer.NodeID, event ObjectEvent) {
-	h.emitEvent(EventObject{Target: NodeIDOrRootNode(target), Event: event})
+func (h *adapterChangeHandler) enqueueCacheRemoved(id consumer.NodeID) {
+	h.pending = append(h.pending, pendingOp{kind: pendingCacheRemoved, nodeID: id})
 }
 
-func (h *adapterChangeHandler) emitRootObjectEvent(event ObjectEvent) {
-	h.emitEvent(EventObject{Target: NodeIDOrRootRoot(), Event: event})
+func (h *adapterChangeHandler) enqueueObjectEvent(target consumer.NodeID, event ObjectEvent) {
+	h.pending = append(h.pending, pendingOp{kind: pendingObjectEvent, nodeID: target, objectEvent: event})
 }
 
-func (h *adapterChangeHandler) emitCacheAdded(target consumer.NodeID) {
-	h.emitEvent(EventCache{Event: CacheEventAdded{ID: target}})
+func (h *adapterChangeHandler) enqueueWindowCreated(id consumer.NodeID) {
+	h.pending = append(h.pending, pendingOp{kind: pendingWindowCreated, nodeID: id})
 }
 
-func (h *adapterChangeHandler) emitCacheRemoved(target consumer.NodeID) {
-	h.emitEvent(EventCache{Event: CacheEventRemoved{ID: target}})
+func (h *adapterChangeHandler) enqueueWindowDestroyed(id consumer.NodeID) {
+	h.pending = append(h.pending, pendingOp{kind: pendingWindowDestroyed, nodeID: id})
 }
 
-func (h *adapterChangeHandler) windowCreated(window consumer.NodeID) {
-	h.pending = append(h.pending, pendingAction{
-		kind: pendingWindowCreated,
-		id:   window,
-	})
+func (h *adapterChangeHandler) enqueueWindowActivated(id consumer.NodeID, name string) {
+	h.pending = append(h.pending, pendingOp{kind: pendingWindowActivated, nodeID: id, windowName: name})
 }
 
-func (h *adapterChangeHandler) windowActivated(window nodeWrapper) {
-	name, _ := window.name()
-	h.emitEvent(EventWindow{Target: window.id(), Name: name, Event: WindowEventActivated})
-	h.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: true})
-	h.emitRootObjectEvent(ObjectEventActiveDescendantChanged{ID: window.id()})
-}
-
-func (h *adapterChangeHandler) windowDeactivated(window nodeWrapper) {
-	name, _ := window.name()
-	h.emitEvent(EventWindow{Target: window.id(), Name: name, Event: WindowEventDeactivated})
-	h.emitObjectEvent(window.id(), ObjectEventStateChanged{State: StateActive, Value: false})
-}
-
-func (h *adapterChangeHandler) windowDestroyed(window consumer.NodeID) {
-	h.emitRootObjectEvent(ObjectEventChildRemoved{Child: window})
+func (h *adapterChangeHandler) enqueueWindowDeactivated(id consumer.NodeID, name string) {
+	h.pending = append(h.pending, pendingOp{kind: pendingWindowDeactivated, nodeID: id, windowName: name})
 }
 
 func (h *adapterChangeHandler) flush() {
-	for _, action := range h.pending {
-		switch action.kind {
+	for _, op := range h.pending {
+		switch op.kind {
 		case pendingRegisterInterfaces:
-			h.adapter.registerInterfaces(action.id, action.interfaces)
+			h.adapter.registerInterfaces(op.nodeID, op.interfaces)
 		case pendingUnregisterInterfaces:
-			h.adapter.unregisterInterfaces(action.id, action.interfaces)
-		case pendingEmitEvent:
-			h.adapter.callback.EmitEvent(h.adapter, action.event)
+			h.adapter.unregisterInterfaces(op.nodeID, op.interfaces)
+		case pendingCacheAdded:
+			h.adapter.emitCacheAdded(op.nodeID)
+		case pendingCacheRemoved:
+			h.adapter.emitCacheRemoved(op.nodeID)
+		case pendingObjectEvent:
+			h.adapter.emitObjectEvent(op.nodeID, op.objectEvent)
 		case pendingWindowCreated:
 			appContext, done := h.adapter.context.readAppContext()
 			adapterIndex, ok := appContext.adapterIndex(h.adapter.id)
 			done()
 			if ok {
-				h.adapter.windowCreated(adapterIndex, action.id)
+				h.adapter.windowCreated(adapterIndex, op.nodeID)
 			}
+		case pendingWindowDestroyed:
+			h.adapter.windowDestroyed(op.nodeID)
+		case pendingWindowActivated:
+			h.adapter.windowActivatedByID(op.nodeID, op.windowName)
+		case pendingWindowDeactivated:
+			h.adapter.windowDeactivatedByID(op.nodeID, op.windowName)
 		}
 	}
 	h.pending = nil
@@ -150,16 +139,16 @@ func (h *adapterChangeHandler) addNode(node *consumer.Node) {
 	isRoot := node.IsRoot()
 	wrapper := nodeWrapper{node}
 	interfaces := wrapper.interfaces()
-	h.registerInterfaces(node.ID(), interfaces)
-	h.emitCacheAdded(node.ID())
+	h.enqueueRegisterInterfaces(node.ID(), interfaces)
+	h.enqueueCacheAdded(node.ID())
 	if isRoot && role == a11y.RoleWindow {
-		h.windowCreated(node.ID())
+		h.enqueueWindowCreated(node.ID())
 	}
 
 	live := wrapper.live()
 	if live != PolitenessNone {
 		if name, ok := wrapper.name(); ok {
-			h.emitObjectEvent(node.ID(), ObjectEventAnnouncement{Message: name, Politeness: live})
+			h.enqueueObjectEvent(node.ID(), ObjectEventAnnouncement{Message: name, Politeness: live})
 		}
 	}
 	if selected, ok := node.IsSelected(); ok && selected {
@@ -184,11 +173,11 @@ func (h *adapterChangeHandler) removeNode(node *consumer.Node) {
 	isRoot := node.IsRoot()
 	wrapper := nodeWrapper{node}
 	if isRoot && role == a11y.RoleWindow {
-		h.windowDestroyed(node.ID())
+		h.enqueueWindowDestroyed(node.ID())
 	}
-	h.emitObjectEvent(node.ID(), ObjectEventStateChanged{State: StateDefunct, Value: true})
-	h.emitCacheRemoved(node.ID())
-	h.unregisterInterfaces(node.ID(), wrapper.interfaces())
+	h.enqueueObjectEvent(node.ID(), ObjectEventStateChanged{State: StateDefunct, Value: true})
+	h.enqueueCacheRemoved(node.ID())
+	h.enqueueUnregisterInterfaces(node.ID(), wrapper.interfaces())
 	if selected, ok := node.IsSelected(); ok && selected {
 		h.enqueueSelectionChangedIfNeeded(node)
 	}
@@ -242,7 +231,7 @@ func (h *adapterChangeHandler) emitTextChangeIfNeededParent(oldNode, newNode *co
 
 	oldContent := oldText[prefixByteCount : len(oldText)-suffixByteCount]
 	if length := utf8.RuneCountInString(oldContent); length <= math.MaxInt32 && length > 0 {
-		h.emitObjectEvent(id, ObjectEventTextRemoved{
+		h.enqueueObjectEvent(id, ObjectEventTextRemoved{
 			StartIndex: prefixUSVCount,
 			Length:     int32(length),
 			Content:    oldContent,
@@ -251,7 +240,7 @@ func (h *adapterChangeHandler) emitTextChangeIfNeededParent(oldNode, newNode *co
 
 	newContent := newText[prefixByteCount : len(newText)-suffixByteCount]
 	if length := utf8.RuneCountInString(newContent); length <= math.MaxInt32 && length > 0 {
-		h.emitObjectEvent(id, ObjectEventTextInserted{
+		h.enqueueObjectEvent(id, ObjectEventTextInserted{
 			StartIndex: prefixUSVCount,
 			Length:     int32(length),
 			Content:    newContent,
@@ -290,11 +279,11 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 	}
 	if oldNode == nil {
 		if selection, ok := newNode.TextSelection(); ok && !selection.IsDegenerate() {
-			h.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
+			h.enqueueObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
 		}
 		if selectionFocus, ok := newNode.TextSelectionFocus(); ok {
 			if offset, ok := toI32Offset(selectionFocus.ToGlobalUsvIndex()); ok {
-				h.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
+				h.enqueueObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
 			}
 		}
 		return
@@ -309,7 +298,7 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 			oldNonDegenerate = !oldSelection.IsDegenerate()
 		}
 		if !selection.IsDegenerate() || oldNonDegenerate {
-			h.emitObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
+			h.enqueueObjectEvent(newNode.ID(), ObjectEventTextSelectionChanged{})
 		}
 	}
 
@@ -318,7 +307,7 @@ func (h *adapterChangeHandler) emitTextSelectionChange(oldNode, newNode *consume
 	if oldOK != newOK || (oldOK && oldSel.Focus != newSel.Focus) {
 		if selectionFocus, ok := newNode.TextSelectionFocus(); ok {
 			if offset, ok := toI32Offset(selectionFocus.ToGlobalUsvIndex()); ok {
-				h.emitObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
+				h.enqueueObjectEvent(newNode.ID(), ObjectEventCaretMoved{Offset: offset})
 			}
 		}
 	}
@@ -383,10 +372,10 @@ func (h *adapterChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
 		oldInterfaces := oldWrapper.interfaces()
 		newInterfaces := newWrapper.interfaces()
 		keptInterfaces := oldInterfaces.Intersection(newInterfaces)
-		h.unregisterInterfaces(newWrapper.id(), oldInterfaces.SymmetricDifference(keptInterfaces))
-		h.registerInterfaces(newNode.ID(), newInterfaces.SymmetricDifference(keptInterfaces))
+		h.enqueueUnregisterInterfaces(newWrapper.id(), oldInterfaces.SymmetricDifference(keptInterfaces))
+		h.enqueueRegisterInterfaces(newNode.ID(), newInterfaces.SymmetricDifference(keptInterfaces))
 		bounds := h.adapter.context.readRootWindowBounds()
-		newWrapper.notifyChanges(&bounds, h, oldWrapper)
+		newWrapper.notifyChanges(&bounds, h.enqueueObjectEvent, oldWrapper)
 		h.emitTextSelectionChange(oldNode, newNode)
 		newSelected, newOK := newNode.IsSelected()
 		oldSelected, oldOK := oldNode.IsSelected()
@@ -399,19 +388,23 @@ func (h *adapterChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
 func (h *adapterChangeHandler) FocusMoved(oldNode, newNode *consumer.Node) {
 	if oldNode == nil && newNode != nil {
 		if window, ok := rootWindow(newNode.TreeState); ok {
-			h.windowActivated(nodeWrapper{&window})
+			w := nodeWrapper{&window}
+			name, _ := w.name()
+			h.enqueueWindowActivated(w.id(), name)
 		}
 	} else if oldNode != nil && newNode == nil {
 		if window, ok := rootWindow(oldNode.TreeState); ok {
-			h.windowDeactivated(nodeWrapper{&window})
+			w := nodeWrapper{&window}
+			name, _ := w.name()
+			h.enqueueWindowDeactivated(w.id(), name)
 		}
 	}
 	if newNode != nil {
-		h.emitObjectEvent(newNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: true})
+		h.enqueueObjectEvent(newNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: true})
 		h.emitTextSelectionChange(nil, newNode)
 	}
 	if oldNode != nil {
-		h.emitObjectEvent(oldNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: false})
+		h.enqueueObjectEvent(oldNode.ID(), ObjectEventStateChanged{State: StateFocused, Value: false})
 	}
 }
 
@@ -433,7 +426,7 @@ type Adapter struct {
 	id       int
 	callback AdapterCallback
 	context  *Context
-	released bool
+	released atomic.Bool
 }
 
 // String formats the adapter like upstream's Debug impl.
@@ -485,20 +478,16 @@ func addChildren(node consumer.Node, toAdd *[]objectToAdd) {
 
 func (a *Adapter) registerTree() {
 	var objectsToAdd []objectToAdd
-	var toolkitName, toolkitVersion gpuiutil.Option[string]
-	var rootID consumer.NodeID
-
-	func() {
+	toolkitName, toolkitVersion, rootID := func() (gpuiutil.Option[string], gpuiutil.Option[string], consumer.NodeID) {
 		tree, doneTree := a.context.readTree()
 		defer doneTree()
 		treeState := tree.State()
-		toolkitName = someString(treeState.ToolkitName(), true)
-		toolkitVersion = someString(treeState.ToolkitVersion())
 		root := treeState.Root()
-		rootID = root.ID()
+		rootID := root.ID()
 		wrapper := nodeWrapper{&root}
 		objectsToAdd = append(objectsToAdd, objectToAdd{rootID, wrapper.interfaces()})
 		addChildren(root, &objectsToAdd)
+		return someString(treeState.ToolkitName(), true), someString(treeState.ToolkitVersion()), rootID
 	}()
 
 	appContext, doneApp := a.context.writeAppContext()
@@ -506,10 +495,13 @@ func (a *Adapter) registerTree() {
 	appContext.toolkitVersion = toolkitVersion
 	adapterIndex, ok := appContext.adapterIndex(a.id)
 	doneApp()
+	if !ok {
+		return
+	}
 
 	for _, object := range objectsToAdd {
 		a.registerInterfaces(object.id, object.interfaces)
-		if object.id == rootID && ok {
+		if object.id == rootID {
 			a.windowCreated(adapterIndex, object.id)
 		}
 	}
@@ -548,6 +540,14 @@ func (a *Adapter) emitRootObjectEvent(event ObjectEvent) {
 	a.callback.EmitEvent(a, EventObject{Target: NodeIDOrRootRoot(), Event: event})
 }
 
+func (a *Adapter) emitCacheAdded(target consumer.NodeID) {
+	a.callback.EmitEvent(a, EventCache{Event: CacheEventAdded{ID: target}})
+}
+
+func (a *Adapter) emitCacheRemoved(target consumer.NodeID) {
+	a.callback.EmitEvent(a, EventCache{Event: CacheEventRemoved{ID: target}})
+}
+
 // SetRootWindowBounds replaces the window bounds used for coordinate conversion.
 func (a *Adapter) SetRootWindowBounds(newBounds WindowBounds) {
 	a.context.rootWindowBoundsLock.Lock()
@@ -578,6 +578,16 @@ func (a *Adapter) windowCreated(adapterIndex int, window consumer.NodeID) {
 	a.emitRootObjectEvent(ObjectEventChildAdded{Index: adapterIndex, Child: window})
 }
 
+func (a *Adapter) windowActivatedByID(id consumer.NodeID, name string) {
+	a.callback.EmitEvent(a, EventWindow{Target: id, Name: name, Event: WindowEventActivated})
+	a.emitObjectEvent(id, ObjectEventStateChanged{State: StateActive, Value: true})
+	a.emitRootObjectEvent(ObjectEventActiveDescendantChanged{ID: id})
+}
+
+func (a *Adapter) windowDeactivatedByID(id consumer.NodeID, name string) {
+	a.callback.EmitEvent(a, EventWindow{Target: id, Name: name, Event: WindowEventDeactivated})
+	a.emitObjectEvent(id, ObjectEventStateChanged{State: StateActive, Value: false})
+}
 func (a *Adapter) windowDestroyed(window consumer.NodeID) {
 	a.emitRootObjectEvent(ObjectEventChildRemoved{Child: window})
 }
@@ -615,11 +625,25 @@ func rootWindow(currentState *consumer.State) (consumer.Node, bool) {
 
 // Release is upstream's Drop: it announces the window's removal and detaches the adapter from its AppContext. It is idempotent.
 func (a *Adapter) Release() {
-	if a.released {
+	if !a.released.CompareAndSwap(false, true) {
 		return
 	}
-	a.released = true
-	rootID := a.RootID()
+	var objectsToRemove []objectToAdd
+	rootID := func() consumer.NodeID {
+		tree, done := a.context.readTree()
+		defer done()
+		root := tree.State().Root()
+		rootID := root.ID()
+		wrapper := nodeWrapper{&root}
+		objectsToRemove = append(objectsToRemove, objectToAdd{rootID, wrapper.interfaces()})
+		addChildren(root, &objectsToRemove)
+		return rootID
+	}()
+	for i := len(objectsToRemove) - 1; i >= 0; i-- {
+		object := objectsToRemove[i]
+		a.emitCacheRemoved(object.id)
+		a.unregisterInterfaces(object.id, object.interfaces)
+	}
 	a.windowDestroyed(rootID)
 	appContext, done := a.context.writeAppContext()
 	appContext.removeAdapter(a.id)
