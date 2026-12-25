@@ -76,6 +76,31 @@ func NewMacKeyboardMapper(layoutID string) *MacKeyboardMapper {
 	return &MacKeyboardMapper{keyEquivalents: keyEquivalents}
 }
 
+const (
+	nxSubtypeAuxControlButtons int16 = 8
+	nxKeyStateDown                   = 0x0A
+	nxKeyStateUp                     = 0x0B
+
+	nxKeyTypePlay     = 16
+	nxKeyTypeNext     = 17
+	nxKeyTypePrevious = 18
+	nxKeyTypeFast     = 19
+	nxKeyTypeRewind   = 20
+)
+
+func mediaKeyFromSystemDefined(keyCode int) (string, bool) {
+	switch keyCode {
+	case nxKeyTypePlay:
+		return "media_play_pause", true
+	case nxKeyTypeNext, nxKeyTypeFast:
+		return "media_next", true
+	case nxKeyTypePrevious, nxKeyTypeRewind:
+		return "media_prev", true
+	default:
+		return "", false
+	}
+}
+
 type keyEquivalent struct {
 	from, to rune
 }
