@@ -260,3 +260,139 @@ func TestCheckbox_DefaultMinTargetSizeAndHitArea(t *testing.T) {
 		}
 	})
 }
+
+type checkboxFocusHost struct {
+	focus        gpui.FocusHandle
+	disabled     bool
+	tabIndex     gpui.Option[int]
+	autoMounted  bool
+	autoDisabled bool
+	autoState    CheckboxState
+	autoChecked  CheckState
+}
+
+func (h *checkboxFocusHost) Drop(_ *gpui.App) {
+	h.focus.Release()
+}
+
+func (h *checkboxFocusHost) Render(window *gpui.Window, cx *gpui.Context[checkboxFocusHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	explicit := Checkbox(CheckboxOptions{
+		ID:          gpui.ElementIDName("cb-explicit"),
+		State:       Unchecked,
+		Label:       "Explicit",
+		FocusHandle: &h.focus,
+		TabIndex:    h.tabIndex,
+		Disabled:    h.disabled,
+		Style: CheckboxStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ CheckboxState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(160)).H(gpui.Px(28))
+			},
+		},
+	}, window, cx.App)
+
+	root := gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Gap(gpui.Px(8)).
+		Child(explicit)
+
+	if h.autoMounted {
+		auto := Checkbox(CheckboxOptions{
+			ID:       gpui.ElementIDName("cb-auto"),
+			State:    h.autoChecked,
+			Label:    "Auto",
+			Disabled: h.autoDisabled,
+			OnChange: func(next CheckState, _ *gpui.Window, cx *gpui.App) {
+				_ = weak.Update(cx, func(h *checkboxFocusHost, cx *gpui.Context[checkboxFocusHost]) {
+					h.autoChecked = next
+					cx.Notify()
+				})
+			},
+			Style: CheckboxStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], st CheckboxState) *gpui.Stateful[*gpui.Div] {
+					h.autoState = st
+					return el.W(gpui.Px(160)).H(gpui.Px(28))
+				},
+			},
+		}, window, cx.App)
+		root = root.Child(auto)
+	}
+	return root
+}
+
+func TestCheckbox_FocusHandleWritebackAndAutoFocusLifecycle(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[checkboxFocusHost]) *checkboxFocusHost {
+			return &checkboxFocusHost{
+				focus:       cx.FocusHandle(),
+				tabIndex:    gpui.Some(2),
+				autoMounted: true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *checkboxFocusHost {
+			var h *checkboxFocusHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+		update := func(fn func(*checkboxFocusHost)) {
+			cx.Update(func(_ *gpui.Window, app *gpui.App) {
+				view.Update(app, func(h *checkboxFocusHost, cx *gpui.Context[checkboxFocusHost]) {
+					fn(h)
+					cx.Notify()
+				})
+			})
+			cx.RunUntilParked()
+		}
+
+		if !read().focus.TabStop || read().focus.TabIndex != 2 {
+			t.Errorf("initial handle = (TabStop=%v, TabIndex=%d), want (true, 2)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+		update(func(h *checkboxFocusHost) { h.disabled = true })
+		if read().focus.TabStop {
+			t.Errorf("disabled handle TabStop = true, want false")
+			return
+		}
+		update(func(h *checkboxFocusHost) {
+			h.disabled = false
+			h.tabIndex = gpui.Some(4)
+		})
+		if !read().focus.TabStop || read().focus.TabIndex != 4 {
+			t.Errorf("re-enabled handle = (TabStop=%v, TabIndex=%d), want (true, 4)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(16), gpui.Px(48)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if !read().autoState.Focused || read().autoState.FocusVisible {
+			t.Errorf("auto checkbox after click = %+v, want Focused=true FocusVisible=false", read().autoState)
+			return
+		}
+		if read().autoChecked != Checked {
+			t.Errorf("autoChecked after click = %v, want Checked", read().autoChecked)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(16), gpui.Px(14)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if !read().autoState.Focused || !read().autoState.FocusVisible {
+			t.Errorf("auto checkbox after Tab = %+v, want Focused=true FocusVisible=true", read().autoState)
+			return
+		}
+
+		update(func(h *checkboxFocusHost) { h.autoDisabled = true })
+		if read().autoState.Focused || read().autoState.FocusVisible {
+			t.Errorf("disabled auto checkbox = %+v, want Focused=false FocusVisible=false", read().autoState)
+			return
+		}
+		update(func(h *checkboxFocusHost) { h.autoDisabled = false })
+		update(func(h *checkboxFocusHost) { h.autoMounted = false })
+	})
+}

@@ -86,7 +86,7 @@ type CheckboxOptions struct {
 
 // Checkbox builds an accessible tri-state checkbox element. Per WAI-ARIA, Space, pointer click,
 // and a11y.ActionClick toggle it; Enter does not toggle and continues to propagate.
-func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Checkbox(opts CheckboxOptions, window *gpui.Window, cx *gpui.App) *gpui.Stateful[*gpui.Div] {
 	el := gpui.NewDiv().
 		ID(opts.ID).
 		Role(a11y.RoleCheckBox).
@@ -105,7 +105,7 @@ func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stat
 		el = el.AriaLabel(gpui.SharedString(label))
 	}
 	var focused, focusVisible bool
-	el, focused, focusVisible = applyFocus(el, opts.FocusHandle, opts.TabIndex, opts.Disabled, window)
+	el, focused, focusVisible = applyFocus(el, opts.ID, opts.FocusHandle, opts.TabIndex, opts.Disabled, window, cx)
 	if !opts.Disabled {
 		el = el.CursorPointer()
 		if opts.OnChange != nil {

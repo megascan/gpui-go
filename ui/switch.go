@@ -52,7 +52,7 @@ type SwitchOptions struct {
 
 // Switch builds an accessible toggle switch element. Space, Enter, pointer click, and
 // a11y.ActionClick toggle it; thumb motion respects App.ReduceMotion.
-func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Switch(opts SwitchOptions, window *gpui.Window, cx *gpui.App) *gpui.Stateful[*gpui.Div] {
 	toggled := a11y.ToggledFalse
 	if opts.Checked {
 		toggled = a11y.ToggledTrue
@@ -72,7 +72,7 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		el = el.AriaLabel(gpui.SharedString(label))
 	}
 	var focused, focusVisible bool
-	el, focused, focusVisible = applyFocus(el, opts.FocusHandle, opts.TabIndex, opts.Disabled, window)
+	el, focused, focusVisible = applyFocus(el, opts.ID, opts.FocusHandle, opts.TabIndex, opts.Disabled, window, cx)
 	if !opts.Disabled {
 		el = el.CursorPointer()
 		if opts.OnChange != nil {

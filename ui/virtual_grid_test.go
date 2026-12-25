@@ -139,3 +139,100 @@ func TestVirtualGrid_VirtualizesResizeAndScrollToItem(t *testing.T) {
 		}
 	})
 }
+
+type virtualGridElementStateDropView struct {
+	mounted bool
+	weaks   []gpui.WeakFocusHandle
+}
+
+func (v *virtualGridElementStateDropView) Render(_ *gpui.Window, _ *gpui.Context[virtualGridElementStateDropView]) gpui.IntoElement {
+	if !v.mounted {
+		return gpui.NewDiv().SizeFull()
+	}
+	return gpui.NewDiv().SizeFull().Child(gpui.NewCanvas(
+		func(gpui.Bounds[gpui.Pixels], *gpui.Window, *gpui.App) struct{} { return struct{}{} },
+		func(_ gpui.Bounds[gpui.Pixels], _ struct{}, window *gpui.Window, cx *gpui.App) {
+			window.WithGlobalID(gpui.NewElementID("drop-virtual-grid-state"), func(id *gpui.GlobalElementID, window *gpui.Window) struct{} {
+				return window.WithElementState(id, func(state gpui.Option[VirtualGridState], _ *gpui.Window) (struct{}, VirtualGridState) {
+					if s, ok := state.Get(); ok {
+						return struct{}{}, s
+					}
+					g := NewVirtualGridState(0, gpui.Px(100), gpui.Px(8))
+					f1 := cx.FocusHandle()
+					f2 := cx.FocusHandle()
+					v.weaks = []gpui.WeakFocusHandle{f1.Downgrade(), f2.Downgrade()}
+					g.ListState().SpliceFocusable(gpui.Range{}, gpui.Some(f1), gpui.Some(f2))
+					return struct{}{}, g
+				})
+			})
+			window.WithGlobalID(gpui.NewElementID("drop-virtual-grid-state-zero"), func(id *gpui.GlobalElementID, window *gpui.Window) struct{} {
+				return window.WithElementState(id, func(state gpui.Option[VirtualGridState], _ *gpui.Window) (struct{}, VirtualGridState) {
+					if s, ok := state.Get(); ok {
+						return struct{}{}, s
+					}
+					return struct{}{}, VirtualGridState{}
+				})
+			})
+		},
+	).SizeFull())
+}
+
+func TestVirtualGridState_DropElementStateOnUnmountAndWindowClose(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[virtualGridElementStateDropView]) *virtualGridElementStateDropView {
+			return &virtualGridElementStateDropView{mounted: true}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var weaks []gpui.WeakFocusHandle
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			view.Update(app, func(v *virtualGridElementStateDropView, cx *gpui.Context[virtualGridElementStateDropView]) {
+				weaks = v.weaks
+				if len(weaks) != 2 {
+					t.Fatalf("grid focus count = %d, want 2", len(weaks))
+				}
+				for i, w := range weaks {
+					fh, ok := w.Upgrade()
+					if !ok {
+						t.Fatalf("grid focus handle %d not live while mounted", i)
+					}
+					fh.Release()
+				}
+				v.mounted = false
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		for i, w := range weaks {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("grid focus handle %d still live after unmount", i)
+			}
+		}
+
+		view2, cx2 := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[virtualGridElementStateDropView]) *virtualGridElementStateDropView {
+			return &virtualGridElementStateDropView{mounted: true}
+		})
+		cx2.RunUntilParked()
+
+		var weaks2 []gpui.WeakFocusHandle
+		cx2.Update(func(window *gpui.Window, app *gpui.App) {
+			weaks2 = view2.Read(app).weaks
+			window.RemoveWindow()
+		})
+		view2.Release()
+		cx2.RunUntilParked()
+
+		if len(weaks2) != 2 {
+			t.Fatalf("window2 grid focus count = %d, want 2", len(weaks2))
+		}
+		for i, w := range weaks2 {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("grid focus handle %d still live after window close", i)
+			}
+		}
+	})
+}

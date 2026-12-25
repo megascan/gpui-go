@@ -26,7 +26,7 @@ import (
 const webKitPath = "/System/Library/Frameworks/WebKit.framework/WebKit"
 
 var loadWebKit = sync.OnceValue(func() error {
-	if _, err := purego.Dlopen(webKitPath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+	if _, err := purego.Dlopen(webKitPath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 		return fmt.Errorf("loading WebKit: %w", err)
 	}
 	return nil
@@ -136,6 +136,20 @@ func NewExample(window *gpui.Window, cx *gpui.Context[Example]) *Example {
 		appkitField:   appkitField,
 		keyboardInput: KeyboardInputGpui,
 		watch:         watch,
+	}
+}
+
+// Drop cancels the watch task and releases native view handles.
+func (e *Example) Drop(_ *gpui.App) {
+	if e.watch != nil {
+		e.watch.Cancel()
+	}
+	e.webView.Release()
+	if e.appkitField != nil {
+		e.appkitField.Release()
+	}
+	if e.webViewObject != nil {
+		e.webViewObject.Release()
 	}
 }
 
