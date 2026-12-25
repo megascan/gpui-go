@@ -19,6 +19,14 @@ type a11yActionEntry struct {
 	listener a11yActionListener
 }
 
+type activeA11yElement struct {
+	hasNode      bool
+	nodeID       a11y.NodeID
+	rawBounds    Bounds[Pixels]
+	hasTransform bool
+	transform    affine2
+}
+
 type windowA11y struct {
 	forceDisabled        bool
 	activeFlag           *atomic.Bool
@@ -31,6 +39,7 @@ type windowA11y struct {
 	lastFocusWithoutNode Option[FocusID]
 	debug                a11yDebug
 	viewTypeNames        map[EntityID]string
+	activeElement        activeA11yElement
 }
 
 func newWindowA11y(activeFlag *atomic.Bool, forceDisabled bool, windowTitle Option[SharedString]) windowA11y {
@@ -107,11 +116,44 @@ func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
 	clear(a.actionListeners)
+	a.activeElement = activeA11yElement{}
 	var title *SharedString
 	if t, ok := a.windowTitle.Get(); ok {
 		title = &t
 	}
 	a.nodes.beginFrame(title)
+}
+
+func a11yRectFromBounds(bounds Bounds[Pixels], scale float32) a11y.Rect {
+	return a11y.Rect{
+		X0: float64(float32(bounds.Origin.X) * scale),
+		Y0: float64(float32(bounds.Origin.Y) * scale),
+		X1: float64((float32(bounds.Origin.X) + float32(bounds.Size.Width)) * scale),
+		Y1: float64((float32(bounds.Origin.Y) + float32(bounds.Size.Height)) * scale),
+	}
+}
+
+func transformA11yRect(a affine2, scale float32, rect a11y.Rect) a11y.Rect {
+	sa := a.scaled(scale)
+	return a11y.Rect{
+		X0: rect.X0*float64(sa.scale.X) + float64(sa.offset.X),
+		Y0: rect.Y0*float64(sa.scale.Y) + float64(sa.offset.Y),
+		X1: rect.X1*float64(sa.scale.X) + float64(sa.offset.X),
+		Y1: rect.Y1*float64(sa.scale.Y) + float64(sa.offset.Y),
+	}
+}
+
+func (a *windowA11y) applyActiveElementTransform(transform affine2, scale float32) {
+	if !a.isActive() || !a.activeElement.hasNode {
+		return
+	}
+	transformed := affineBounds(transform, a.activeElement.rawBounds)
+	if node, ok := a.nodes.currentNodeMutForID(a.activeElement.nodeID); ok {
+		node.SetBounds(a11yRectFromBounds(transformed, scale))
+	}
+	a.nodeBounds[a.activeElement.nodeID] = transformed
+	a.activeElement.hasTransform = true
+	a.activeElement.transform = transform
 }
 
 func (a *windowA11y) endFrame(frame frameDebugInfo) a11y.TreeUpdate {
@@ -130,9 +172,12 @@ func (a *windowA11y) debugTreeJSON() (string, bool) {
 // A11ySubtreeBuilder adds synthetic accessibility nodes below an element; see
 // ElementA11ySyntheticChildren.
 type A11ySubtreeBuilder struct {
-	parentID a11y.NodeID
-	nodes    *a11yNodeBuilder
-	creator  nodeCreator
+	parentID     a11y.NodeID
+	nodes        *a11yNodeBuilder
+	creator      nodeCreator
+	hasTransform bool
+	transform    affine2
+	scaleFactor  float32
 }
 
 func newA11ySubtreeBuilder(parentID a11y.NodeID, nodes *a11yNodeBuilder) A11ySubtreeBuilder {
@@ -142,6 +187,26 @@ func newA11ySubtreeBuilder(parentID a11y.NodeID, nodes *a11yNodeBuilder) A11ySub
 func (b A11ySubtreeBuilder) withCreator(creator nodeCreator) A11ySubtreeBuilder {
 	b.creator = creator
 	return b
+}
+
+func (b A11ySubtreeBuilder) withTransform(transform affine2, scaleFactor float32) A11ySubtreeBuilder {
+	b.hasTransform = true
+	b.transform = transform
+	b.scaleFactor = scaleFactor
+	return b
+}
+
+func (b *A11ySubtreeBuilder) charScale(node *a11y.Node) float32 {
+	dir, ok := node.TextDirection()
+	if !ok {
+		if parent, ok := b.nodes.currentNodeMut(); ok {
+			dir, ok = parent.TextDirection()
+		}
+	}
+	if ok && (dir == a11y.TextDirectionTopToBottom || dir == a11y.TextDirectionBottomToTop) {
+		return b.transform.scale.Y
+	}
+	return b.transform.scale.X
 }
 
 // SyntheticNodeID derives a NodeID for a synthetic child from key and the parent's ID. Keys must
@@ -156,6 +221,27 @@ func (b *A11ySubtreeBuilder) SyntheticNodeID[K any](key K) a11y.NodeID {
 // PushChild appends a synthetic leaf node as a child of this element's node. It returns false
 // if a node with this id is already in the tree, in which case the node is discarded.
 func (b *A11ySubtreeBuilder) PushChild(id a11y.NodeID, node a11y.Node) bool {
+	if b.hasTransform && !b.transform.isIdentity() {
+		if rect, ok := node.Bounds(); ok {
+			node.SetBounds(transformA11yRect(b.transform, b.scaleFactor, rect))
+		}
+		if charScale := b.charScale(&node); charScale != 1 {
+			if positions, ok := node.CharacterPositions(); ok && len(positions) > 0 {
+				scaled := make([]float32, len(positions))
+				for i, p := range positions {
+					scaled[i] = p * charScale
+				}
+				node.SetCharacterPositions(scaled)
+			}
+			if widths, ok := node.CharacterWidths(); ok && len(widths) > 0 {
+				scaled := make([]float32, len(widths))
+				for i, w := range widths {
+					scaled[i] = w * charScale
+				}
+				node.SetCharacterWidths(scaled)
+			}
+		}
+	}
 	pushed := b.nodes.pushLeaf(id, node)
 	if gpuiutil.DebugAssertions && pushed {
 		b.nodes.recordNodeInfo(id, nodeDebugInfo{
@@ -240,6 +326,14 @@ func (b *a11yNodeBuilder) currentNodeMut() (*a11y.Node, bool) {
 		return nil, false
 	}
 	return &b.nodesStack[len(b.nodesStack)-1], true
+}
+
+func (b *a11yNodeBuilder) currentNodeMutForID(id a11y.NodeID) (*a11y.Node, bool) {
+	n := len(b.nodesStack)
+	if n == 0 || len(b.idsStack) != n || b.idsStack[n-1] != id {
+		return nil, false
+	}
+	return &b.nodesStack[n-1], true
 }
 
 func (b *a11yNodeBuilder) pop() {
