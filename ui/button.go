@@ -8,14 +8,11 @@ import (
 // ButtonState is passed to ButtonStyle hooks.
 type ButtonState struct {
 	Disabled bool
-	// Focused is true when the button has focus. Render-time Focused and
-	// FocusVisible booleans require an explicit FocusHandle; container
-	// .FocusVisible(...) styling (including the default focus ring) works for
-	// both explicit and auto-managed focus.
+	// Focused is true when the button has focus (requires a non-nil window and cx
+	// for auto-managed focus).
 	Focused bool
-	// FocusVisible is true when Focused follows keyboard input. Requires an
-	// explicit FocusHandle; use container .FocusVisible(...) for auto-managed
-	// focus.
+	// FocusVisible is true when Focused follows keyboard input. Enabled controls
+	// also attach DefaultFocusRing via container .FocusVisible(...).
 	FocusVisible bool
 }
 
@@ -45,7 +42,7 @@ type ButtonOptions struct {
 }
 
 // Button builds an accessible button element from opts.
-func Button(opts ButtonOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Button(opts ButtonOptions, window *gpui.Window, cx *gpui.App) *gpui.Stateful[*gpui.Div] {
 	role := a11y.RoleButton
 	if opts.Default {
 		role = a11y.RoleDefaultButton
@@ -74,7 +71,7 @@ func Button(opts ButtonOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		el = el.AriaHasPopup(popup)
 	}
 	var focused, focusVisible bool
-	el, focused, focusVisible = applyFocus(el, opts.FocusHandle, opts.TabIndex, opts.Disabled, window)
+	el, focused, focusVisible = applyFocus(el, opts.ID, opts.FocusHandle, opts.TabIndex, opts.Disabled, window, cx)
 	if !opts.Disabled {
 		el = el.CursorPointer()
 		if opts.OnClick != nil {
@@ -109,29 +106,62 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+type uiAutoFocusHandle struct {
+	handle gpui.FocusHandle
+}
+
+func (h uiAutoFocusHandle) DropElementState() {
+	h.handle.Release()
+}
+
 func applyFocus(
 	el *gpui.Stateful[*gpui.Div],
+	id gpui.ElementID,
 	handle *gpui.FocusHandle,
 	tabIndex gpui.Option[int],
 	disabled bool,
 	window *gpui.Window,
+	cx *gpui.App,
 ) (*gpui.Stateful[*gpui.Div], bool, bool) {
 	if handle != nil {
 		if disabled {
-			(*handle).WithTabStop(false)
+			*handle = (*handle).WithTabStop(false)
 			return el.TabStop(false), false, false
 		}
-		h := (*handle).WithTabStop(true)
+		*handle = (*handle).WithTabStop(true)
 		if idx, ok := tabIndex.Get(); ok {
-			h = h.WithTabIndex(idx)
+			*handle = (*handle).WithTabIndex(idx)
 		}
-		el = applyDefaultFocusRing(el.TrackFocus(h))
-		focused := window != nil && h.IsFocused(window)
+		el = applyDefaultFocusRing(el.TrackFocus(*handle))
+		focused := window != nil && handle.IsFocused(window)
 		focusVisible := focused && window.LastInputWasKeyboard()
 		return el, focused, focusVisible
 	}
 	if disabled {
 		return el.TabStop(false), false, false
+	}
+	if window != nil && cx != nil {
+		idx := 0
+		if v, ok := tabIndex.Get(); ok {
+			idx = v
+		}
+		h := window.WithGlobalID(id, func(globalID *gpui.GlobalElementID, window *gpui.Window) gpui.FocusHandle {
+			return window.WithElementState(globalID, func(state gpui.Option[uiAutoFocusHandle], _ *gpui.Window) (gpui.FocusHandle, uiAutoFocusHandle) {
+				var auto uiAutoFocusHandle
+				if existing, ok := state.Get(); ok {
+					auto = existing
+				} else {
+					auto = uiAutoFocusHandle{handle: cx.FocusHandle()}
+				}
+				auto.handle = auto.handle.WithTabStop(true).WithTabIndex(idx)
+				return auto.handle.Clone(), auto
+			})
+		})
+		defer h.Release()
+		el = applyDefaultFocusRing(el.TrackFocus(h))
+		focused := h.IsFocused(window)
+		focusVisible := focused && window.LastInputWasKeyboard()
+		return el, focused, focusVisible
 	}
 	el = el.Focusable().TabStop(true)
 	if idx, ok := tabIndex.Get(); ok {

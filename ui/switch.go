@@ -15,14 +15,11 @@ const (
 type SwitchState struct {
 	Checked  bool
 	Disabled bool
-	// Focused is true when the switch has focus. Render-time Focused and
-	// FocusVisible booleans require an explicit FocusHandle; container
-	// .FocusVisible(...) styling (including the default focus ring) works for
-	// both explicit and auto-managed focus.
+	// Focused is true when the switch has focus (requires a non-nil window and cx
+	// for auto-managed focus).
 	Focused bool
-	// FocusVisible is true when Focused follows keyboard input. Requires an
-	// explicit FocusHandle; use container .FocusVisible(...) for auto-managed
-	// focus.
+	// FocusVisible is true when Focused follows keyboard input. Enabled controls
+	// also attach DefaultFocusRing via container .FocusVisible(...).
 	FocusVisible bool
 }
 
@@ -58,7 +55,7 @@ type SwitchOptions struct {
 
 // Switch builds an accessible toggle switch element. Space, Enter, pointer click, and
 // a11y.ActionClick toggle it; thumb motion respects App.ReduceMotion.
-func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Switch(opts SwitchOptions, window *gpui.Window, cx *gpui.App) *gpui.Stateful[*gpui.Div] {
 	toggled := a11y.ToggledFalse
 	if opts.Checked {
 		toggled = a11y.ToggledTrue
@@ -76,7 +73,7 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		el = el.AriaLabel(gpui.SharedString(label))
 	}
 	var focused, focusVisible bool
-	el, focused, focusVisible = applyFocus(el, opts.FocusHandle, opts.TabIndex, opts.Disabled, window)
+	el, focused, focusVisible = applyFocus(el, opts.ID, opts.FocusHandle, opts.TabIndex, opts.Disabled, window, cx)
 	if !opts.Disabled {
 		el = el.CursorPointer()
 		if opts.OnChange != nil {

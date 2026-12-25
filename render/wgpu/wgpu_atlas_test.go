@@ -409,3 +409,26 @@ func TestWgpuHeadlessRenderer_UpdateImageInPlace(t *testing.T) {
 		t.Fatalf("texture generation changed after in-place update: got %d, want %d", info2.Generation, info1.Generation)
 	}
 }
+
+func TestWgpuHeadlessRenderer_DestroyClearsAtlas(t *testing.T) {
+	renderer, err := NewWgpuHeadlessRenderer()
+	if err != nil {
+		t.Skipf("no GPU adapter: %v", err)
+	}
+	atlas := renderer.SpriteAtlas().(*WgpuAtlas)
+	key := imageKey(999)
+	tile := insertTile(t, atlas, key, gpui.Size[gpui.DevicePixels]{Width: 32, Height: 32})
+	if _, ok := atlas.GetTile(key); !ok {
+		t.Fatal("expected tile in atlas before Destroy")
+	}
+	if _, ok := atlas.GetTextureInfo(tile.TextureID); !ok {
+		t.Fatal("expected texture info in atlas before Destroy")
+	}
+	renderer.Destroy()
+	if _, ok := atlas.GetTile(key); ok {
+		t.Fatal("tile remained in atlas after Destroy")
+	}
+	if _, ok := atlas.GetTextureInfo(tile.TextureID); ok {
+		t.Fatal("texture remained in atlas after Destroy")
+	}
+}

@@ -433,11 +433,21 @@ func swizzleUploadData(scratch *[]byte, bytes []byte, format gpu.TextureFormat) 
 	switch format {
 	case gpu.TextureFormatRgba8Unorm:
 		n := len(bytes)
-		if cap(*scratch) < n {
+		if cap(*scratch) < n || (cap(*scratch) > 4<<20 && n < cap(*scratch)/4) {
 			*scratch = make([]byte, n)
 		}
 		data := (*scratch)[:n]
-		for i := 0; i+4 <= n; i += 4 {
+		for i := 0; i+8 <= n; i += 8 {
+			data[i] = bytes[i+2]
+			data[i+1] = bytes[i+1]
+			data[i+2] = bytes[i]
+			data[i+3] = bytes[i+3]
+			data[i+4] = bytes[i+6]
+			data[i+5] = bytes[i+5]
+			data[i+6] = bytes[i+4]
+			data[i+7] = bytes[i+7]
+		}
+		for i := n &^ 7; i+4 <= n; i += 4 {
 			data[i] = bytes[i+2]
 			data[i+1] = bytes[i+1]
 			data[i+2] = bytes[i]
