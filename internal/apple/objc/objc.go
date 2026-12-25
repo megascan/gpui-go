@@ -70,13 +70,13 @@ var (
 // repeatedly and from any thread.
 func Load() error {
 	loadOnce.Do(func() {
-		lib, err := purego.Dlopen(libobjcPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(libobjcPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("objc: open %s: %w", libobjcPath, err)
 			return
 		}
 		libobjc = lib
-		fw, err := purego.Dlopen(FoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		fw, err := purego.Dlopen(FoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("objc: open %s: %w", FoundationPath, err)
 			return
@@ -232,6 +232,8 @@ func Autorelease(id ID) ID {
 // AutoreleasePool runs f inside a fresh autorelease pool, draining it when f returns or panics.
 func AutoreleasePool(f func()) {
 	mustLoad()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	pool := objc_autoreleasePoolPush()
 	defer objc_autoreleasePoolPop(pool)
 	f()

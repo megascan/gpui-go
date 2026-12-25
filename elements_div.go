@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -235,6 +236,26 @@ func (i *Interactivity) OnBackGesture(listener func(event *BackGestureEvent, win
 // CapturePinch binds listener to pinch gesture events during the capture phase.
 func (i *Interactivity) CapturePinch(listener func(event *PinchEvent, window *Window, cx *App)) {
 	i.pinchListeners = append(i.pinchListeners, func(event *PinchEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
+		if phase == DispatchPhaseCapture {
+			listener(event, window, cx)
+		} else {
+			cx.Propagate()
+		}
+	})
+}
+
+// OnRotate binds listener to rotation gesture events during the bubble phase.
+func (i *Interactivity) OnRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
+	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App) {
+		if phase == DispatchPhaseBubble && hitbox.IsHovered(window) {
+			listener(event, window, cx)
+		}
+	})
+}
+
+// CaptureRotate binds listener to rotation gesture events during the capture phase.
+func (i *Interactivity) CaptureRotate(listener func(event *RotateEvent, window *Window, cx *App)) {
+	i.rotateListeners = append(i.rotateListeners, func(event *RotateEvent, phase DispatchPhase, _ *Hitbox, window *Window, cx *App) {
 		if phase == DispatchPhaseCapture {
 			listener(event, window, cx)
 		} else {
@@ -510,8 +531,42 @@ func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.aria.readOnly = Some(readOnly)
 }
 
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
+	i.aria.describedBy = slices.Clone(ids)
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (i *Interactivity) AriaLabelledBy(ids ...SharedString) {
+	i.aria.labelledBy = slices.Clone(ids)
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (i *Interactivity) AriaControls(ids ...SharedString) {
+	i.aria.controls = slices.Clone(ids)
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (i *Interactivity) AriaOwns(ids ...SharedString) {
+	i.aria.owns = slices.Clone(ids)
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (i *Interactivity) AriaErrorMessage(id SharedString) {
+	i.aria.errorMessage = Some(id)
+}
+
+// HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
+func (i *Interactivity) HasAriaKeyshortcuts() bool {
+	return i.aria.keyshortcuts.IsSome()
+}
+
 func (i *Interactivity) hasPinchListeners() bool {
 	return len(i.pinchListeners) != 0
+}
+
+func (i *Interactivity) hasRotateListeners() bool {
+	return len(i.rotateListeners) != 0
 }
 
 // Group sets the group name other elements' group styles refer to.
@@ -539,8 +594,13 @@ func newStateful[E any](element E) *Stateful[E] {
 // TrackFocus tracks handle's focus state for the element and makes it focusable.
 func (m *Interactive[S]) TrackFocus(handle FocusHandle) S {
 	i := m.self.Interactivity()
+	if prev, ok := i.trackedFocusHandle.Get(); ok {
+		prev.Release()
+	}
+	cloned := handle.Clone()
 	i.focusable = true
-	i.trackedFocusHandle = Some(handle.Clone())
+	i.trackedFocusHandle = Some(cloned)
+	i.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
 	return m.self
 }
 
@@ -736,6 +796,18 @@ func (m *Interactive[S]) OnBackGesture(listener func(event *BackGestureEvent, wi
 // CapturePinch binds listener to pinch gesture events during the capture phase.
 func (m *Interactive[S]) CapturePinch(listener func(event *PinchEvent, window *Window, cx *App)) S {
 	m.self.Interactivity().CapturePinch(listener)
+	return m.self
+}
+
+// OnRotate binds listener to rotation gesture events during the bubble phase.
+func (m *Interactive[S]) OnRotate(listener func(event *RotateEvent, window *Window, cx *App)) S {
+	m.self.Interactivity().OnRotate(listener)
+	return m.self
+}
+
+// CaptureRotate binds listener to rotation gesture events during the capture phase.
+func (m *Interactive[S]) CaptureRotate(listener func(event *RotateEvent, window *Window, cx *App)) S {
+	m.self.Interactivity().CaptureRotate(listener)
 	return m.self
 }
 
@@ -1040,6 +1112,36 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaDescribedBy(ids...)
+	return m.self
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaLabelledBy(ids...)
+	return m.self
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().AriaControls(ids...)
+	return m.self
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (m *StatefulInteractive[S]) AriaOwns(ids ...SharedString) S {
+	m.self.Interactivity().AriaOwns(ids...)
+	return m.self
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().AriaErrorMessage(id)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1194,6 +1296,8 @@ type scrollListener func(event *ScrollEvent, phase DispatchPhase, hitbox *Hitbox
 
 type pinchListener func(event *PinchEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
 
+type rotateListener func(event *RotateEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
+
 type backGestureListener func(event *BackGestureEvent, phase DispatchPhase, hitbox *Hitbox, window *Window, cx *App)
 
 type clickListener func(event *ClickEvent, window *Window, cx *App)
@@ -1316,6 +1420,8 @@ func (d *Div) WithDynamicPrepaintOrder(orderFn func(window *Window, cx *App) []i
 // DivFrameState is the request-layout state of a Div.
 type DivFrameState struct {
 	childLayoutIDs []LayoutID
+	style          Style
+	hasStyle       bool
 }
 
 // DivInspectorState is the inspector state of a Div.
@@ -1370,6 +1476,30 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	describedBy      []SharedString
+	labelledBy       []SharedString
+	controls         []SharedString
+	owns             []SharedString
+	errorMessage     Option[SharedString]
+}
+
+func (a *ariaProperties) hasRelations() bool {
+	return len(a.describedBy) > 0 ||
+		len(a.labelledBy) > 0 ||
+		len(a.controls) > 0 ||
+		len(a.owns) > 0 ||
+		a.errorMessage.IsSome()
+}
+
+func (a *ariaProperties) pendingRelations(nodeID a11y.NodeID) a11yPendingRelations {
+	return a11yPendingRelations{
+		nodeID:       nodeID,
+		describedBy:  a.describedBy,
+		labelledBy:   a.labelledBy,
+		controls:     a.controls,
+		owns:         a.owns,
+		errorMessage: a.errorMessage,
+	}
 }
 
 // Interactivity powers the general-purpose interactivity of the Div element.
@@ -1379,17 +1509,18 @@ type Interactivity struct {
 	// Active is whether the element was clicked; present only after layout.
 	Active Option[bool]
 	// Hovered is whether the element was hovered; present only after paint if a hitbox was created.
-	Hovered             Option[bool]
-	tooltipID           Option[TooltipID]
-	contentSize         Size[Pixels]
-	keyContext          Option[KeyContext]
-	focusable           bool
-	trackedFocusHandle  Option[FocusHandle]
-	trackedScrollHandle Option[ScrollHandle]
-	scrollAnchor        Option[ScrollAnchor]
-	scrollOffset        *Point[Pixels]
-	ongoingScroll       *OngoingScroll
-	group               Option[SharedString]
+	Hovered                    Option[bool]
+	tooltipID                  Option[TooltipID]
+	contentSize                Size[Pixels]
+	keyContext                 Option[KeyContext]
+	focusable                  bool
+	trackedFocusHandle         Option[FocusHandle]
+	trackedFocusDropRegistered bool
+	trackedScrollHandle        Option[ScrollHandle]
+	scrollAnchor               Option[ScrollAnchor]
+	scrollOffset               *Point[Pixels]
+	ongoingScroll              *OngoingScroll
+	group                      Option[SharedString]
 	// BaseStyle is the element's style before focus, active and other modifications.
 	BaseStyle                   StyleRefinement
 	focusStyle                  *StyleRefinement
@@ -1409,6 +1540,7 @@ type Interactivity struct {
 	fileDropExitListeners       []fileDropExitListener
 	scrollListeners             []scrollListener
 	pinchListeners              []pinchListener
+	rotateListeners             []rotateListener
 	backGestureListeners        []backGestureListener
 	keyDownListeners            []keyDownListener
 	keyUpListeners              []keyUpListener

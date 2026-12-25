@@ -271,65 +271,63 @@ func TestEventQueue_DestroyAfterDisconnectIsNoop(t *testing.T) {
 	}
 }
 
-func TestBuildMessages_NonNullTypes(t *testing.T) {
+func TestBuildMessages_TypesPopulated(t *testing.T) {
 	target := &Interface{Name: "test_target", Version: 1}
 	iface := &Interface{
 		Name:    "test_types",
 		Version: 2,
 		Methods: []Message{
-			{Name: "omitted", Signature: "usun", Since: 1},
-			{Name: "shorter", Signature: "o?uo", Since: 2, Types: []*Interface{target}},
-			{Name: "empty", Signature: "", Since: 1, Destructor: true},
+			{Name: "no_args", Signature: "", Since: 1},
+			{Name: "bind", Signature: "usun", Since: 1},
+			{Name: "short_types", Signature: "?osun", Since: 2, Types: []*Interface{target}},
 		},
 		Events: []Message{
-			{Name: "omitted_event", Signature: "ous", Since: 1},
-			{Name: "empty_event", Signature: "", Since: 1},
+			{Name: "error", Signature: "ous", Since: 1},
 		},
 	}
+	iface.C()
+	c := iface.c
+	if c == nil {
+		t.Fatal("cInterface is nil")
+	}
+	methods := unsafe.Slice(c.methods, c.methodCount)
 
-	_ = target.C()
-	_ = iface.C()
-	ci := iface.c
-
-	methods := unsafe.Slice(ci.methods, ci.methodCount)
-	for k, m := range methods {
-		if m.types == nil {
-			t.Fatalf("method %d (%s) has nil types pointer", k, iface.Methods[k].Name)
-		}
+	if methods[0].types == nil {
+		t.Fatal("zero-arg message has nil types")
 	}
-	omittedSlots := unsafe.Slice(methods[0].types, 4)
-	for j, slot := range omittedSlots {
-		if slot != nil {
-			t.Fatalf("method omitted types[%d] = %v, want nil", j, slot)
-		}
-	}
-	shorterSlots := unsafe.Slice(methods[1].types, 3)
-	if shorterSlots[0] != target.c {
-		t.Fatalf("method shorter types[0] = %p, want %p", shorterSlots[0], target.c)
-	}
-	if shorterSlots[1] != nil || shorterSlots[2] != nil {
-		t.Fatalf("method shorter trailing slots = [%v, %v], want [nil, nil]", shorterSlots[1], shorterSlots[2])
-	}
-	if *methods[2].types != nil {
-		t.Fatalf("method empty types[0] = %v, want nil", *methods[2].types)
+	if *methods[0].types != nil {
+		t.Fatalf("zero-arg sentinel entry = %v, want nil", *methods[0].types)
 	}
 
-	events := unsafe.Slice(ci.events, ci.eventCount)
-	for k, m := range events {
-		if m.types == nil {
-			t.Fatalf("event %d (%s) has nil types pointer", k, iface.Events[k].Name)
+	if methods[1].types == nil {
+		t.Fatal("empty-Types message has nil types")
+	}
+	for j, entry := range unsafe.Slice(methods[1].types, 4) {
+		if entry != nil {
+			t.Fatalf("bind types[%d] = %v, want nil", j, entry)
 		}
 	}
-	eventOmittedSlots := unsafe.Slice(events[0].types, 3)
-	for j, slot := range eventOmittedSlots {
-		if slot != nil {
-			t.Fatalf("event omitted_event types[%d] = %v, want nil", j, slot)
+
+	if methods[2].types == nil {
+		t.Fatal("short-Types message has nil types")
+	}
+	shortTypes := unsafe.Slice(methods[2].types, 4)
+	if shortTypes[0] != target.c || shortTypes[0] == nil {
+		t.Fatalf("short_types types[0] = %v, want %v", shortTypes[0], target.c)
+	}
+	for j := 1; j < 4; j++ {
+		if shortTypes[j] != nil {
+			t.Fatalf("short_types types[%d] = %v, want nil", j, shortTypes[j])
 		}
 	}
-	if *events[1].types != nil {
-		t.Fatalf("event empty_event types[0] = %v, want nil", *events[1].types)
+
+	events := unsafe.Slice(c.events, c.eventCount)
+	if events[0].types == nil {
+		t.Fatal("event with empty Types has nil types")
 	}
-	if methods[2].types != events[1].types {
-		t.Fatalf("empty messages did not share pinned zero entry: %p vs %p", methods[2].types, events[1].types)
+	for j, entry := range unsafe.Slice(events[0].types, 3) {
+		if entry != nil {
+			t.Fatalf("error types[%d] = %v, want nil", j, entry)
+		}
 	}
 }

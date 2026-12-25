@@ -666,7 +666,7 @@ Every program under `gpui/examples`, plus the web and iOS example crates. Linux 
 | `gpui/examples/view_example/` | 1090 | `examples/view_example` | 5 files, contains tests | done |
 | `gpui/examples/example_support/fonts.rs` | 44 | `examples/internal/support` | shared helper, not a program | done |
 | `gpui_web/examples/hello_web/` | 883 | `examples/web_hello_web` | GOOS=js; 5 Rust files plus html and js test drivers | done |
-| `gpui_ios/examples/ios.rs` | 64 | `examples/ios_ios` | GOOS=ios; Xcode wrapper in `gpui_ios/examples/ios/` | todo |
+| `gpui_ios/examples/ios.rs` | 64 | `examples/ios_ios` | GOOS=ios; Xcode wrapper in `examples/ios_ios/build-simulator.sh`; simulator verification is an owner check | done |
 
 47 example programs in `gpui/examples`.
 
@@ -694,13 +694,13 @@ Non-Rust upstream files that ship with the port:
 
 | Upstream | Lines | Go use |
 |---|---|---|
-| `gpui_wgpu/src/shaders.wgsl` | 1507 | `//go:embed` in `render/wgpu`, byte-identical |
+| `gpui_wgpu/src/shaders.wgsl` | 1531 | `//go:embed` in `render/wgpu`, upstream + patches (`D-SHADOWCLIP`, `D-DEFAULTAA`) |
 | `gpui_wgpu/src/shaders_storage.wgsl` | 48 | `//go:embed` in `render/wgpu`, byte-identical |
 | `gpui_wgpu/src/shaders_subpixel.wgsl` | 27 | `//go:embed` in `render/wgpu`, byte-identical |
 | `gpui_wgpu/src/shaders_webgl.wgsl` | 286 | `//go:embed` in `render/wgpu`, byte-identical |
-| `gpui_apple/src/shaders.metal` | 1354 | `//go:embed` in `platform/apple`, compiled at start after the cbindgen scene.h header |
-| `gpui_windows/src/shaders.hlsl` | 1372 | `//go:embed` in `platform/windows`, compiled at start; its `#include "alpha_correction.hlsl"` is served by an ID3DInclude |
-| `gpui_windows/src/alpha_correction.hlsl` | 49 | `//go:embed` in `platform/windows`, compiled at start |
+| `gpui_apple/src/shaders.metal` | 1383 | `//go:embed` in `platform/apple`, compiled at start after the cbindgen scene.h header; upstream + patches (`D-SHADOWCLIP`, `D-DEFAULTAA`, Metal `.aliased`) |
+| `gpui_windows/src/shaders.hlsl` | 1396 | `//go:embed` in `platform/windows`, compiled at start; its `#include "alpha_correction.hlsl"` is served by an ID3DInclude; upstream + patches (`D-SHADOWCLIP`, `D-DEFAULTAA`) |
+| `gpui_windows/src/alpha_correction.hlsl` | 49 | `//go:embed` in `platform/windows`, compiled at start, byte-identical |
 | `gpui/examples/image/*` (png, svg, gif, jpg), `gpui/examples/svg/dragon.svg` | - | copied into the Go example directories |
 | `gpui/docs/contexts.md`, `gpui/docs/key_dispatch.md` | - | rewritten for the Go API under `docs/` |
 | `gpui/build.rs`, `gpui_apple/build.rs`, `gpui_windows/build.rs` | - | no Go file; their work moves to run time or `go generate` (DESIGN.md 8.3, 8.4) |
