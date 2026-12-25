@@ -1524,6 +1524,24 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if count, ok := i.aria.columnCount.Get(); ok {
 		node.SetColumnCount(count)
 	}
+	if required, ok := i.aria.required.Get(); ok && required {
+		node.SetRequired()
+	}
+	if invalid, ok := i.aria.invalid.Get(); ok {
+		node.SetInvalid(invalid)
+	}
+	if current, ok := i.aria.current.Get(); ok {
+		node.SetAriaCurrent(current)
+	}
+	if busy, ok := i.aria.busy.Get(); ok && busy {
+		node.SetBusy()
+	}
+	if liveAtomic, ok := i.aria.liveAtomic.Get(); ok && liveAtomic {
+		node.SetLiveAtomic()
+	}
+	if sort, ok := i.aria.sortDirection.Get(); ok {
+		node.SetSortDirection(sort)
+	}
 	if len(i.clickListeners) != 0 {
 		node.AddAction(a11y.ActionClick)
 	}

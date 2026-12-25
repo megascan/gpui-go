@@ -1112,6 +1112,42 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaRequired sets whether the element is required.
+func (m *StatefulInteractive[S]) AriaRequired(required bool) S {
+	m.self.Interactivity().aria.required = Some(required)
+	return m.self
+}
+
+// AriaInvalid sets the accessible invalid state.
+func (m *StatefulInteractive[S]) AriaInvalid(invalid a11y.Invalid) S {
+	m.self.Interactivity().aria.invalid = Some(invalid)
+	return m.self
+}
+
+// AriaCurrent sets the accessible current state.
+func (m *StatefulInteractive[S]) AriaCurrent(current a11y.AriaCurrent) S {
+	m.self.Interactivity().aria.current = Some(current)
+	return m.self
+}
+
+// AriaBusy sets whether the element is busy.
+func (m *StatefulInteractive[S]) AriaBusy(busy bool) S {
+	m.self.Interactivity().aria.busy = Some(busy)
+	return m.self
+}
+
+// AriaLiveAtomic sets whether live-region updates are announced atomically.
+func (m *StatefulInteractive[S]) AriaLiveAtomic(atomic bool) S {
+	m.self.Interactivity().aria.liveAtomic = Some(atomic)
+	return m.self
+}
+
+// AriaSort sets the accessible sort direction.
+func (m *StatefulInteractive[S]) AriaSort(sort a11y.SortDirection) S {
+	m.self.Interactivity().aria.sortDirection = Some(sort)
+	return m.self
+}
+
 // AriaDescribedBy sets the author accessibility ids of elements that describe this element.
 func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
 	m.self.Interactivity().AriaDescribedBy(ids...)
@@ -1476,6 +1512,12 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	required         Option[bool]
+	invalid          Option[a11y.Invalid]
+	current          Option[a11y.AriaCurrent]
+	busy             Option[bool]
+	liveAtomic       Option[bool]
+	sortDirection    Option[a11y.SortDirection]
 	describedBy      []SharedString
 	labelledBy       []SharedString
 	controls         []SharedString
