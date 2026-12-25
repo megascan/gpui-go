@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/jezek/xgb"
 	"github.com/jezek/xgb/xproto"
@@ -89,19 +90,29 @@ var (
 )
 
 const (
-	longTimeoutDur  = 4000 * time.Millisecond
-	shortTimeoutDur = 10 * time.Millisecond
-	maxIncrReadDur  = 30 * time.Second
-	maxIncrReadLen  = 512 << 20
-	maxIncrPrealloc = 1 << 20
+	longTimeoutDur               = 4000 * time.Millisecond
+	shortTimeoutDur              = 10 * time.Millisecond
+	maxIncrReadDur               = 30 * time.Second
+	maxIncrReadLen               = 512 << 20
+	maxIncrPrealloc              = 1 << 20
+	maxIncrTransferIdle          = maxIncrReadDur
+	maxIncrTransfers             = 32
+	maxIncrTransfersPerRequestor = 8
+	maxIncrRetainedBytes         = 64 << 20
 )
 
 type incrTransfer struct {
-	requestor xproto.Window
-	property  xproto.Atom
-	target    xproto.Atom
-	data      []byte
-	offset    int
+	requestor  xproto.Window
+	property   xproto.Atom
+	target     xproto.Atom
+	data       []byte
+	offset     int
+	lastActive time.Time
+}
+
+type retainedBufKey struct {
+	ptr *byte
+	len int
 }
 
 type incrKey struct {
@@ -143,8 +154,10 @@ type clipboardInner struct {
 
 	serveStopped atomic.Bool
 
-	maxPropertyBytes int
-	incrTransfers    map[incrKey]*incrTransfer
+	maxPropertyBytes     int
+	incrTransfers        map[incrKey]*incrTransfer
+	now                  func() time.Time
+	maxIncrRetainedBytes int
 }
 
 func newXContext(display string) (xContext, error) {
@@ -608,8 +621,7 @@ func (in *clipboardInner) handleSelectionRequest(event xproto.SelectionRequestEv
 		if sel.hasData {
 			for _, data := range sel.data {
 				if in.servesTarget(data.format, event.Target) {
-					in.sendSelectionData(event.Requestor, event.Property, event.Target, data.bytes)
-					success = true
+					success = in.sendSelectionData(event.Requestor, event.Property, event.Target, data.bytes)
 					break
 				}
 			}
@@ -639,41 +651,142 @@ func (in *clipboardInner) servesTarget(format, target xproto.Atom) bool {
 	return format == in.atoms.UTF8_STRING && (target == in.atoms.UTF8_MIME_0 || target == in.atoms.UTF8_MIME_1)
 }
 
-func (in *clipboardInner) sendSelectionData(requestor xproto.Window, property, target xproto.Atom, bytes []byte) {
+func (in *clipboardInner) nowTime() time.Time {
+	if in.now != nil {
+		return in.now()
+	}
+	return time.Now()
+}
+
+func (in *clipboardInner) incrRetainedBytesLimit() int64 {
+	if in.maxIncrRetainedBytes > 0 {
+		return int64(in.maxIncrRetainedBytes)
+	}
+	return maxIncrRetainedBytes
+}
+
+func (in *clipboardInner) clearPropertyChangeMaskIfUnused(requestor xproto.Window) bool {
+	for k := range in.incrTransfers {
+		if k.requestor == requestor {
+			return false
+		}
+	}
+	if in.server.conn != nil {
+		xproto.ChangeWindowAttributes(in.server.conn, requestor, xproto.CwEventMask, []uint32{xproto.EventMaskNoEvent})
+	}
+	return true
+}
+
+func (in *clipboardInner) pruneExpiredIncrTransfers(now time.Time) []xproto.Window {
+	if len(in.incrTransfers) == 0 {
+		return nil
+	}
+	var affected []xproto.Window
+	for k, t := range in.incrTransfers {
+		if !t.lastActive.IsZero() && now.Sub(t.lastActive) >= maxIncrTransferIdle {
+			delete(in.incrTransfers, k)
+			if !slices.Contains(affected, k.requestor) {
+				affected = append(affected, k.requestor)
+			}
+		}
+	}
+	if len(affected) == 0 {
+		return nil
+	}
+	var cleared []xproto.Window
+	for _, req := range affected {
+		if in.clearPropertyChangeMaskIfUnused(req) {
+			cleared = append(cleared, req)
+		}
+	}
+	return cleared
+}
+
+func (in *clipboardInner) canStartIncrTransfer(key incrKey, bytes []byte) bool {
+	_, replacing := in.incrTransfers[key]
+	if !replacing && len(in.incrTransfers) >= maxIncrTransfers {
+		return false
+	}
+	requestorCount := 0
+	seen := make(map[retainedBufKey]struct{}, len(in.incrTransfers)+1)
+	var totalBytes int64
+	for k, t := range in.incrTransfers {
+		if k == key {
+			continue
+		}
+		if k.requestor == key.requestor {
+			requestorCount++
+		}
+		bk := retainedBufKey{ptr: unsafe.SliceData(t.data), len: len(t.data)}
+		if _, ok := seen[bk]; !ok {
+			seen[bk] = struct{}{}
+			totalBytes += int64(len(t.data))
+		}
+	}
+	if requestorCount >= maxIncrTransfersPerRequestor {
+		return false
+	}
+	newKey := retainedBufKey{ptr: unsafe.SliceData(bytes), len: len(bytes)}
+	if _, ok := seen[newKey]; !ok {
+		totalBytes += int64(len(bytes))
+	}
+	return totalBytes <= in.incrRetainedBytesLimit()
+}
+
+func (in *clipboardInner) sendSelectionData(requestor xproto.Window, property, target xproto.Atom, bytes []byte) bool {
+	now := in.nowTime()
+	in.pruneExpiredIncrTransfers(now)
 	conn := in.server.conn
 	if len(bytes) <= in.maxPropertyBytes {
-		xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, target, 8, uint32(len(bytes)), bytes)
-		return
+		if conn != nil {
+			xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, target, 8, uint32(len(bytes)), bytes)
+		}
+		return true
+	}
+	if in.incrTransfers == nil {
+		in.incrTransfers = map[incrKey]*incrTransfer{}
 	}
 	key := incrKey{requestor: requestor, property: property}
-	in.incrTransfers[key] = &incrTransfer{requestor: requestor, property: property, target: target, data: slices.Clone(bytes)}
-	xproto.ChangeWindowAttributes(conn, requestor, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
-	xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, in.atoms.INCR, 32, 1, u32Bytes(uint32(len(bytes))))
+	if !in.canStartIncrTransfer(key, bytes) {
+		return false
+	}
+	in.incrTransfers[key] = &incrTransfer{
+		requestor:  requestor,
+		property:   property,
+		target:     target,
+		data:       bytes,
+		lastActive: now,
+	}
+	if conn != nil {
+		xproto.ChangeWindowAttributes(conn, requestor, xproto.CwEventMask, []uint32{xproto.EventMaskPropertyChange})
+		xproto.ChangeProperty(conn, xproto.PropModeReplace, requestor, property, in.atoms.INCR, 32, 1, u32Bytes(uint32(len(bytes))))
+	}
+	return true
 }
 
 func (in *clipboardInner) handleIncrPropertyNotify(event xproto.PropertyNotifyEvent) {
 	if event.State != xproto.PropertyDelete {
 		return
 	}
+	now := in.nowTime()
+	in.pruneExpiredIncrTransfers(now)
 	key := incrKey{requestor: event.Window, property: event.Atom}
 	transfer, ok := in.incrTransfers[key]
 	if !ok {
 		return
 	}
+	transfer.lastActive = now
 	conn := in.server.conn
 	end := min(transfer.offset+in.maxPropertyBytes, len(transfer.data))
 	chunk := transfer.data[transfer.offset:end]
-	xproto.ChangeProperty(conn, xproto.PropModeReplace, transfer.requestor, transfer.property, transfer.target, 8,
-		uint32(len(chunk)), chunk)
+	if conn != nil {
+		xproto.ChangeProperty(conn, xproto.PropModeReplace, transfer.requestor, transfer.property, transfer.target, 8,
+			uint32(len(chunk)), chunk)
+	}
 	transfer.offset = end
 	if len(chunk) == 0 {
 		delete(in.incrTransfers, key)
-		for k := range in.incrTransfers {
-			if k.requestor == transfer.requestor {
-				return
-			}
-		}
-		xproto.ChangeWindowAttributes(conn, transfer.requestor, xproto.CwEventMask, []uint32{xproto.EventMaskNoEvent})
+		in.clearPropertyChangeMaskIfUnused(transfer.requestor)
 	}
 }
 
@@ -865,7 +978,7 @@ func (c *Clipboard) imageFormatAtom(format gpui.ImageFormat) xproto.Atom {
 
 // SetImage offers image on the selection under the MIME type of its format.
 func (c *Clipboard) SetImage(image gpui.Image, kind ClipboardKind, wait WaitConfig) error {
-	data := []clipboardData{{bytes: image.Bytes, format: c.imageFormatAtom(image.Format)}}
+	data := []clipboardData{{bytes: slices.Clone(image.Bytes), format: c.imageFormatAtom(image.Format)}}
 	return c.inner.write(data, kind, wait)
 }
 

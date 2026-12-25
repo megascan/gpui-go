@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/gif"
 	"io"
+	"math/bits"
 	"sync"
 
 	"golang.org/x/image/tiff/lzw"
@@ -332,14 +333,17 @@ func tiffDecodeBytes(data []byte, config image.Config) ([]uint64, error) {
 	if !ok {
 		return []uint64{8 * width * height}, nil
 	}
-	samples := max(ifd.first(277, 1), 1)
+	maxBitsPerPixel := colorModelBytesPerPixel(config.ColorModel) * 8
 	var bitsPerPixel uint64
-	if bps := ifd.values(258); uint64(len(bps)) == samples {
+	if bps := ifd.values(258); len(bps) > 0 {
 		for _, b := range bps {
+			if b > maxBitsPerPixel-bitsPerPixel {
+				return nil, errImageLimitsExceeded
+			}
 			bitsPerPixel += b
 		}
 	} else {
-		bitsPerPixel = ifd.first(258, 1) * samples
+		bitsPerPixel = 1
 	}
 	blockWidth, blockHeight := width, height
 	offsetsTag, countsTag := uint16(273), uint16(279)
@@ -349,7 +353,7 @@ func tiffDecodeBytes(data []byte, config image.Config) ([]uint64, error) {
 	} else if rows := ifd.first(278, 0); rows > 0 && rows < height {
 		blockHeight = rows
 	}
-	if blockWidth > 1<<24 || blockHeight > 1<<24 || bitsPerPixel > 1<<10 {
+	if blockWidth > 1<<24 || blockHeight > 1<<24 || bitsPerPixel > maxBitsPerPixel {
 		return nil, errImageLimitsExceeded
 	}
 	blockBytes := (blockWidth*bitsPerPixel + 7) / 8 * blockHeight
@@ -369,27 +373,44 @@ func tiffDecodeBytes(data []byte, config image.Config) ([]uint64, error) {
 		if blockWidth == 0 || blockHeight == 0 {
 			return nil, errImageLimitsExceeded
 		}
-		blocks = (width + blockWidth - 1) / blockWidth * ((height + blockHeight - 1) / blockHeight)
+		hi, prod := bits.Mul64((width+blockWidth-1)/blockWidth, (height+blockHeight-1)/blockHeight)
+		if hi != 0 {
+			return nil, errImageLimitsExceeded
+		}
+		blocks = prod
+	}
+	hi, totalBytes := bits.Mul64(blocks, blockBytes)
+	if hi != 0 || totalBytes > imageDecodeMaxTotalBytes {
+		return nil, errImageLimitsExceeded
 	}
 	offsets, counts := ifd.values(offsetsTag), ifd.values(countsTag)
 	if uint64(len(offsets)) < blocks || uint64(len(counts)) < blocks {
 		return nil, errImageLimitsExceeded
 	}
-	type tiffBlock struct{ start, count uint64 }
-	seen := make(map[tiffBlock]struct{}, min(blocks, 1<<16))
-	remaining := blocks * blockBytes
+	maxEnd := make(map[uint64]uint64, min(blocks, 1<<16))
 	for i := range blocks {
-		block := tiffBlock{offsets[i], counts[i]}
-		if _, dup := seen[block]; dup {
+		start := offsets[i]
+		if start > uint64(len(data)) {
 			continue
 		}
-		seen[block] = struct{}{}
-		if block.start > uint64(len(data)) {
+		end := min(start+min(counts[i], uint64(len(data))), uint64(len(data)))
+		if end > maxEnd[start] {
+			maxEnd[start] = end
+		}
+	}
+	inflatedByStart := make(map[uint64]uint64, len(maxEnd))
+	remaining := totalBytes
+	for i := range blocks {
+		start := offsets[i]
+		if start > uint64(len(data)) {
 			continue
 		}
-		end := min(block.start+min(block.count, uint64(len(data))), uint64(len(data)))
 		limit := min(blockBytes, remaining)
-		inflated := tiffInflatedSize(compression, data[block.start:end], limit)
+		inflated, cached := inflatedByStart[start]
+		if !cached {
+			inflated = tiffInflatedSize(compression, data[start:maxEnd[start]], limit)
+			inflatedByStart[start] = inflated
+		}
 		if inflated > limit {
 			return nil, errImageLimitsExceeded
 		}
