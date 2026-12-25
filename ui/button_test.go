@@ -243,6 +243,163 @@ func TestButton_ClickKeyboardA11yAndDisabled(t *testing.T) {
 	})
 }
 
+type scrolledButtonHost struct {
+	scroll         gpui.ScrollHandle
+	clippedFocus   gpui.FocusHandle
+	clippedClicks  int
+	occludedClicks int
+	lastState      ButtonState
+}
+
+func (h *scrolledButtonHost) Drop(_ *gpui.App) {
+	h.clippedFocus.Release()
+}
+
+func (h *scrolledButtonHost) Render(window *gpui.Window, cx *gpui.Context[scrolledButtonHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	clipped := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-clipped"),
+		Label:       "ClippedSave",
+		FocusHandle: &h.clippedFocus,
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *scrolledButtonHost, cx *gpui.Context[scrolledButtonHost]) {
+				h.clippedClicks++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], st ButtonState) *gpui.Stateful[*gpui.Div] {
+				h.lastState = st
+				return el.W(gpui.Px(100)).H(gpui.Px(32)).FlexShrink0()
+			},
+		},
+	}, window, cx.App)
+
+	occluded := Button(ButtonOptions{
+		ID:    gpui.ElementIDName("btn-occluded"),
+		Label: "OccludedSave",
+		OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+			_ = weak.Update(cx, func(h *scrolledButtonHost, cx *gpui.Context[scrolledButtonHost]) {
+				h.occludedClicks++
+				cx.Notify()
+			})
+		},
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				return el.SizeFull()
+			},
+		},
+	}, window, cx.App)
+
+	return gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Child(
+			gpui.NewDiv().
+				ID(gpui.ElementIDName("btn-scroller")).
+				H(gpui.Px(80)).
+				W(gpui.Px(200)).
+				OverflowYScroll().
+				TrackScroll(h.scroll).
+				Flex().
+				FlexCol().
+				Child(gpui.NewDiv().H(gpui.Px(240)).FlexShrink0()).
+				Child(clipped),
+		).
+		Child(
+			gpui.NewDiv().
+				Relative().
+				W(gpui.Px(120)).
+				H(gpui.Px(32)).
+				Child(occluded).
+				Child(gpui.NewDiv().Absolute().Inset0().BlockMouseExceptScroll()),
+		)
+}
+
+func TestButton_A11yFocusModalityScrollAndClippedClick(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[scrolledButtonHost]) *scrolledButtonHost {
+			return &scrolledButtonHost{
+				scroll:       gpui.NewScrollHandle(),
+				clippedFocus: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+		cx.Update(func(w *gpui.Window, _ *gpui.App) { w.ActivateWindow() })
+		cx.RunUntilParked()
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(5), gpui.Px(5)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		clippedID, clippedNode, ok := findA11yNodeByLabel(update, "ClippedSave")
+		if !ok {
+			t.Fatal("ClippedSave missing from a11y tree")
+		}
+		if !clippedNode.SupportsAction(a11y.ActionScrollIntoView) {
+			t.Fatal("ClippedSave must advertise ActionScrollIntoView")
+		}
+		occludedID, _, ok := findA11yNodeByLabel(update, "OccludedSave")
+		if !ok {
+			t.Fatal("OccludedSave missing from a11y tree")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: occludedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if h.clippedClicks != 1 || h.occludedClicks != 1 {
+				t.Fatalf("clicks: clipped=%d occluded=%d, want 1/1", h.clippedClicks, h.occludedClicks)
+			}
+		})
+
+		cx.SimulateMouseMove(gpui.NewPoint(gpui.Px(5), gpui.Px(5)), gpui.None[gpui.MouseButton](), gpui.Modifiers{})
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionFocus,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if !w.LastInputWasKeyboard() {
+				t.Fatal("expected LastInputWasKeyboard true after ActionFocus")
+			}
+			if !h.lastState.Focused || !h.lastState.FocusVisible {
+				t.Fatalf("ButtonState = %+v, want Focused=true FocusVisible=true", h.lastState)
+			}
+			if h.scroll.Offset().Y >= 0 {
+				t.Fatalf("expected button scrolled into view, offset Y = %v", h.scroll.Offset().Y)
+			}
+		})
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: clippedID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.Update(func(w *gpui.Window, app *gpui.App) {
+			h := view.Read(app)
+			if h.clippedClicks != 2 {
+				t.Fatalf("clippedClicks = %d, want 2", h.clippedClicks)
+			}
+			if !w.LastInputWasKeyboard() || !h.lastState.FocusVisible {
+				t.Fatalf("expected keyboard modality and FocusVisible preserved after ActionClick, state=%+v", h.lastState)
+			}
+		})
+	})
+}
+
 type buttonFocusHost struct {
 	focus         gpui.FocusHandle
 	disabled      bool
