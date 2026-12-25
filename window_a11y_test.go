@@ -1,7 +1,11 @@
 package gpui
 
 import (
+	"context"
+	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -235,6 +239,171 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 	if _, ok := a.debugTreeJSON(); !ok {
 		t.Fatal("no debug tree captured")
 	}
+}
+
+type a11yDropOrderWindow struct {
+	*TestWindow
+	onClose func()
+}
+
+func (w *a11yDropOrderWindow) Close() {
+	if w.onClose != nil {
+		w.onClose()
+	}
+}
+
+type a11yCaptureLogHandler struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (h *a11yCaptureLogHandler) Enabled(_ context.Context, _ slog.Level) bool {
+	return true
+}
+
+func (h *a11yCaptureLogHandler) Handle(_ context.Context, r slog.Record) error {
+	h.mu.Lock()
+	h.records = append(h.records, r.Clone())
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *a11yCaptureLogHandler) WithAttrs(_ []slog.Attr) slog.Handler {
+	return h
+}
+
+func (h *a11yCaptureLogHandler) WithGroup(_ string) slog.Handler {
+	return h
+}
+
+func (h *a11yCaptureLogHandler) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.records)
+}
+
+func TestA11y_DropClosesPlatformWindowBeforeA11yChannels(t *testing.T) {
+	var order []string
+	pw := &a11yDropOrderWindow{
+		TestWindow: newTestWindowFromState(&testWindowState{}),
+		onClose: func() {
+			order = append(order, "platformWindow.Close")
+		},
+	}
+
+	w := &Window{
+		platformWindow: pw,
+		renderedFrame:  newFrame(&dispatchTree{}),
+		nextFrame:      newFrame(&dispatchTree{}),
+		closeA11yChannels: func() {
+			order = append(order, "closeA11yChannels")
+		},
+	}
+	w.drop()
+
+	expected := []string{"platformWindow.Close", "closeA11yChannels"}
+	if !slices.Equal(order, expected) {
+		t.Fatalf("drop order = %v, want %v", order, expected)
+	}
+	if w.closeA11yChannels != nil {
+		t.Fatal("closeA11yChannels should be cleared after drop")
+	}
+}
+
+func TestA11y_LateCallbacksAfterWindowDropAreNoOps(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		handle := windowTestAddEmpty(cx)
+		var testWin *TestWindow
+		var activeFlag *atomic.Bool
+		windowTestMust(handle.Update(cx, func(_ *windowTestEmptyView, window *Window, _ *Context[windowTestEmptyView]) {
+			testWin = window.platformWindow.AsTest()
+			activeFlag = window.a11y.activeFlag
+			window.RemoveWindow()
+		}))
+		cx.RunUntilParked()
+
+		if activeFlag.Load() {
+			t.Fatal("a11yActiveFlag should be false before late callbacks")
+		}
+
+		capture := &a11yCaptureLogHandler{}
+		prevLogger := slog.Default()
+		slog.SetDefault(slog.New(capture))
+		defer slog.SetDefault(prevLogger)
+
+		update, ok := testWin.ActivateA11y()
+		if ok {
+			t.Fatal("ActivateA11y should return ok == false after window drop")
+		}
+		if len(update.Nodes) != 0 || update.Tree.IsSome() {
+			t.Fatalf("ActivateA11y returned non-empty update: %#v", update)
+		}
+		if activeFlag.Load() {
+			t.Fatal("a11yActiveFlag should remain false after late ActivateA11y")
+		}
+
+		testWin.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: rootNodeID,
+		})
+		testWin.DeactivateA11y()
+
+		if activeFlag.Load() {
+			t.Fatal("a11yActiveFlag should remain false after late DeactivateA11y")
+		}
+		if n := capture.count(); n != 0 {
+			t.Fatalf("expected zero log records for late callbacks, got %d", n)
+		}
+	})
+}
+
+func TestA11y_ConcurrentCallbacksAndTeardown(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		handle := windowTestAddEmpty(cx)
+		var testWin *TestWindow
+		windowTestMust(handle.Update(cx, func(_ *windowTestEmptyView, window *Window, _ *Context[windowTestEmptyView]) {
+			testWin = window.platformWindow.AsTest()
+		}))
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 200 {
+					_, _ = testWin.ActivateA11y()
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 200 {
+					testWin.SimulateA11yAction(a11y.ActionRequest{
+						Action:     a11y.ActionClick,
+						TargetNode: rootNodeID,
+					})
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				for range 200 {
+					testWin.DeactivateA11y()
+				}
+			}()
+		}
+
+		close(start)
+		windowTestMust(handle.Update(cx, func(_ *windowTestEmptyView, window *Window, _ *Context[windowTestEmptyView]) {
+			window.RemoveWindow()
+		}))
+		wg.Wait()
+		cx.RunUntilParked()
+	})
 }
 
 func a11yTestFindNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {

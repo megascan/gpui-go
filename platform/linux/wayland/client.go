@@ -327,6 +327,7 @@ type WaylandClientState struct {
 	xdpSource              *dbus.XDPEventSource
 	xdpSender              *common.ChannelSender[dbus.Event]
 	windowIdentifiers      map[ObjectID]*waylandWindowIdentifier
+	retryTimers            map[ObjectID]common.RegistrationToken
 }
 
 type fileDragDataOffer interface {
@@ -587,16 +588,24 @@ func (p WaylandClientStatePtr) DispatchScheduledFrames() {
 // immediate retry would spin against the frame-rate throttle that deferred the draw.
 func (p WaylandClientStatePtr) ScheduleFrameRetry(surfaceID ObjectID, interval time.Duration) {
 	state := p.GetClient()
-	state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
+	if state.retryTimers == nil {
+		state.retryTimers = map[ObjectID]common.RegistrationToken{}
+	} else if prev, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(prev)
+		delete(state.retryTimers, surfaceID)
+	}
+	token := state.loopHandle.InsertTimerAfter(interval, func(deadline time.Time) common.TimeoutAction {
 		client, ok := p.TryGetClient()
 		if !ok {
 			return common.TimeoutActionDrop()
 		}
+		delete(client.retryTimers, surfaceID)
 		if window, ok := getWindow(client, surfaceID); ok {
 			window.RetryTimerFired(deadline)
 		}
 		return common.TimeoutActionDrop()
 	})
+	state.retryTimers[surfaceID] = token
 }
 
 // GetSerial returns the latest serial of kind.
@@ -735,6 +744,10 @@ func (p WaylandClientStatePtr) DropWindow(surfaceID ObjectID) {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
 	delete(state.windows, surfaceID)
+	if token, ok := state.retryTimers[surfaceID]; ok {
+		state.loopHandle.Remove(token)
+		delete(state.retryTimers, surfaceID)
+	}
 	if identifier, ok := state.windowIdentifiers[surfaceID]; ok {
 		identifier.Destroy()
 		delete(state.windowIdentifiers, surfaceID)
@@ -812,16 +825,22 @@ func (c *WaylandConnection) ptr() WaylandClientStatePtr {
 // Close removes the connection's event sources, releases its seat devices and disconnects. It
 // is idempotent.
 func (c *WaylandConnection) Close() {
-	state := c.cell.state
-	if state == nil {
+	if c == nil || c.cell == nil || c.cell.state == nil {
 		return
 	}
+	state := c.cell.state
 	registrations := state.registrations
 	state.registrations = nil
 	for _, token := range registrations {
 		state.loopHandle.Remove(token)
 	}
 
+	for _, window := range state.windows {
+		if window.state != nil && window.state.renderer != nil {
+			window.state.renderer.Destroy()
+			window.state.renderer = nil
+		}
+	}
 	clear(state.windows)
 
 	if state.wlPointer != nil {
@@ -839,9 +858,11 @@ func (c *WaylandConnection) Close() {
 
 	if state.xdpSource != nil {
 		state.xdpSource.Close()
+		state.xdpSource = nil
 	}
 	if state.xdpSender != nil {
 		state.xdpSender.Close()
+		state.xdpSender = nil
 	}
 	if state.keymapState != nil {
 		state.keymapState.Close()
@@ -853,9 +874,13 @@ func (c *WaylandConnection) Close() {
 		identifier.Destroy()
 	}
 	clear(state.windowIdentifiers)
-	state.cursor.Destroy()
+	if state.cursor != nil {
+		state.cursor.Destroy()
+	}
 	c.cell.state = nil
-	state.connection.Disconnect()
+	if state.connection != nil {
+		state.connection.Disconnect()
+	}
 }
 
 const wlDataDeviceManagerVersion uint32 = 3
@@ -922,6 +947,7 @@ func Attach(handle *common.LoopHandle, linuxCommon *common.LinuxCommon, environm
 	}
 	conn, err := wl.ConnectToFD(fd)
 	if err != nil {
+		_ = unix.Close(fd)
 		return nil, fmt.Errorf("failed to connect to Wayland compositor: %w", err)
 	}
 	attached := false
@@ -1071,6 +1097,12 @@ func Attach(handle *common.LoopHandle, linuxCommon *common.LinuxCommon, environm
 		})
 	}
 	if err := client.registerSource(token, err, "failed to register desktop portal source"); err != nil {
+		if xdpSender != nil {
+			xdpSender.Close()
+		}
+		if xdpChannel != nil {
+			xdpChannel.Close()
+		}
 		client.Close()
 		return nil, err
 	}
