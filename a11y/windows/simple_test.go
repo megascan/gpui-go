@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"errors"
 	"math"
 	"runtime"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/win/com"
 	"github.com/megascan/gpui-go/internal/win/win32"
+	"github.com/megascan/gpui-go/internal/win/wintest"
 )
 
 const simpleWindowTitle = "Simple test"
@@ -93,17 +95,20 @@ func isButton2(element *com.IUnknown) bool {
 	return isButtonNamed(element, "Button 2")
 }
 
-func findChild(walker, start *com.IUnknown, startSlot, nextSlot int, match func(*com.IUnknown) bool) *com.IUnknown {
+func findChild(walker, start *com.IUnknown, startSlot, nextSlot int, match func(*com.IUnknown) bool) (*com.IUnknown, error) {
 	child, err := walkerCall(walker, startSlot, start)
 	for err == nil {
 		if match(child) {
-			return child
+			return child, nil
 		}
 		next, nextErr := walkerCall(walker, nextSlot, child)
 		child.Release()
 		child, err = next, nextErr
 	}
-	return nil
+	if errors.Is(err, errEmpty) {
+		return nil, nil
+	}
+	return nil, err
 }
 
 func TestSimple_Navigation(t *testing.T) {
@@ -119,7 +124,10 @@ func TestSimple_Navigation(t *testing.T) {
 		}
 		defer walker.Release()
 
-		button1Forward := findChild(walker, root, walkerGetFirstChildElement, walkerGetNextSiblingElement, isButton1)
+		button1Forward, err := findChild(walker, root, walkerGetFirstChildElement, walkerGetNextSiblingElement, isButton1)
+		if err != nil {
+			return err
+		}
 		if button1Forward == nil {
 			t.Fatal("called `Option::unwrap()` on a `None` value")
 		}
@@ -132,13 +140,18 @@ func TestSimple_Navigation(t *testing.T) {
 			} else {
 				child.Release()
 			}
+		} else if !errors.Is(err, errEmpty) {
+			return err
 		}
 		if button2Forward == nil {
 			t.Fatal("called `Option::unwrap()` on a `None` value")
 		}
 		defer button2Forward.Release()
 
-		button2Backward := findChild(walker, root, walkerGetLastChildElement, walkerGetPreviousSiblingElement, isButton2)
+		button2Backward, err := findChild(walker, root, walkerGetLastChildElement, walkerGetPreviousSiblingElement, isButton2)
+		if err != nil {
+			return err
+		}
 		if button2Backward == nil {
 			t.Fatal("called `Option::unwrap()` on a `None` value")
 		}
@@ -151,6 +164,8 @@ func TestSimple_Navigation(t *testing.T) {
 			} else {
 				child.Release()
 			}
+		} else if !errors.Is(err, errEmpty) {
+			return err
 		}
 		if button1Backward == nil {
 			t.Fatal("called `Option::unwrap()` on a `None` value")
@@ -207,6 +222,7 @@ func TestSimple_Navigation(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		wintest.SkipIfWineNotImpl(t, err, "UI Automation navigation")
 		t.Fatal(err)
 	}
 }
@@ -252,6 +268,7 @@ func TestSimple_Focus(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		wintest.SkipIfWineNotImpl(t, err, "UI Automation focus")
 		t.Fatal(err)
 	}
 }
@@ -336,6 +353,7 @@ func TestSimple_ElementFromPointAndRangeValueSetValue(t *testing.T) {
 		}
 	})
 	if err != nil {
+		wintest.SkipIfWineNotImpl(t, err, "UI Automation ElementFromPoint/RangeValue")
 		t.Fatal(err)
 	}
 }
