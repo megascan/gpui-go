@@ -508,14 +508,21 @@ func (w *webWindowInner) registerPointerMove() *EventListenerHandle {
 
 		modifiers := modifiersFromMouseEvent(event, w.isMac)
 		currentPressed := w.pressedButton
+		pressedButtons := gpui.MouseButtons(uint8(eventNumber(event, "buttons")) & 0x1f)
+		if pressedButtons == gpui.MouseButtonsNone {
+			if btn, ok := currentPressed.Get(); ok {
+				pressedButtons = btn.Bit()
+			}
+		}
 
 		w.state.mousePosition = position
 		w.state.modifiers = modifiers
 
 		w.dispatchInput(gpui.MouseMoveEvent{
-			Position:      position,
-			PressedButton: currentPressed,
-			Modifiers:     modifiers,
+			Position:       position,
+			PressedButton:  currentPressed,
+			PressedButtons: pressedButtons,
+			Modifiers:      modifiers,
 		})
 	})
 }
@@ -1049,6 +1056,18 @@ func domKeyToGpuiKey(key string) string {
 		return "platform"
 	case "CapsLock":
 		return "capslock"
+	case "MediaPlay":
+		return "media_play"
+	case "MediaPause":
+		return "media_pause"
+	case "MediaPlayPause":
+		return "media_play_pause"
+	case "MediaStop":
+		return "media_stop"
+	case "MediaTrackNext":
+		return "media_next"
+	case "MediaTrackPrevious":
+		return "media_prev"
 	}
 	if rest, ok := strings.CutPrefix(key, "F"); ok {
 		digits := rest
