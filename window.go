@@ -1035,6 +1035,7 @@ type deferredDraw struct {
 	elementIDStack   elementIDStack
 	textStyleStack   []TextStyleRefinement
 	contentMask      Option[ContentMask[Pixels]]
+	transform        Option[affine2]
 	remSize          Pixels
 	element          Option[AnyElement]
 	absoluteOffset   Point[Pixels]

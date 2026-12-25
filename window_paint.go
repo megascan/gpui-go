@@ -1890,21 +1890,29 @@ func (w *Window) prepaintDeferredDraws(cx *App) {
 			element := deferredDraw.element.Take()
 			parentNode := deferredDraw.parentNode
 			currentView := deferredDraw.currentView
+			contentMask := deferredDraw.contentMask
+			transform := deferredDraw.transform
 			remSize := deferredDraw.remSize
 			absoluteOffset := deferredDraw.absoluteOffset
 			prepaintRange := deferredDraw.prepaintRange
+			inert := deferredDraw.inert
+			presentationOnly := deferredDraw.presentationOnly
 			w.nextFrame.dispatchTree.setActiveNode(parentNode)
 
 			prepaintStart := w.prepaintIndex()
 			if element, ok := element.Get(); ok {
 				_, accessedEntities := cx.detectAccessedEntities(func(cx *App) struct{} {
 					return w.withRenderedView(currentView, func(window *Window) struct{} {
-						return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
-							return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
-								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-									return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
-										element.Prepaint(window, cx)
-										return struct{}{}
+						return window.WithContentMask(contentMask, func(window *Window) struct{} {
+							return window.withCapturedTransform(transform, func(window *Window) struct{} {
+								return window.WithRemSize(Some(remSize), func(window *Window) struct{} {
+									return window.WithAbsoluteElementOffset(absoluteOffset, func(window *Window) struct{} {
+										return window.withInert(inert, func(window *Window) struct{} {
+											return window.withPresentationOnly(presentationOnly, func(window *Window) struct{} {
+												element.Prepaint(window, cx)
+												return struct{}{}
+											})
+										})
 									})
 								})
 							})
@@ -1958,15 +1966,18 @@ func (w *Window) paintDeferredDraws(cx *App) {
 			}
 		}
 		contentMask := deferredDraw.contentMask
+		transform := deferredDraw.transform
 		if element := deferredDraw.element.AsMut(); element != nil {
 			_, accessedEntities := cx.detectAccessedEntities(func(cx *App) struct{} {
 				return w.withRenderedView(deferredDraw.currentView, func(window *Window) struct{} {
 					return window.WithContentMask(contentMask, func(window *Window) struct{} {
-						return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
-							return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
-								return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
-									element.Paint(window, cx)
-									return struct{}{}
+						return window.withCapturedTransform(transform, func(window *Window) struct{} {
+							return window.WithRemSize(Some(deferredDraw.remSize), func(window *Window) struct{} {
+								return window.withInert(deferredDraw.inert, func(window *Window) struct{} {
+									return window.withPresentationOnly(deferredDraw.presentationOnly, func(window *Window) struct{} {
+										element.Paint(window, cx)
+										return struct{}{}
+									})
 								})
 							})
 						})
@@ -2046,6 +2057,7 @@ func (w *Window) reusePrepaint(start, end prepaintStateIndex) {
 			elementIDStack:   draw.elementIDStack.clone(),
 			textStyleStack:   slices.Clone(draw.textStyleStack),
 			contentMask:      draw.contentMask,
+			transform:        draw.transform,
 			remSize:          draw.remSize,
 			priority:         draw.priority,
 			element:          None[AnyElement](),
@@ -2584,12 +2596,17 @@ func (w *Window) DeferDraw(element AnyElement, absoluteOffset Point[Pixels], pri
 	if !ok {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
+	var transform Option[affine2]
+	if t, ok := w.currentTransform(); ok {
+		transform = Some(t.affine)
+	}
 	w.nextFrame.deferredDraws = append(w.nextFrame.deferredDraws, deferredDraw{
 		currentView:      w.CurrentView(),
 		parentNode:       parentNode,
 		elementIDStack:   w.elementIDStack.clone(),
 		textStyleStack:   slices.Clone(w.textStyleStack),
 		contentMask:      contentMask,
+		transform:        transform,
 		remSize:          w.RemSize(),
 		priority:         priority,
 		element:          Some(element),
