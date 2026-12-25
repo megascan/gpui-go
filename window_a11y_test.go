@@ -246,6 +246,77 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 	}
 }
 
+type a11yBoundsTestView struct{}
+
+func (v *a11yBoundsTestView) Render(*Window, *Context[a11yBoundsTestView]) IntoElement {
+	return NewDiv()
+}
+
+func TestA11y_WindowLifecycleUpdatesBounds(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		view, visualCx := cx.AddWindowView(func(*Window, *Context[a11yBoundsTestView]) *a11yBoundsTestView {
+			return &a11yBoundsTestView{}
+		})
+		defer view.Release()
+		var testWin *TestWindow
+		visualCx.Update(func(w *Window, _ *App) {
+			testWin = w.platformWindow.AsTest()
+		})
+		if testWin == nil {
+			t.Fatal("expected TestWindow")
+		}
+
+		s := testWin.lock()
+		events := append([]string(nil), s.a11yEvents...)
+		count := s.a11yBoundsUpdateCount
+		testWin.unlock()
+		if len(events) < 2 || !slices.Equal(events[:2], []string{"init", "bounds"}) {
+			t.Fatalf("initial a11y events = %v, want prefix [init bounds]", events)
+		}
+		if count < 1 {
+			t.Fatalf("initial a11yBoundsUpdateCount = %d, want >= 1", count)
+		}
+
+		testWin.SimulateResize(NewSize(Px(640), Px(480)))
+		visualCx.RunUntilParked()
+		s = testWin.lock()
+		afterResize := s.a11yBoundsUpdateCount
+		testWin.unlock()
+		if afterResize <= count {
+			t.Fatalf("count after resize = %d, want > %d", afterResize, count)
+		}
+
+		testWin.SimulateScaleFactorChange(2.0)
+		visualCx.RunUntilParked()
+		s = testWin.lock()
+		afterScale := s.a11yBoundsUpdateCount
+		testWin.unlock()
+		if afterScale <= afterResize {
+			t.Fatalf("count after scale change = %d, want > %d", afterScale, afterResize)
+		}
+
+		visualCx.Update(func(w *Window, app *App) {
+			w.BoundsChanged(app)
+		})
+		s = testWin.lock()
+		afterBoundsChanged := s.a11yBoundsUpdateCount
+		testWin.unlock()
+		if afterBoundsChanged <= afterScale {
+			t.Fatalf("count after BoundsChanged = %d, want > %d", afterBoundsChanged, afterScale)
+		}
+
+		testWin.SimulateInsetsChange(WindowInsets{SafeArea: Edges[Pixels]{Top: Px(12), Bottom: Px(12)}})
+		visualCx.RunUntilParked()
+		s = testWin.lock()
+		afterInsets := s.a11yBoundsUpdateCount
+		testWin.unlock()
+		if afterInsets <= afterBoundsChanged {
+			t.Fatalf("count after insets change = %d, want > %d", afterInsets, afterBoundsChanged)
+		}
+	})
+}
+
 func populateWindowA11yFrame(a *windowA11y, nodeCount int) {
 	a.beginFrame()
 	childCount := max(nodeCount-1, 0)
@@ -638,7 +709,6 @@ func TestA11y_ConcurrentCallbacksAndTeardown(t *testing.T) {
 		cx.RunUntilParked()
 	})
 }
-
 func a11yTestFindNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
 	for _, entry := range update.Nodes {
 		if got, ok := entry.Node.Label(); ok && got == label {

@@ -64,6 +64,8 @@ type testWindowState struct {
 	startExternalDragResult         bool
 	a11yCallbacks                   A11yCallbacks
 	a11yTreeUpdate                  Option[a11y.TreeUpdate]
+	a11yBoundsUpdateCount           int
+	a11yEvents                      []string
 }
 
 // TestWindow is the test platform's window. Copies made with Clone share one window.
@@ -898,7 +900,9 @@ func (w *TestWindow) WindowDecorations() Decorations {
 
 // A11yInit stores the accessibility callbacks for simulated screen-reader interactions.
 func (w *TestWindow) A11yInit(callbacks A11yCallbacks) {
-	w.lock().a11yCallbacks = callbacks
+	s := w.lock()
+	s.a11yCallbacks = callbacks
+	s.a11yEvents = append(s.a11yEvents, "init")
 	w.unlock()
 }
 
@@ -910,6 +914,14 @@ func (w *TestWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
 		TreeID: treeUpdate.TreeID,
 		Focus:  treeUpdate.Focus,
 	})
+	w.unlock()
+}
+
+// A11yUpdateWindowBounds records that the window reported updated accessibility bounds.
+func (w *TestWindow) A11yUpdateWindowBounds() {
+	s := w.lock()
+	s.a11yBoundsUpdateCount++
+	s.a11yEvents = append(s.a11yEvents, "bounds")
 	w.unlock()
 }
 
