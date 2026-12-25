@@ -517,3 +517,204 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 		t.Fatalf("state after deactivation = %v", kind)
 	}
 }
+
+func adapterObjectPaths(b *Bus, adapterID int) []dbus.ObjectPath {
+	if b == nil {
+		return nil
+	}
+	prefix := fmt.Sprintf("%s%d/", accessiblePathPrefix, adapterID)
+	b.server.mu.Lock()
+	defer b.server.mu.Unlock()
+	var paths []dbus.ObjectPath
+	for path := range b.server.objects {
+		if strings.HasPrefix(string(path), prefix) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func TestBus_AdapterReleaseRemovesObjectServerEntries(t *testing.T) {
+	if privateBusAddress == "" {
+		t.Skip("dbus-daemon is not available")
+	}
+	status, _ := startFakeServices(t)
+
+	activation := &testActivation{activated: make(chan struct{}, 4)}
+	action := &testAction{requests: make(chan a11y.ActionRequest, 4)}
+	deactivation := &testDeactivation{deactivated: make(chan struct{}, 4)}
+	adapter := NewAdapter(activation, action, deactivation)
+	defer adapter.Release()
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "activation")
+
+	deadline := time.Now().Add(10 * time.Second)
+	var beforePaths []dbus.ObjectPath
+	for time.Now().Before(deadline) {
+		beforePaths = adapterObjectPaths(currentActiveBus(), adapter.id)
+		if len(beforePaths) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(beforePaths) != 2 {
+		t.Fatalf("exported adapter object paths before release = %v, want 2", beforePaths)
+	}
+
+	adapter.Release()
+
+	var afterPaths []dbus.ObjectPath
+	for time.Now().Before(deadline) {
+		afterPaths = adapterObjectPaths(currentActiveBus(), adapter.id)
+		if len(afterPaths) == 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(afterPaths) != 0 {
+		t.Fatalf("exported adapter object paths after release = %v, want empty", afterPaths)
+	}
+
+	b := currentActiveBus()
+	if b == nil {
+		t.Fatal("active bus unexpectedly nil")
+	}
+	b.server.mu.Lock()
+	_, hasRoot := b.server.objects[rootPath]
+	_, hasCache := b.server.objects[cachePath()]
+	b.server.mu.Unlock()
+	if !hasRoot || !hasCache {
+		t.Fatalf("root=%v cache=%v, want both retained after adapter release", hasRoot, hasCache)
+	}
+
+	if err := status.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sendUnicastSignal(t *testing.T, conn *dbus.Conn, dest string, path dbus.ObjectPath, iface, member string, body ...any) {
+	t.Helper()
+	msg := &dbus.Message{
+		Type: dbus.TypeSignal,
+		Headers: map[dbus.HeaderField]dbus.Variant{
+			dbus.FieldDestination: dbus.MakeVariant(dest),
+			dbus.FieldPath:        dbus.MakeVariant(path),
+			dbus.FieldInterface:   dbus.MakeVariant(iface),
+			dbus.FieldMember:      dbus.MakeVariant(member),
+			dbus.FieldSignature:   dbus.MakeVariant(dbus.SignatureOf(body...)),
+		},
+		Body: body,
+	}
+	if err := conn.Send(msg, nil).Err; err != nil {
+		t.Fatalf("send unicast %s.%s to %s: %v", iface, member, dest, err)
+	}
+}
+
+func peerUniqueNames(t *testing.T, conn *dbus.Conn, exclude ...string) []string {
+	t.Helper()
+	var names []string
+	if err := conn.BusObject().Call(busDriverName+".ListNames", 0).Store(&names); err != nil {
+		t.Fatalf("ListNames: %v", err)
+	}
+	excluded := make(map[string]struct{}, len(exclude))
+	for _, name := range exclude {
+		excluded[name] = struct{}{}
+	}
+	var peers []string
+	for _, name := range names {
+		if !strings.HasPrefix(name, ":") {
+			continue
+		}
+		if _, skip := excluded[name]; skip {
+			continue
+		}
+		peers = append(peers, name)
+	}
+	return peers
+}
+
+func TestBus_StatusStreamIgnoresSpoofedUnicastSignals(t *testing.T) {
+	if privateBusAddress == "" {
+		t.Skip("dbus-daemon is not available")
+	}
+	status, _ := startFakeServices(t)
+
+	attacker, err := dbus.Connect(privateBusAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer attacker.Close()
+
+	activation := &testActivation{activated: make(chan struct{}, 4)}
+	action := &testAction{requests: make(chan a11y.ActionRequest, 4)}
+	deactivation := &testDeactivation{deactivated: make(chan struct{}, 4)}
+	adapter := NewAdapter(activation, action, deactivation)
+	defer adapter.Release()
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "initial activation")
+
+	targets := peerUniqueNames(t, attacker, attacker.Names()[0], status.conn.Names()[0])
+	if len(targets) == 0 {
+		t.Fatal("no adapter bus connection found on private bus")
+	}
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, "/org/freedesktop/DBus", busDriverName, "NameOwnerChanged", statusService, status.conn.Names()[0], "")
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(false)}, []string{})
+	}
+	select {
+	case <-deactivation.deactivated:
+		t.Fatal("spoofed unicast signal deactivated the adapter")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := status.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "authentic deactivation")
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(true)}, []string{})
+	}
+	select {
+	case <-activation.activated:
+		t.Fatal("spoofed unicast PropertiesChanged activated the adapter")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	if err := status.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "authentic activation after spoof")
+
+	if err := status.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "deactivation on org.a11y.Bus disconnect")
+
+	for _, target := range targets {
+		sendUnicastSignal(t, attacker, target, statusPath, propertiesInterface, "PropertiesChanged", statusInterface, map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(true)}, []string{})
+	}
+	select {
+	case <-activation.activated:
+		t.Fatal("spoofed unicast PropertiesChanged activated the adapter while org.a11y.Bus had no owner")
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	restarted, _ := startFakeServices(t)
+	if err := restarted.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "activation after org.a11y.Bus restart")
+
+	if err := restarted.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "final deactivation")
+}

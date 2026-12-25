@@ -268,19 +268,23 @@ func (e BackgroundExecutor) SpawnRealtimeAt[T any](location Location, body func(
 	tx, rx := Chan[*Runnable](1)
 	e.scheduler.SpawnRealtime(func() {
 		defer closeRunQueue(rx)
+		defer tx.Close()
 		for {
 			runnable, ok := rx.RecvBlocking()
 			if !ok {
 				return
 			}
 			h := runnable.h
-			if !runIsolated(runnable, "<unnamed>") || h.finished() {
+			if !runIsolated(runnable, "<unnamed>") {
 				return
+			}
+			if h.isTerminal() {
+				tx.Close()
 			}
 		}
 	})
 	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, recoverBackgroundPanic(body), func(runnable *Runnable) {
-		if tx.TrySend(runnable) != nil {
+		if tx.trySendIfOpen(runnable) != nil {
 			runnable.Close()
 		}
 	})
@@ -430,6 +434,7 @@ type taskCleanup struct {
 // Task is the handle to work running on an executor. Await yields the body's output and error.
 // Cancel is the handle's drop: the work stops at its next park. Detach lets it run to completion.
 type Task[T any] struct {
+	mu         sync.Mutex
 	kind       taskKind
 	ready      Result[T]
 	spawned    *AsyncTask[Result[T]]
@@ -468,6 +473,12 @@ func (t *Task[T]) cleanupTarget() taskCancelable {
 }
 
 func (t *Task[T]) registerCleanup() {
+	t.mu.Lock()
+	t.registerCleanupLocked()
+	t.mu.Unlock()
+}
+
+func (t *Task[T]) registerCleanupLocked() {
 	t.cleanup.Stop()
 	t.cleanup = runtime.Cleanup{}
 	target := t.cleanupTarget()
@@ -482,6 +493,12 @@ func (t *Task[T]) registerCleanup() {
 }
 
 func (t *Task[T]) stopCleanup() {
+	t.mu.Lock()
+	t.stopCleanupLocked()
+	t.mu.Unlock()
+}
+
+func (t *Task[T]) stopCleanupLocked() {
 	t.cleanup.Stop()
 	t.cleanup = runtime.Cleanup{}
 }
@@ -491,8 +508,10 @@ func (t *Task[T]) withLeakSink(sink weak.Pointer[LeakSink]) *Task[T] {
 		return nil
 	}
 	if sink != (weak.Pointer[LeakSink]{}) {
+		t.mu.Lock()
 		t.leakSink = sink
-		t.registerCleanup()
+		t.registerCleanupLocked()
+		t.mu.Unlock()
 	}
 	return t
 }
@@ -543,13 +562,17 @@ func TaskFromAsyncTask[T any](task *AsyncTask[Result[T]]) *Task[T] {
 func TaskAnyDowncast[T any](task *Task[any]) *Task[T] {
 	var sink weak.Pointer[LeakSink]
 	var loc Location
+	var needsCleanup bool
 	if task != nil {
-		task.stopCleanup()
+		task.mu.Lock()
+		task.stopCleanupLocked()
 		sink = task.leakSink
 		loc = task.location
+		needsCleanup = task.needsCleanup()
+		task.mu.Unlock()
 	}
 	t := &Task[T]{kind: taskKindDowncast, inner: task, leakSink: sink, location: loc}
-	if task != nil && task.needsCleanup() {
+	if needsCleanup {
 		t.registerCleanup()
 	}
 	return t
@@ -557,15 +580,21 @@ func TaskAnyDowncast[T any](task *Task[any]) *Task[T] {
 
 // IsReady reports whether awaiting the task would complete without parking.
 func (t *Task[T]) IsReady() bool {
-	switch t.kind {
+	t.mu.Lock()
+	kind := t.kind
+	spawned := t.spawned
+	inner := t.inner
+	rendezvous := t.rendezvous
+	t.mu.Unlock()
+	switch kind {
 	case taskKindReady:
 		return true
 	case taskKindSpawned:
-		return t.spawned.IsFinished()
+		return spawned.IsFinished()
 	case taskKindDowncast:
-		return t.inner.IsReady()
+		return inner.IsReady()
 	case taskKindRendezvous:
-		return t.rendezvous.isReady()
+		return rendezvous.isReady()
 	default:
 		return false
 	}
@@ -574,38 +603,48 @@ func (t *Task[T]) IsReady() bool {
 // Detach lets the task run to completion in the background. It is a no-op on a task that was
 // already awaited, canceled or detached.
 func (t *Task[T]) Detach() {
+	t.mu.Lock()
 	kind := t.kind
+	spawned := t.spawned
+	inner := t.inner
+	rendezvous := t.rendezvous
 	t.kind = taskKindConsumed
-	t.stopCleanup()
+	t.stopCleanupLocked()
+	t.clearLocked()
+	t.mu.Unlock()
 	switch kind {
 	case taskKindSpawned:
-		t.spawned.Detach()
+		spawned.Detach()
 	case taskKindDowncast:
-		t.inner.Detach()
+		inner.Detach()
 	case taskKindRendezvous:
-		t.rendezvous.detach()
+		rendezvous.detach()
 	}
-	t.clear()
 }
 
 // Cancel drops the task: running work stops at its next park and never resumes. It is a no-op
 // on a task that was already awaited, canceled or detached.
 func (t *Task[T]) Cancel() {
+	t.mu.Lock()
 	kind := t.kind
+	spawned := t.spawned
+	inner := t.inner
+	rendezvous := t.rendezvous
 	t.kind = taskKindConsumed
-	t.stopCleanup()
+	t.stopCleanupLocked()
+	t.clearLocked()
+	t.mu.Unlock()
 	switch kind {
 	case taskKindSpawned:
-		t.spawned.Cancel()
+		spawned.Cancel()
 	case taskKindDowncast:
-		t.inner.Cancel()
+		inner.Cancel()
 	case taskKindRendezvous:
-		t.rendezvous.drop()
+		rendezvous.drop()
 	}
-	t.clear()
 }
 
-func (t *Task[T]) clear() {
+func (t *Task[T]) clearLocked() {
 	t.ready = Result[T]{}
 	t.spawned = nil
 	t.inner = nil
@@ -617,13 +656,22 @@ func (t *Task[T]) clear() {
 // Fallible converts the task into one that reports cancellation as ErrCanceled instead of
 // panicking.
 func (t *Task[T]) Fallible() *FallibleTask[T] {
-	t.stopCleanup()
-	moved := *t
-	moved.cleanup = runtime.Cleanup{}
+	t.mu.Lock()
+	t.stopCleanupLocked()
+	moved := &Task[T]{
+		kind:       t.kind,
+		ready:      t.ready,
+		spawned:    t.spawned,
+		inner:      t.inner,
+		rendezvous: t.rendezvous,
+		leakSink:   t.leakSink,
+		location:   t.location,
+	}
 	t.kind = taskKindConsumed
-	t.clear()
+	t.clearLocked()
+	t.mu.Unlock()
 	moved.registerCleanup()
-	return &FallibleTask[T]{task: &moved}
+	return &FallibleTask[T]{task: moved}
 }
 
 // Poll resolves to the task's output. It panics if the task was closed without output.
@@ -637,55 +685,115 @@ func (t *Task[T]) Poll(cx *Context) (Result[T], bool) {
 
 func (t *Task[T]) poll(cx *Context) (r Result[T], some bool, ready bool) {
 	for {
-		switch t.kind {
-		case taskKindReady:
-			r = t.ready
+		t.mu.Lock()
+		kind := t.kind
+		readyVal := t.ready
+		spawned := t.spawned
+		inner := t.inner
+		rendezvous := t.rendezvous
+		if kind == taskKindReady {
 			t.kind = taskKindConsumed
-			t.stopCleanup()
-			t.clear()
-			return r, true, true
+			t.stopCleanupLocked()
+			t.clearLocked()
+			t.mu.Unlock()
+			return readyVal, true, true
+		}
+		t.mu.Unlock()
+
+		switch kind {
 		case taskKindSpawned:
-			r, some, ready = t.spawned.pollTask(cx)
+			r, some, ready = spawned.pollTask(cx)
 			if ready {
-				t.kind = taskKindConsumed
-				t.stopCleanup()
-				t.clear()
+				t.mu.Lock()
+				if t.kind == taskKindSpawned && t.spawned == spawned {
+					t.kind = taskKindConsumed
+					t.stopCleanupLocked()
+					t.clearLocked()
+				}
+				t.mu.Unlock()
 			}
 			return r, some, ready
 		case taskKindDowncast:
-			inner, innerSome, innerReady := t.inner.poll(cx)
+			innerRes, innerSome, innerReady := inner.poll(cx)
 			if !innerReady {
 				return r, false, false
 			}
-			t.kind = taskKindConsumed
-			t.stopCleanup()
-			t.clear()
+			t.mu.Lock()
+			if t.kind == taskKindDowncast && t.inner == inner {
+				t.kind = taskKindConsumed
+				t.stopCleanupLocked()
+				t.clearLocked()
+			}
+			t.mu.Unlock()
 			if !innerSome {
 				return r, false, true
 			}
-			v, ok := inner.Value.(T)
-			if !ok && inner.Value != nil {
+			v, ok := innerRes.Value.(T)
+			if !ok && innerRes.Value != nil {
 				panic("Task::poll: downcast type mismatch")
 			}
-			return Result[T]{Value: v, Err: inner.Err}, true, true
+			return Result[T]{Value: v, Err: innerRes.Err}, true, true
 		case taskKindRendezvous:
-			delivered, ok := t.rendezvous.pollTake(cx)
+			delivered, ok := rendezvous.pollTake(cx)
 			if !ok {
 				return r, false, false
 			}
-			oldSink := t.leakSink
-			t.stopCleanup()
-			delivered.stopCleanup()
-			*t = *delivered
-			t.cleanup = runtime.Cleanup{}
-			if t.leakSink == (weak.Pointer[LeakSink]{}) {
-				t.leakSink = oldSink
+			if delivered == nil {
+				t.mu.Lock()
+				if t.kind == taskKindRendezvous && t.rendezvous == rendezvous {
+					t.kind = taskKindConsumed
+					t.stopCleanupLocked()
+					t.clearLocked()
+				}
+				t.mu.Unlock()
+				return r, false, true
 			}
+			delivered.mu.Lock()
+			delivered.stopCleanupLocked()
+			dkind := delivered.kind
+			dready := delivered.ready
+			dspawned := delivered.spawned
+			dinner := delivered.inner
+			drendezvous := delivered.rendezvous
+			dleakSink := delivered.leakSink
+			dlocation := delivered.location
 			delivered.kind = taskKindConsumed
-			delivered.clear()
-			t.registerCleanup()
+			delivered.clearLocked()
+			delivered.mu.Unlock()
+
+			t.mu.Lock()
+			if t.kind == taskKindRendezvous && t.rendezvous == rendezvous {
+				oldSink := t.leakSink
+				oldLoc := t.location
+				t.stopCleanupLocked()
+				t.kind = dkind
+				t.ready = dready
+				t.spawned = dspawned
+				t.inner = dinner
+				t.rendezvous = drendezvous
+				t.leakSink = dleakSink
+				if t.leakSink == (weak.Pointer[LeakSink]{}) {
+					t.leakSink = oldSink
+				}
+				t.location = dlocation
+				if t.location == (Location{}) {
+					t.location = oldLoc
+				}
+				t.registerCleanupLocked()
+				t.mu.Unlock()
+				continue
+			}
+			t.mu.Unlock()
+			(&Task[T]{
+				kind:       dkind,
+				ready:      dready,
+				spawned:    dspawned,
+				inner:      dinner,
+				rendezvous: drendezvous,
+			}).Cancel()
+			return r, false, true
 		default:
-			panic("Task polled after completion")
+			return r, false, true
 		}
 	}
 }
@@ -790,15 +898,19 @@ func (r *rendezvousShared[T]) pollTake(cx *Context) (*Task[T], bool) {
 	default:
 		r.mu.Unlock()
 		clone.Drop()
-		panic("a rendezvous task was polled after its receiver was consumed")
+		return nil, true
 	}
 }
 
 func (r *rendezvousShared[T]) isReady() bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	var task *Task[T]
 	if r.state == rendezvousDelivered {
-		return r.task.IsReady()
+		task = r.task
+	}
+	r.mu.Unlock()
+	if task != nil {
+		return task.IsReady()
 	}
 	return false
 }
@@ -819,7 +931,6 @@ func (r *rendezvousShared[T]) detach() {
 	default:
 		r.state = prev
 		r.mu.Unlock()
-		panic("a rendezvous task was detached after its receiver was consumed")
 	}
 }
 

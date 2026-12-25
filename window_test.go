@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -3277,5 +3278,134 @@ func TestWindow_UpdateImageAndAppUpdateImage(t *testing.T) {
 				t.Fatalf("currentWindow frame 0 tile after App.UpdateImage = %v, old = %v", got0Resized, tile0)
 			}
 		}))
+	})
+}
+
+func TestElementIDInterner_WeakCleanup(t *testing.T) {
+	id := ElementIDName("weak-cleanup-live-id")
+	a := internElementID(id)
+	b := internElementID(id)
+	if a != b {
+		t.Fatal("internElementID returned different pointers for live ElementID")
+	}
+	runtime.KeepAlive(a)
+
+	ephemeralKey := ElementIDName("weak-cleanup-ephemeral-id-98765")
+	func() {
+		p := internElementID(ephemeralKey)
+		if p == nil {
+			t.Fatal("internElementID returned nil")
+		}
+	}()
+	for range 10 {
+		runtime.GC()
+		elementIDInterner.mu.Lock()
+		_, exists := elementIDInterner.ids[ephemeralKey]
+		elementIDInterner.mu.Unlock()
+		if !exists {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("ephemeral elementIDInterner entry was not reclaimed after GC")
+}
+
+func TestWindow_DropReleasesInspectorPendingInputLongPressAndResizeWaiters(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		window := windowTestAddEmpty(cx)
+		platformWindow := cx.testWindow(window.AnyWindowHandle)
+
+		var (
+			winPtr        *Window
+			weakInspector WeakEntity[Inspector]
+			waiter        *resizeWaiter
+			resizeCalled  bool
+		)
+		windowTestMust(window.Update(cx, func(_ *windowTestEmptyView, w *Window, cx *Context[windowTestEmptyView]) {
+			winPtr = w
+			w.ToggleInspector(cx.App)
+			inspector, ok := w.inspector.Get()
+			if !ok {
+				t.Fatal("inspector not created")
+			}
+			weakInspector = inspector.Downgrade()
+
+			timeout := w.newPendingInputTimeout(time.Second, cx.App)
+			w.pendingInput = &pendingInput{timeout: &timeout}
+
+			w.ResizeThen(NewSize(Px(10), Px(10)), cx.App, func(_ Size[Pixels], _ *Window, _ *App) {
+				resizeCalled = true
+			})
+			if len(w.resizeWaiters) != 1 {
+				t.Fatalf("resizeWaiters = %d, want 1", len(w.resizeWaiters))
+			}
+			waiter = w.resizeWaiters[0]
+		}))
+
+		windowTestDispatchTouch(window, cx, TouchID(1), TouchPhaseStarted, 0.)
+		windowTestMust(window.Update(cx, func(_ *windowTestEmptyView, w *Window, _ *Context[windowTestEmptyView]) {
+			if w.longPressTimer == nil {
+				t.Fatal("expected active longPressTimer")
+			}
+		}))
+
+		platformWindow.SimulateClose()
+		cx.RunUntilParked()
+
+		if winPtr.inspector.IsSome() {
+			t.Fatal("expected inspector to be cleared on drop")
+		}
+		if _, ok := weakInspector.Upgrade(); ok {
+			t.Fatal("expected inspector entity to be released on drop")
+		}
+		if winPtr.pendingInput != nil {
+			t.Fatal("expected pendingInput to be cleared on drop")
+		}
+		if winPtr.longPressTimer != nil {
+			t.Fatal("expected longPressTimer to be cleared on drop")
+		}
+		if len(winPtr.resizeWaiters) != 0 {
+			t.Fatalf("expected resizeWaiters to be cleared, got %d", len(winPtr.resizeWaiters))
+		}
+		if !waiter.done {
+			t.Fatal("expected resizeWaiter.done to be true after drop")
+		}
+
+		tc.Cx().Executor().AdvanceClock(ResizeTimeout + time.Second)
+		cx.RunUntilParked()
+		if resizeCalled {
+			t.Fatal("resize waiter callback ran after window drop")
+		}
+
+		pausedWindow := windowTestAddEmpty(cx)
+		pausedPlatform := cx.testWindow(pausedWindow.AnyWindowHandle)
+		var (
+			pausedWinPtr *Window
+			owner        Entity[struct{}]
+		)
+		windowTestMust(pausedWindow.Update(cx, func(_ *windowTestEmptyView, w *Window, cx *Context[windowTestEmptyView]) {
+			pausedWinPtr = w
+			owner = cx.App.New(func(*Context[struct{}]) *struct{} { return &struct{}{} })
+			sub := cx.App.ObserveRelease(owner, func(*struct{}, *App) {})
+			timeout := &pendingInputTimeout{
+				duration:  time.Second,
+				remaining: time.Second,
+				state: pendingInputTimeoutPaused{
+					pause: pendingInputTimeoutPause{
+						ownerID:             owner.EntityID(),
+						releaseSubscription: sub,
+					},
+				},
+			}
+			w.pendingInput = &pendingInput{timeout: timeout}
+		}))
+		defer owner.Release()
+
+		pausedPlatform.SimulateClose()
+		cx.RunUntilParked()
+		if pausedWinPtr.pendingInput != nil {
+			t.Fatal("expected paused pendingInput to be cleared on drop")
+		}
 	})
 }

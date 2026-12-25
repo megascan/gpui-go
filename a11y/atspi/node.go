@@ -611,14 +611,14 @@ func (w nodeWrapper) currentValue() (float64, bool) {
 	return w.node.NumericValue()
 }
 
-func (w nodeWrapper) notifyChanges(windowBounds *WindowBounds, adapter *Adapter, old nodeWrapper) {
-	w.notifyStateChanges(adapter, old)
-	w.notifyPropertyChanges(adapter, old)
-	w.notifyBoundsChanges(windowBounds, adapter, old)
-	w.notifyChildrenChanges(adapter, old)
+func (w nodeWrapper) notifyChanges(windowBounds *WindowBounds, emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
+	w.notifyStateChanges(emit, old)
+	w.notifyPropertyChanges(emit, old)
+	w.notifyBoundsChanges(windowBounds, emit, old)
+	w.notifyChildrenChanges(emit, old)
 }
 
-func (w nodeWrapper) notifyStateChanges(adapter *Adapter, old nodeWrapper) {
+func (w nodeWrapper) notifyStateChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	oldState := old.state(true)
 	newState := w.state(true)
 	changedStates := oldState.Xor(newState)
@@ -626,43 +626,43 @@ func (w nodeWrapper) notifyStateChanges(adapter *Adapter, old nodeWrapper) {
 		if state == StateFocused {
 			continue
 		}
-		adapter.emitObjectEvent(w.id(), ObjectEventStateChanged{State: state, Value: newState.Contains(state)})
+		emit(w.id(), ObjectEventStateChanged{State: state, Value: newState.Contains(state)})
 	}
 }
 
-func (w nodeWrapper) notifyPropertyChanges(adapter *Adapter, old nodeWrapper) {
+func (w nodeWrapper) notifyPropertyChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	name, hasName := w.name()
 	oldName, oldHasName := old.name()
 	if name != oldName || hasName != oldHasName {
-		adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyName(name)})
 		if live := w.live(); live != PolitenessNone {
-			adapter.emitObjectEvent(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
+			emit(w.id(), ObjectEventAnnouncement{Message: name, Politeness: live})
 		}
 	}
 	description, hasDescription := w.description()
 	oldDescription, oldHasDescription := old.description()
 	if description != oldDescription || hasDescription != oldHasDescription {
-		adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyDescription(description)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyDescription(description)})
 	}
 	parentID, hasParent := w.parentID()
 	oldParentID, oldHasParent := old.parentID()
 	if parentID != oldParentID || hasParent != oldHasParent {
-		adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyParent(filteredParentOrRoot(w.node))})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyParent(filteredParentOrRoot(w.node))})
 	}
 	if role := w.role(); role != old.role() {
-		adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyRole(role)})
+		emit(w.id(), ObjectEventPropertyChanged{Property: PropertyRole(role)})
 	}
 	if value, ok := w.currentValue(); ok {
 		if oldValue, oldOK := old.currentValue(); !oldOK || value != oldValue {
-			adapter.emitObjectEvent(w.id(), ObjectEventPropertyChanged{Property: PropertyValue(value)})
+			emit(w.id(), ObjectEventPropertyChanged{Property: PropertyValue(value)})
 		}
 	}
 }
 
-func (w nodeWrapper) notifyBoundsChanges(windowBounds *WindowBounds, adapter *Adapter, old nodeWrapper) {
+func (w nodeWrapper) notifyBoundsChanges(windowBounds *WindowBounds, emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	if w.rawBoundsAndTransform() != old.rawBoundsAndTransform() {
 		if extents, ok := w.extents(windowBounds, CoordTypeWindow); ok {
-			adapter.emitObjectEvent(w.id(), ObjectEventBoundsChanged{Rect: RectFromAccessKit(extents)})
+			emit(w.id(), ObjectEventBoundsChanged{Rect: RectFromAccessKit(extents)})
 		}
 	}
 }
@@ -676,17 +676,17 @@ func containsID(ids []consumer.NodeID, id consumer.NodeID) bool {
 	return false
 }
 
-func (w nodeWrapper) notifyChildrenChanges(adapter *Adapter, old nodeWrapper) {
+func (w nodeWrapper) notifyChildrenChanges(emit func(consumer.NodeID, ObjectEvent), old nodeWrapper) {
 	oldFilteredChildren := old.filteredChildIDs()
 	newFilteredChildren := w.filteredChildIDs()
 	for index, child := range newFilteredChildren {
 		if !containsID(oldFilteredChildren, child) {
-			adapter.emitObjectEvent(w.id(), ObjectEventChildAdded{Index: index, Child: child})
+			emit(w.id(), ObjectEventChildAdded{Index: index, Child: child})
 		}
 	}
 	for _, child := range oldFilteredChildren {
 		if !containsID(newFilteredChildren, child) {
-			adapter.emitObjectEvent(w.id(), ObjectEventChildRemoved{Child: child})
+			emit(w.id(), ObjectEventChildRemoved{Child: child})
 		}
 	}
 }
@@ -945,10 +945,7 @@ func (p PlatformNode) MapChildren[I any](f func(consumer.NodeID) I) ([]I, error)
 	})
 }
 
-func indexInParentOf(node *consumer.Node, context *Context, adapterID int) (int32, error) {
-	if _, ok := node.FilteredParent(filter); ok {
-		return toI32(precedingFilteredSiblingCount(node), ErrorIndexOutOfRange)
-	}
+func adapterIndexInAppContext(context *Context, adapterID int) (int32, error) {
 	appContext, done := context.readAppContext()
 	index, ok := appContext.adapterIndex(adapterID)
 	done()
@@ -960,25 +957,70 @@ func indexInParentOf(node *consumer.Node, context *Context, adapterID int) (int3
 
 // IndexInParent returns the index among the filtered siblings, or among the application's adapters for a root.
 func (p PlatformNode) IndexInParent() (int32, error) {
-	return resolveWithContext(p, func(node *consumer.Node, _ *consumer.Tree, context *Context) (int32, error) {
-		return indexInParentOf(node, context, p.adapterID)
-	})
+	context, err := p.upgradeContext()
+	if err != nil {
+		return 0, err
+	}
+	index, hasParent, err := func() (int32, bool, error) {
+		tree, done := context.readTree()
+		defer done()
+		node, ok := tree.State().NodeByID(p.id)
+		if !ok {
+			return 0, false, ErrorDefunct
+		}
+		if _, ok := node.FilteredParent(filter); ok {
+			idx, err := toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
+			return idx, true, err
+		}
+		return 0, false, nil
+	}()
+	if err != nil || hasParent {
+		return index, err
+	}
+	return adapterIndexInAppContext(context, p.adapterID)
 }
 
 // CacheNode returns the node's AT-SPI cache entry.
 func (p PlatformNode) CacheNode() (CacheNode, error) {
-	return resolveWithContext(p, func(node *consumer.Node, tree *consumer.Tree, context *Context) (CacheNode, error) {
-		indexInParent, err := indexInParentOf(node, context, p.adapterID)
-		if err != nil {
-			return CacheNode{}, err
+	context, err := p.upgradeContext()
+	if err != nil {
+		return CacheNode{}, err
+	}
+	cacheNode, needsAdapterIndex, err := func() (CacheNode, bool, error) {
+		tree, done := context.readTree()
+		defer done()
+		node, ok := tree.State().NodeByID(p.id)
+		if !ok {
+			return CacheNode{}, false, ErrorDefunct
 		}
-		childCount, err := toI32(filteredChildCount(node), ErrorTooManyChildren)
+		var indexInParent int32
+		needsAdapterIndex := true
+		if _, ok := node.FilteredParent(filter); ok {
+			var err error
+			indexInParent, err = toI32(precedingFilteredSiblingCount(&node), ErrorIndexOutOfRange)
+			if err != nil {
+				return CacheNode{}, false, err
+			}
+			needsAdapterIndex = false
+		}
+		childCount, err := toI32(filteredChildCount(&node), ErrorTooManyChildren)
 		if err != nil {
-			return CacheNode{}, err
+			return CacheNode{}, false, err
 		}
 		_, focused := tree.State().FocusID()
-		return nodeWrapper{node}.cacheNode(p.adapterID, indexInParent, childCount, focused), nil
-	})
+		return nodeWrapper{&node}.cacheNode(p.adapterID, indexInParent, childCount, focused), needsAdapterIndex, nil
+	}()
+	if err != nil {
+		return CacheNode{}, err
+	}
+	if needsAdapterIndex {
+		indexInParent, err := adapterIndexInAppContext(context, p.adapterID)
+		if err != nil {
+			return CacheNode{}, err
+		}
+		cacheNode.IndexInParent = indexInParent
+	}
+	return cacheNode, nil
 }
 
 // RelationSet returns the node's relations, mapping each related node through f.
@@ -1805,19 +1847,33 @@ func (r PlatformRoot) State() StateSet {
 	return StateSetEmpty()
 }
 
-// ChildAtIndex returns the root node of the adapter at index.
-func (r PlatformRoot) ChildAtIndex(index int) (PlatformNode, bool, error) {
+func (r PlatformRoot) adapterAt(index int) (adapterEntry, bool, error) {
 	type result struct {
-		node PlatformNode
-		ok   bool
+		entry adapterEntry
+		ok    bool
 	}
 	res, err := resolveAppContext(r, func(c *AppContext) (result, error) {
 		if index < 0 || index >= len(c.adapters) {
 			return result{}, nil
 		}
-		return result{platformNodeFromAdapterRoot(c.adapters[index]), true}, nil
+		return result{entry: c.adapters[index], ok: true}, nil
 	})
-	return res.node, res.ok, err
+	return res.entry, res.ok, err
+}
+
+func (r PlatformRoot) snapshotAdapters() ([]adapterEntry, error) {
+	return resolveAppContext(r, func(c *AppContext) ([]adapterEntry, error) {
+		return append([]adapterEntry(nil), c.adapters...), nil
+	})
+}
+
+// ChildAtIndex returns the root node of the adapter at index.
+func (r PlatformRoot) ChildAtIndex(index int) (PlatformNode, bool, error) {
+	entry, ok, err := r.adapterAt(index)
+	if err != nil || !ok {
+		return PlatformNode{}, false, err
+	}
+	return platformNodeFromAdapterRoot(entry), true, nil
 }
 
 func adapterRootID(entry adapterEntry) consumer.NodeID {
@@ -1834,40 +1890,37 @@ type AdapterRoot struct {
 
 // ChildIDAtIndex returns the adapter ID and root node ID at index.
 func (r PlatformRoot) ChildIDAtIndex(index int) (AdapterRoot, bool, error) {
-	type result struct {
-		root AdapterRoot
-		ok   bool
+	entry, ok, err := r.adapterAt(index)
+	if err != nil || !ok {
+		return AdapterRoot{}, false, err
 	}
-	res, err := resolveAppContext(r, func(c *AppContext) (result, error) {
-		if index < 0 || index >= len(c.adapters) {
-			return result{}, nil
-		}
-		entry := c.adapters[index]
-		return result{AdapterRoot{entry.id, adapterRootID(entry)}, true}, nil
-	})
-	return res.root, res.ok, err
+	return AdapterRoot{entry.id, adapterRootID(entry)}, true, nil
 }
 
 // MapChildren maps f over each adapter's root node.
 func (r PlatformRoot) MapChildren[I any](f func(PlatformNode) I) ([]I, error) {
-	return resolveAppContext(r, func(c *AppContext) ([]I, error) {
-		children := make([]I, 0, len(c.adapters))
-		for _, entry := range c.adapters {
-			children = append(children, f(platformNodeFromAdapterRoot(entry)))
-		}
-		return children, nil
-	})
+	entries, err := r.snapshotAdapters()
+	if err != nil {
+		return nil, err
+	}
+	children := make([]I, 0, len(entries))
+	for _, entry := range entries {
+		children = append(children, f(platformNodeFromAdapterRoot(entry)))
+	}
+	return children, nil
 }
 
 // MapChildIDs maps f over each adapter's ID and root node ID.
 func (r PlatformRoot) MapChildIDs[I any](f func(AdapterRoot) I) ([]I, error) {
-	return resolveAppContext(r, func(c *AppContext) ([]I, error) {
-		children := make([]I, 0, len(c.adapters))
-		for _, entry := range c.adapters {
-			children = append(children, f(AdapterRoot{entry.id, adapterRootID(entry)}))
-		}
-		return children, nil
-	})
+	entries, err := r.snapshotAdapters()
+	if err != nil {
+		return nil, err
+	}
+	children := make([]I, 0, len(entries))
+	for _, entry := range entries {
+		children = append(children, f(AdapterRoot{entry.id, adapterRootID(entry)}))
+	}
+	return children, nil
 }
 
 // ToolkitName returns the toolkit name.
@@ -1917,15 +1970,17 @@ func collectDescendants[I any](node consumer.Node, indexInParent, adapterID int,
 
 // MapDescendants maps f over every filtered node of every adapter, depth first, with its index in parent and child count.
 func (r PlatformRoot) MapDescendants[I any](f func(PlatformNode, int, int) I) ([]I, error) {
-	return resolveAppContext(r, func(c *AppContext) ([]I, error) {
-		var results []I
-		for adapterSlot, entry := range c.adapters {
-			tree, done := entry.context.readTree()
-			collectDescendants(tree.State().Root(), adapterSlot, entry.id, entry.context, f, &results)
-			done()
-		}
-		return results, nil
-	})
+	entries, err := r.snapshotAdapters()
+	if err != nil {
+		return nil, err
+	}
+	var results []I
+	for adapterSlot, entry := range entries {
+		tree, done := entry.context.readTree()
+		collectDescendants(tree.State().Root(), adapterSlot, entry.id, entry.context, f, &results)
+		done()
+	}
+	return results, nil
 }
 
 func collectDescendantCacheNodes[I any](node consumer.Node, indexInParent int32, adapterID int, windowFocused bool, f func(CacheNode) I, results *[]I) error {
@@ -1952,25 +2007,26 @@ func collectDescendantCacheNodes[I any](node consumer.Node, indexInParent int32,
 
 // MapDescendantCacheNodes maps f over the cache entry of every filtered node of every adapter, depth first.
 func (r PlatformRoot) MapDescendantCacheNodes[I any](f func(CacheNode) I) ([]I, error) {
-	return resolveAppContext(r, func(c *AppContext) ([]I, error) {
-		var results []I
-		for adapterSlot, entry := range c.adapters {
-			tree, done := entry.context.readTree()
-			state := tree.State()
-			indexInParent, err := toI32(adapterSlot, ErrorIndexOutOfRange)
-			if err != nil {
-				done()
-				return nil, err
-			}
-			_, windowFocused := state.FocusID()
-			err = collectDescendantCacheNodes(state.Root(), indexInParent, entry.id, windowFocused, f, &results)
-			done()
-			if err != nil {
-				return nil, err
-			}
+	entries, err := r.snapshotAdapters()
+	if err != nil {
+		return nil, err
+	}
+	var results []I
+	for adapterSlot, entry := range entries {
+		indexInParent, err := toI32(adapterSlot, ErrorIndexOutOfRange)
+		if err != nil {
+			return nil, err
 		}
-		return results, nil
-	})
+		tree, done := entry.context.readTree()
+		state := tree.State()
+		_, windowFocused := state.FocusID()
+		err = collectDescendantCacheNodes(state.Root(), indexInParent, entry.id, windowFocused, f, &results)
+		done()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return results, nil
 }
 
 // Equal reports whether r and other refer to the same application context.

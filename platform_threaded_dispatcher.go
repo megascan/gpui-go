@@ -60,9 +60,10 @@ func (c condvar) notifyAll() {
 }
 
 type idleTracker struct {
-	mu       sync.Mutex
-	inflight int
-	condvar  condvar
+	mu         sync.Mutex
+	inflight   int
+	generation uint64
+	condvar    condvar
 }
 
 func newIdleTracker() *idleTracker {
@@ -81,15 +82,22 @@ func (t *idleTracker) decrement() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.inflight--
-	if t.inflight == 0 {
-		t.condvar.notifyAll()
-	}
+	t.generation++
+	t.condvar.notifyAll()
 }
 
 func (t *idleTracker) notifyUnderLock() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.generation++
 	t.condvar.notifyAll()
+}
+
+func (t *idleTracker) currentGeneration() uint64 {
+	t.mu.Lock()
+	gen := t.generation
+	t.mu.Unlock()
+	return gen
 }
 
 type timerQueue struct {
@@ -306,6 +314,7 @@ func (d *ThreadedDispatcher) runUntilWithFrames(ready func() bool, dispatchFrame
 		panic("main tasks must run on the main thread")
 	}
 	for {
+		gen := d.idle.currentGeneration()
 		if ready() {
 			return
 		}
@@ -319,7 +328,7 @@ func (d *ThreadedDispatcher) runUntilWithFrames(ready func() bool, dispatchFrame
 		}
 
 		d.idle.mu.Lock()
-		if d.mainQueueHasWork() {
+		if d.idle.generation != gen || d.mainQueueHasWork() {
 			d.idle.mu.Unlock()
 			continue
 		}
@@ -407,12 +416,22 @@ func (d *ThreadedDispatcher) Dispatch(runnable RunnableVariant, priority Priorit
 	}
 }
 
+// PumpMainThread runs one ready main-thread runnable when called on the main thread while no App
+// is borrowed.
+func (d *ThreadedDispatcher) PumpMainThread() bool {
+	if !d.IsMainThread() || AppBorrowed() {
+		return false
+	}
+	return d.runOneMainTask()
+}
+
 // DispatchOnMainThread queues a runnable for the main goroutine.
 func (d *ThreadedDispatcher) DispatchOnMainThread(runnable RunnableVariant, priority Priority) {
 	if err := d.mainSender.Send(priority, runnable); err != nil {
 		return
 	}
 	d.idle.notifyUnderLock()
+	d.NotifyMainThreadWakers()
 }
 
 // DispatchAfter runs the runnable on the timer goroutine once duration elapsed.
