@@ -397,11 +397,22 @@ func (b *swashBitmap) decode(target []byte) bool {
 }
 
 func decodePng(data []byte, target []byte) (uint32, uint32, bool) {
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width < 0 || cfg.Height < 0 || uint64(cfg.Width) > math.MaxUint32 || uint64(cfg.Height) > math.MaxUint32 {
+	if len(data) < 24 || string(data[:8]) != "\x89PNG\r\n\x1a\n" || string(data[12:16]) != "IHDR" {
 		return 0, 0, false
 	}
-	need, ok := glyphImageBytes(uint32(cfg.Width), uint32(cfg.Height), 4)
+	ihdrLen, ok := u32At(data, 8)
+	if !ok || ihdrLen != 13 {
+		return 0, 0, false
+	}
+	w32, ok := u32At(data, 16)
+	if !ok {
+		return 0, 0, false
+	}
+	h32, ok := u32At(data, 20)
+	if !ok {
+		return 0, 0, false
+	}
+	need, ok := glyphImageBytes(w32, h32, 4)
 	if !ok || len(target) < need {
 		return 0, 0, false
 	}
@@ -411,12 +422,12 @@ func decodePng(data []byte, target []byte) (uint32, uint32, bool) {
 	}
 	r := img.Bounds()
 	w, h := r.Dx(), r.Dy()
-	if w != cfg.Width || h != cfg.Height {
+	if uint64(w) != uint64(w32) || uint64(h) != uint64(h32) {
 		return 0, 0, false
 	}
 	dst := &image.NRGBA{Pix: target[:w*h*4], Stride: w * 4, Rect: image.Rect(0, 0, w, h)}
 	draw.Draw(dst, dst.Rect, img, r.Min, draw.Src)
-	return uint32(w), uint32(h), true
+	return w32, h32, true
 }
 
 type swashLocation struct {
