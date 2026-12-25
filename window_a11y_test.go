@@ -467,9 +467,6 @@ func TestA11y_EndFrameZeroAllocsAfterWarmup(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			totalAllocs += after.Mallocs - before.Mallocs
 		}
-		// Constant O(1) allocations on the single root node: 3 from
-		// rootNode.SetChildren in popAny (batched children slice) + 1 from
-		// rootNode.Children() defensive clone in repairTreeUpdate.
 		if totalAllocs > 4*runs {
 			t.Fatalf("windowA11y.endFrame allocated %d times across %d runs after warmup (%.1f/run), want <= 4/run",
 				totalAllocs, runs, float64(totalAllocs)/float64(runs))
