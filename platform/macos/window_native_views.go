@@ -659,6 +659,13 @@ func sendEvent(this objc.ID, _ objc.SEL, event objc.ID) {
 			return
 		}
 	}
+	if eventType == appkit.NSEventTypeSystemDefined {
+		if mediaEvent := platformInputFromNative(event, gpui.None[gpui.Pixels]()); mediaEvent != nil {
+			passInputToGpui(windowState, mediaEvent)
+		}
+		objc.SendSuper[objc.ID](this, objc.Sel("sendEvent:"), event)
+		return
+	}
 	if eventType == appkit.NSEventTypeFlagsChanged {
 		objc.SendSuper[objc.ID](this, objc.Sel("sendEvent:"), event)
 		if modifiersChanged := modifiersChangedBesideView(windowState, this, event); modifiersChanged != nil {
