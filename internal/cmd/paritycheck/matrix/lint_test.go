@@ -186,6 +186,7 @@ func TestLint_LockOSThreadTestExemptions(t *testing.T) {
 		"platform/ios/integration_text_input_test.go": "//go:build ios || darwin\n\n" + lockTest,
 		"a11y/windows/mod_test.go":                    lockTest,
 		"a11y/windows/subclassed_test.go":             lockTest,
+		"internal/apple/objc/objc.go":                 "//go:build darwin || ios\n\n" + lockTest,
 		"internal/linux/wl/display.go":                "//go:build linux\n\n" + lockTest,
 		"platform/macos/system_notifications.go":      "//go:build darwin && !ios\n\n" + lockTest,
 		"examples/ios_ios/export.go":                  "//go:build ios && cgo\n\npackage main\n\nimport \"C\"\n",

@@ -74,6 +74,7 @@ var lintExemptions = map[lintExemptionKey]lintExemption{
 	{rule: "cgo", path: "render/wgpu"}:                                            {prefix: true, reason: "wgpu-native C bindings (DESIGN section 4)"},
 	{rule: "cgo", path: "internal/cmd/wlspike"}:                                   {prefix: true, reason: "Wayland spike tool (DESIGN section 4)"},
 	{rule: "cgo", path: "examples/ios_ios"}:                                       {prefix: true, reason: "cgo //export gpui_ios_main entry point for Xcode iOS wrapper"},
+	{rule: "lock-os-thread", path: "internal/apple/objc/objc.go"}:                 {reason: "pin OS thread across objc_autoreleasePoolPush and objc_autoreleasePoolPop"},
 	{rule: "lock-os-thread", path: "internal/linux/wl/display.go"}:                {reason: "pin OS thread around Wayland C call to read thread-local errno"},
 	{rule: "lock-os-thread", path: "platform/macos/system_notifications.go"}:      {reason: "pin notification worker goroutine to OS thread for Objective-C autorelease pool"},
 	{rule: "lock-os-thread", path: "platform/windows/dispatcher_test.go"}:         {reason: "Windows message-loop dispatcher tests require a pinned OS thread"},

@@ -441,7 +441,11 @@ func (t *dispatchTree) dispatchPath(target dispatchNodeID) []dispatchNodeID {
 }
 
 func (t *dispatchTree) focusPath(focusID FocusID) []FocusID {
-	var focusPath []FocusID
+	return t.focusPathInto(focusID, nil)
+}
+
+func (t *dispatchTree) focusPathInto(focusID FocusID, dst []FocusID) []FocusID {
+	focusPath := dst[:0]
 	currentNodeID := None[dispatchNodeID]()
 	if nodeID, ok := t.focusableNodeIDs[focusID]; ok {
 		currentNodeID = Some(nodeID)
