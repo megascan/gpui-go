@@ -65,15 +65,22 @@ func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorEl
 		noSoftWrap  bool
 		mask        rune
 		rawText     string
+		displayText string
 		placeholder string
 		caretW      gpui.Pixels
 	}
 	info, err := e.input.ReadWith(cx, func(t *TextInput, _ *gpui.App) layoutInfo {
+		raw := t.model.Text()
+		disp := ""
+		if t.multiline && raw != "" && t.mask != 0 {
+			disp, _ = t.cachedDisplay(raw)
+		}
 		return layoutInfo{
 			multiline:   t.multiline,
 			noSoftWrap:  t.noSoftWrap,
 			mask:        t.mask,
-			rawText:     t.model.Text(),
+			rawText:     raw,
+			displayText: disp,
 			placeholder: t.placeholder,
 			caretW:      t.caretWidth(),
 		}
@@ -95,7 +102,7 @@ func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorEl
 	if renderText == "" {
 		renderText = info.placeholder
 	} else if info.mask != 0 {
-		renderText, _ = buildDisplay(renderText, info.mask)
+		renderText = info.displayText
 	}
 	return window.RequestMeasuredLayout(style, func(knownDimensions gpui.SizeOf[gpui.Option[gpui.Pixels]], availableSpace gpui.SizeOf[gpui.AvailableSpace], window *gpui.Window, _ *gpui.App) gpui.Size[gpui.Pixels] {
 		width, hasW := knownDimensions.Width.Get()
@@ -257,6 +264,16 @@ func (t *TextInput) caretWidth() gpui.Pixels {
 	return gpui.Px(1.5)
 }
 
+func (t *TextInput) cachedDisplay(raw string) (string, displayMap) {
+	if t.mask == 0 {
+		return raw, displayMap{rawLen: len(raw), dispLen: len(raw)}
+	}
+	if t.hasLayout && t.displayMask == t.mask && t.lineText == raw {
+		return t.displayText, t.dmap
+	}
+	return buildDisplay(raw, t.mask)
+}
+
 func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, cx *gpui.App, snap *frameSnapshot) textPrepaint {
 	style := window.TextStyle()
 	textColor := style.Color
@@ -264,7 +281,7 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 		textColor = c
 	}
 	raw := t.model.Text()
-	display, dmap := buildDisplay(raw, t.mask)
+	display, dmap := t.cachedDisplay(raw)
 	renderText, color := display, textColor
 	if raw == "" {
 		renderText = t.placeholder
@@ -481,6 +498,8 @@ func (e *textElement) Paint(_ *gpui.GlobalElementID, _ *gpui.InspectorElementID,
 		t.wrappedLines = snap.wrappedLines
 		t.visLines = snap.visLines
 		t.dmap = snap.dmap
+		t.displayText = snap.displayText
+		t.displayMask = t.mask
 		t.lineText = snap.rawText
 		t.hasLayout = true
 		t.textBounds = bounds
