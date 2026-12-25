@@ -3,11 +3,9 @@ package gpui
 import (
 	"fmt"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"github.com/megascan/gpui-go/a11y"
 	"github.com/megascan/gpui-go/gpuiutil"
@@ -107,11 +105,18 @@ func (p *Parent[S]) ChildText(text string) S {
 	return p.Child(SharedString(text))
 }
 
+type globalElementIDNode struct {
+	parent *globalElementIDNode
+	id     ElementID
+	hash   pathHash
+	depth  uint32
+}
+
 // GlobalElementID is a globally unique identifier for an element, used to track state across
 // frames: the path of element ids from the window root with its hash computed once. Equality
-// compares the hash and then the full path; it is not comparable with ==.
+// compares the hash and then the full path; compare with Equal rather than ==.
 type GlobalElementID struct {
-	ids  []ElementID
+	tail *globalElementIDNode
 	hash pathHash
 }
 
@@ -134,16 +139,18 @@ func foldPathHash(ids []ElementID) pathHash {
 }
 
 func newGlobalElementID(ids []ElementID) GlobalElementID {
-	return globalElementIDWithHash(ids, foldPathHash(ids))
-}
-
-func globalElementIDWithHash(ids []ElementID, hash pathHash) GlobalElementID {
-	if gpuiutil.DebugAssertions {
-		if expected := foldPathHash(ids); hash != expected {
-			panic(fmt.Sprintf("assertion `left == right` failed\n  left: %d\n right: %d", hash, expected))
+	var tail *globalElementIDNode
+	hash := emptyPathHash
+	for i, id := range ids {
+		hash = hash.extend(id)
+		tail = &globalElementIDNode{
+			parent: tail,
+			id:     id,
+			hash:   hash,
+			depth:  uint32(i + 1),
 		}
 	}
-	return GlobalElementID{ids: slices.Clone(ids), hash: hash}
+	return GlobalElementID{tail: tail, hash: hash}
 }
 
 func (g *GlobalElementID) accesskitNodeID() a11y.NodeID {
@@ -152,12 +159,19 @@ func (g *GlobalElementID) accesskitNodeID() a11y.NodeID {
 
 // DefaultGlobalElementID returns the id of the empty path; it equals the zero value.
 func DefaultGlobalElementID() GlobalElementID {
-	return newGlobalElementID(nil)
+	return GlobalElementID{}
 }
 
 // IDs returns the path of element ids (upstream's Deref to [ElementId]); the slice is read-only.
 func (g GlobalElementID) IDs() []ElementID {
-	return g.ids
+	if g.tail == nil {
+		return nil
+	}
+	ids := make([]ElementID, g.tail.depth)
+	for node := g.tail; node != nil; node = node.parent {
+		ids[node.depth-1] = node.id
+	}
+	return ids
 }
 
 // Equal reports whether g and other are the same path.
@@ -165,10 +179,21 @@ func (g GlobalElementID) Equal(other GlobalElementID) bool {
 	if g.hash != other.hash {
 		return false
 	}
-	if len(g.ids) == len(other.ids) && (len(g.ids) == 0 || unsafe.SliceData(g.ids) == unsafe.SliceData(other.ids)) {
+	if g.tail == other.tail {
 		return true
 	}
-	return slices.Equal(g.ids, other.ids)
+	a, b := g.tail, other.tail
+	if a == nil || b == nil || a.depth != b.depth {
+		return false
+	}
+	for a != b {
+		if a.id != b.id {
+			return false
+		}
+		a = a.parent
+		b = b.parent
+	}
+	return true
 }
 
 // Hash feeds the precomputed path hash to h.
@@ -178,8 +203,9 @@ func (g GlobalElementID) Hash(h *FxHasher) {
 
 // String joins the ids of the path with ".".
 func (g GlobalElementID) String() string {
+	ids := g.IDs()
 	var b strings.Builder
-	for i, elementID := range g.ids {
+	for i, elementID := range ids {
 		if i > 0 {
 			b.WriteString(".")
 		}
@@ -248,8 +274,9 @@ type elementObject interface {
 // Drawable is a wrapper around an Element that allows it to be drawn in a window.
 type Drawable[RL, PP any] struct {
 	// Element is the drawn element.
-	Element Element[RL, PP]
-	phase   elementDrawPhase[RL, PP]
+	Element  Element[RL, PP]
+	globalID GlobalElementID
+	phase    elementDrawPhase[RL, PP]
 }
 
 type elementDrawPhaseKind uint8
@@ -266,12 +293,18 @@ type elementDrawPhase[RL, PP any] struct {
 	kind           elementDrawPhaseKind
 	layoutID       LayoutID
 	nodeID         dispatchNodeID
-	globalID       *GlobalElementID
 	inspectorID    *InspectorElementID
 	availableSpace SizeOf[AvailableSpace]
 	bounds         Bounds[Pixels]
 	requestLayout  RL
 	prepaint       PP
+}
+
+func (d *Drawable[RL, PP]) globalIDPtr() *GlobalElementID {
+	if d.globalID.tail == nil {
+		return nil
+	}
+	return &d.globalID
 }
 
 func newDrawable[RL, PP any](element Element[RL, PP]) *Drawable[RL, PP] {
@@ -295,8 +328,10 @@ func (d *Drawable[RL, PP]) requestLayout(window *Window, cx *App) LayoutID {
 
 	var globalID *GlobalElementID
 	if elementID, ok := d.Element.ElementID(); ok {
-		id := prepareElementID(elementID, window)
-		globalID = &id
+		d.globalID = prepareElementID(elementID, window)
+		globalID = &d.globalID
+	} else {
+		d.globalID = GlobalElementID{}
 	}
 
 	var inspectorID *InspectorElementID
@@ -316,7 +351,6 @@ func (d *Drawable[RL, PP]) requestLayout(window *Window, cx *App) LayoutID {
 	d.phase = elementDrawPhase[RL, PP]{
 		kind:          elementDrawPhaseRequestLayout,
 		layoutID:      layoutID,
-		globalID:      globalID,
 		inspectorID:   inspectorID,
 		requestLayout: requestLayout,
 	}
@@ -330,8 +364,8 @@ func debugAssertIDStack(globalID *GlobalElementID, window *Window) {
 	if globalID == nil {
 		panic("called `Option::unwrap()` on a `None` value")
 	}
-	if !slices.Equal(globalID.ids, window.elementIDStack.ids) {
-		panic(fmt.Sprintf("assertion `left == right` failed\n  left: %#v\n right: %#v", globalID.ids, window.elementIDStack.ids))
+	if !globalID.Equal(window.elementIDStack.globalID()) {
+		panic(fmt.Sprintf("assertion `left == right` failed\n  left: %#v\n right: %#v", globalID.IDs(), window.elementIDStack.globalID().IDs()))
 	}
 }
 
@@ -341,12 +375,22 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 		panic("must call request_layout before prepaint")
 	}
 	layoutID := phase.layoutID
-	globalID := phase.globalID
+	globalID := d.globalIDPtr()
 	inspectorID := phase.inspectorID
 	requestLayout := phase.requestLayout
 
 	if elementID, ok := d.Element.ElementID(); ok {
-		window.elementIDStack.push(elementID)
+		if globalID == nil {
+			if gpuiutil.DebugAssertions {
+				panic("called `Option::unwrap()` on a `None` value")
+			}
+			window.elementIDStack.push(elementID)
+		} else {
+			if gpuiutil.DebugAssertions && globalID.tail.id != elementID {
+				panic(fmt.Sprintf("assertion `left == right` failed\n  left: %#v\n right: %#v", globalID.tail.id, elementID))
+			}
+			window.elementIDStack.pushNode(globalID.tail)
+		}
 		debugAssertIDStack(globalID, window)
 	}
 
@@ -357,6 +401,8 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 	if a11yActive {
 		prevA11yElement = window.a11y.activeElement
 		window.a11y.activeElement = activeA11yElement{}
+	}
+	if a11yActive && !window.IsPresentationOnly() {
 		if globalID != nil {
 			if withA11y, ok := any(d.Element).(ElementA11y); ok {
 				if role, ok := withA11y.A11yRole(); ok {
@@ -382,11 +428,6 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 							rawBounds:    bounds,
 							hasTransform: hasTransform,
 							transform:    activeTransform,
-						}
-						if interactive, ok := any(d.Element).(InteractiveElement); ok {
-							if rels, ok := interactive.Interactivity().a11yPendingRelations(); ok {
-								window.a11y.nodes.recordPendingRelations(nodeID, rels)
-							}
 						}
 						if gpuiutil.DebugAssertions {
 							window.a11y.nodes.recordNodeInfo(nodeID, nodeDebugInfo{
@@ -436,7 +477,6 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 	d.phase = elementDrawPhase[RL, PP]{
 		kind:          elementDrawPhasePrepaint,
 		nodeID:        nodeID,
-		globalID:      globalID,
 		inspectorID:   inspectorID,
 		bounds:        bounds,
 		requestLayout: requestLayout,
@@ -452,10 +492,10 @@ func a11yViewTypeName(window *Window) Option[string] {
 }
 
 func lastElementIDDebug(globalID *GlobalElementID) Option[string] {
-	if len(globalID.ids) == 0 {
+	if globalID.tail == nil {
 		return None[string]()
 	}
-	return Some(fmt.Sprintf("%#v", globalID.ids[len(globalID.ids)-1]))
+	return Some(fmt.Sprintf("%#v", globalID.tail.id))
 }
 
 func (d *Drawable[RL, PP]) paint(window *Window, cx *App) (RL, PP) {
@@ -463,12 +503,22 @@ func (d *Drawable[RL, PP]) paint(window *Window, cx *App) (RL, PP) {
 	if phase.kind != elementDrawPhasePrepaint {
 		panic("must call prepaint before paint")
 	}
-	globalID := phase.globalID
+	globalID := d.globalIDPtr()
 	requestLayout := phase.requestLayout
 	prepaint := phase.prepaint
 
 	if elementID, ok := d.Element.ElementID(); ok {
-		window.elementIDStack.push(elementID)
+		if globalID == nil {
+			if gpuiutil.DebugAssertions {
+				panic("called `Option::unwrap()` on a `None` value")
+			}
+			window.elementIDStack.push(elementID)
+		} else {
+			if gpuiutil.DebugAssertions && globalID.tail.id != elementID {
+				panic(fmt.Sprintf("assertion `left == right` failed\n  left: %#v\n right: %#v", globalID.tail.id, elementID))
+			}
+			window.elementIDStack.pushNode(globalID.tail)
+		}
 		debugAssertIDStack(globalID, window)
 	}
 
@@ -505,7 +555,6 @@ func (d *Drawable[RL, PP]) layoutAsRoot(availableSpace SizeOf[AvailableSpace], w
 	d.phase = elementDrawPhase[RL, PP]{
 		kind:           elementDrawPhaseLayoutComputed,
 		layoutID:       layoutID,
-		globalID:       phase.globalID,
 		inspectorID:    phase.inspectorID,
 		availableSpace: availableSpace,
 		requestLayout:  phase.requestLayout,

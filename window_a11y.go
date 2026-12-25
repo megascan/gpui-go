@@ -158,9 +158,9 @@ func (a *windowA11y) applyActiveElementTransform(transform affine2, scale float3
 
 func (a *windowA11y) endFrame(frame frameDebugInfo) a11y.TreeUpdate {
 	update := a.nodes.finalize()
-	a.debug.capture(&update, a.nodes.focus, a.nodes.activeDescendant, a.windowTitle, frame)
+	a.nodes.allNodes = a.debug.capture(update, a.nodes.focus, a.nodes.activeDescendant, a.windowTitle, frame)
 	if gpuiutil.DebugAssertions {
-		a.debug.captureNodeInfo(a.nodes.nodeInfo)
+		a.nodes.nodeInfo = a.debug.captureNodeInfo(a.nodes.nodeInfo)
 	}
 	return update
 }
@@ -265,29 +265,35 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 
 type a11yPendingRelations struct {
 	nodeID       a11y.NodeID
-	labelledBy   []SharedString
 	describedBy  []SharedString
+	labelledBy   []SharedString
 	controls     []SharedString
+	owns         []SharedString
 	errorMessage Option[SharedString]
 }
 
+type a11yTooltipLink struct {
+	triggerNodeID a11y.NodeID
+	tooltipNodeID a11y.NodeID
+}
+
 type a11yNodeBuilder struct {
-	idsStack         []a11y.NodeID
-	nodesStack       []a11y.Node
-	allNodes         []a11y.NodeEntry
-	seenIDs          map[a11y.NodeID]struct{}
-	authorIDs        map[string]a11y.NodeID
-	pendingRelations []a11yPendingRelations
-	focus            Option[a11y.NodeID]
-	activeDescendant Option[a11y.NodeID]
-	nodeInfo         map[a11y.NodeID]nodeDebugInfo
+	idsStack            []a11y.NodeID
+	nodesStack          []a11y.Node
+	childrenStack       [][]a11y.NodeID
+	allNodes            []a11y.NodeEntry
+	seenIDs             map[a11y.NodeID]struct{}
+	focus               Option[a11y.NodeID]
+	activeDescendant    Option[a11y.NodeID]
+	nodeInfo            map[a11y.NodeID]nodeDebugInfo
+	pendingRelations    []a11yPendingRelations
+	pendingTooltipLinks []a11yTooltipLink
 }
 
 func newA11yNodeBuilder() a11yNodeBuilder {
 	return a11yNodeBuilder{
-		seenIDs:   make(map[a11y.NodeID]struct{}),
-		authorIDs: make(map[string]a11y.NodeID),
-		nodeInfo:  make(map[a11y.NodeID]nodeDebugInfo),
+		seenIDs:  make(map[a11y.NodeID]struct{}),
+		nodeInfo: make(map[a11y.NodeID]nodeDebugInfo),
 	}
 }
 
@@ -295,27 +301,15 @@ func (b *a11yNodeBuilder) recordNodeInfo(id a11y.NodeID, info nodeDebugInfo) {
 	b.nodeInfo[id] = info
 }
 
-func (b *a11yNodeBuilder) registerAuthorID(id a11y.NodeID, node *a11y.Node) {
-	authorID, ok := node.AuthorID()
-	if !ok || authorID == "" {
-		return
-	}
-	if b.authorIDs == nil {
-		b.authorIDs = make(map[string]a11y.NodeID)
-	}
-	if existing, dup := b.authorIDs[authorID]; dup {
-		if gpuiutil.DebugAssertions {
-			panic(fmt.Sprintf("Duplicate a11y author id %q (existing node %v, duplicate node %v)", authorID, existing, id))
-		}
-		slog.Warn(fmt.Sprintf("a11y: duplicate author id %q (existing node %v, duplicate node %v); keeping first", authorID, existing, id))
-		return
-	}
-	b.authorIDs[authorID] = id
+func (b *a11yNodeBuilder) recordPendingRelations(rel a11yPendingRelations) {
+	b.pendingRelations = append(b.pendingRelations, rel)
 }
 
-func (b *a11yNodeBuilder) recordPendingRelations(nodeID a11y.NodeID, rels a11yPendingRelations) {
-	rels.nodeID = nodeID
-	b.pendingRelations = append(b.pendingRelations, rels)
+func (b *a11yNodeBuilder) recordTooltipLink(triggerNodeID, tooltipNodeID a11y.NodeID) {
+	b.pendingTooltipLinks = append(b.pendingTooltipLinks, a11yTooltipLink{
+		triggerNodeID: triggerNodeID,
+		tooltipNodeID: tooltipNodeID,
+	})
 }
 
 func (b *a11yNodeBuilder) canPush(id a11y.NodeID) bool {
@@ -332,16 +326,31 @@ func (b *a11yNodeBuilder) canPush(id a11y.NodeID) bool {
 	return true
 }
 
+func (b *a11yNodeBuilder) pushChildrenFrame() {
+	n := len(b.childrenStack)
+	if n < cap(b.childrenStack) {
+		b.childrenStack = b.childrenStack[:n+1]
+		b.childrenStack[n] = b.childrenStack[n][:0]
+	} else {
+		b.childrenStack = append(b.childrenStack, nil)
+	}
+}
+
+func (b *a11yNodeBuilder) appendChildID(id a11y.NodeID) {
+	top := len(b.childrenStack) - 1
+	if top >= 0 {
+		b.childrenStack[top] = append(b.childrenStack[top], id)
+	}
+}
+
 func (b *a11yNodeBuilder) push(id a11y.NodeID, node a11y.Node) bool {
 	if !b.canPush(id) {
 		return false
 	}
-	b.registerAuthorID(id, &node)
-	if len(b.nodesStack) > 0 {
-		b.nodesStack[len(b.nodesStack)-1].PushChild(id)
-	}
+	b.appendChildID(id)
 	b.idsStack = append(b.idsStack, id)
 	b.nodesStack = append(b.nodesStack, node)
+	b.pushChildrenFrame()
 	return true
 }
 
@@ -349,10 +358,7 @@ func (b *a11yNodeBuilder) pushLeaf(id a11y.NodeID, node a11y.Node) bool {
 	if !b.canPush(id) {
 		return false
 	}
-	b.registerAuthorID(id, &node)
-	if len(b.nodesStack) > 0 {
-		b.nodesStack[len(b.nodesStack)-1].PushChild(id)
-	}
+	b.appendChildID(id)
 	b.allNodes = append(b.allNodes, a11y.NodeEntry{ID: id, Node: node})
 	return true
 }
@@ -392,28 +398,35 @@ func (b *a11yNodeBuilder) popAny() {
 	id := b.idsStack[len(b.idsStack)-1]
 	node := b.nodesStack[len(b.nodesStack)-1]
 	b.idsStack = b.idsStack[:len(b.idsStack)-1]
+	b.nodesStack[len(b.nodesStack)-1] = a11y.Node{}
 	b.nodesStack = b.nodesStack[:len(b.nodesStack)-1]
+	if top := len(b.childrenStack) - 1; top >= 0 {
+		children := b.childrenStack[top]
+		b.childrenStack = b.childrenStack[:top]
+		if len(children) > 0 {
+			node.SetChildren(children)
+		}
+	}
 	b.allNodes = append(b.allNodes, a11y.NodeEntry{ID: id, Node: node})
 }
 
 func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
+	clear(b.allNodes)
 	b.allNodes = b.allNodes[:0]
 	b.idsStack = b.idsStack[:0]
+	clear(b.nodesStack)
 	b.nodesStack = b.nodesStack[:0]
+	b.childrenStack = b.childrenStack[:0]
+	clear(b.pendingRelations)
+	b.pendingRelations = b.pendingRelations[:0]
+	b.pendingTooltipLinks = b.pendingTooltipLinks[:0]
 	if b.seenIDs == nil {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
 	clear(b.seenIDs)
-	if b.authorIDs == nil {
-		b.authorIDs = make(map[string]a11y.NodeID)
-	}
-	clear(b.authorIDs)
-	clear(b.pendingRelations)
-	b.pendingRelations = b.pendingRelations[:0]
 	if b.nodeInfo == nil {
 		b.nodeInfo = make(map[a11y.NodeID]nodeDebugInfo)
-	}
-	if gpuiutil.DebugAssertions {
+	} else if gpuiutil.DebugAssertions {
 		clear(b.nodeInfo)
 	}
 	rootNode := a11y.NewNode(a11y.RoleWindow)
@@ -422,6 +435,7 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 	}
 	b.idsStack = append(b.idsStack, rootNodeID)
 	b.nodesStack = append(b.nodesStack, rootNode)
+	b.pushChildrenFrame()
 	b.focus = None[a11y.NodeID]()
 	b.activeDescendant = None[a11y.NodeID]()
 }
@@ -486,7 +500,7 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		b.popAny()
 	}
 
-	b.resolvePendingRelations()
+	b.resolveRelations()
 
 	var focus a11y.NodeID
 	if id, ok := b.activeDescendant.Get(); ok {
@@ -510,19 +524,23 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 		TreeID: a11y.TreeIDRoot(),
 		Focus:  focus,
 	}
-	return repairTreeUpdate(update)
+	if b.seenIDs != nil && len(nodes) > 0 {
+		b.seenIDs[rootNodeID] = struct{}{}
+	}
+	return repairTreeUpdate(update, b.seenIDs)
 }
 
-func (b *a11yNodeBuilder) resolveAuthorIDs(sourceID a11y.NodeID, relation string, authorIDs []SharedString) []a11y.NodeID {
-	var resolved []a11y.NodeID
-	for _, authorID := range authorIDs {
+func resolveAuthorIDs(ids []SharedString, authorMap map[string]a11y.NodeID) []a11y.NodeID {
+	if len(ids) == 0 {
+		return nil
+	}
+	resolved := make([]a11y.NodeID, 0, len(ids))
+	for _, authorID := range ids {
 		if authorID == "" {
-			slog.Warn(fmt.Sprintf("a11y: node %v %s references empty author id", sourceID, relation))
 			continue
 		}
-		targetID, ok := b.authorIDs[string(authorID)]
-		if !ok {
-			slog.Warn(fmt.Sprintf("a11y: node %v %s references unknown author id %q", sourceID, relation, authorID))
+		targetID, ok := authorMap[string(authorID)]
+		if !ok || slices.Contains(resolved, targetID) {
 			continue
 		}
 		resolved = append(resolved, targetID)
@@ -530,80 +548,109 @@ func (b *a11yNodeBuilder) resolveAuthorIDs(sourceID a11y.NodeID, relation string
 	return resolved
 }
 
-func (b *a11yNodeBuilder) resolvePendingRelations() {
-	if len(b.pendingRelations) == 0 {
+func (b *a11yNodeBuilder) resolveRelations() {
+	if len(b.pendingRelations) == 0 && len(b.pendingTooltipLinks) == 0 {
 		return
 	}
-	nodeIndex := make(map[a11y.NodeID]int, len(b.allNodes))
-	for i, entry := range b.allNodes {
-		nodeIndex[entry.ID] = i
+
+	nodeIndexByID := make(map[a11y.NodeID]int, len(b.allNodes))
+	for idx, entry := range b.allNodes {
+		nodeIndexByID[entry.ID] = idx
 	}
-	for _, rel := range b.pendingRelations {
-		idx, ok := nodeIndex[rel.nodeID]
-		if !ok {
-			continue
+
+	if len(b.pendingRelations) > 0 {
+		authorIDToNodeID := make(map[string]a11y.NodeID)
+		for _, entry := range b.allNodes {
+			authorID, ok := entry.Node.AuthorID()
+			if !ok || authorID == "" {
+				continue
+			}
+			if existing, dup := authorIDToNodeID[authorID]; dup {
+				if existing != entry.ID {
+					slog.Warn(fmt.Sprintf("a11y: duplicate AccessibilityID %q in frame; keeping %v and ignoring %v", authorID, existing, entry.ID))
+				}
+				continue
+			}
+			authorIDToNodeID[authorID] = entry.ID
 		}
-		node := &b.allNodes[idx].Node
-		if len(rel.labelledBy) > 0 {
-			if resolved := b.resolveAuthorIDs(rel.nodeID, "aria-labelledby", rel.labelledBy); len(resolved) > 0 {
-				node.SetLabelledBy(resolved)
+
+		for _, rel := range b.pendingRelations {
+			idx, ok := nodeIndexByID[rel.nodeID]
+			if !ok {
+				continue
+			}
+			node := &b.allNodes[idx].Node
+			if ids := resolveAuthorIDs(rel.describedBy, authorIDToNodeID); len(ids) > 0 {
+				node.SetDescribedBy(ids)
+			}
+			if ids := resolveAuthorIDs(rel.labelledBy, authorIDToNodeID); len(ids) > 0 {
+				node.SetLabelledBy(ids)
+			}
+			if ids := resolveAuthorIDs(rel.controls, authorIDToNodeID); len(ids) > 0 {
+				node.SetControls(ids)
+			}
+			if ids := resolveAuthorIDs(rel.owns, authorIDToNodeID); len(ids) > 0 {
+				node.SetOwns(ids)
+			}
+			if authorID, ok := rel.errorMessage.Get(); ok && authorID != "" {
+				if targetID, ok := authorIDToNodeID[string(authorID)]; ok {
+					node.SetErrorMessage(targetID)
+				}
 			}
 		}
-		if len(rel.describedBy) > 0 {
-			if resolved := b.resolveAuthorIDs(rel.nodeID, "aria-describedby", rel.describedBy); len(resolved) > 0 {
-				node.SetDescribedBy(resolved)
-			}
-		}
-		if len(rel.controls) > 0 {
-			if resolved := b.resolveAuthorIDs(rel.nodeID, "aria-controls", rel.controls); len(resolved) > 0 {
-				node.SetControls(resolved)
-			}
-		}
-		if authorID, ok := rel.errorMessage.Get(); ok {
-			if authorID == "" {
-				slog.Warn(fmt.Sprintf("a11y: node %v aria-errormessage references empty author id", rel.nodeID))
-			} else if targetID, found := b.authorIDs[string(authorID)]; !found {
-				slog.Warn(fmt.Sprintf("a11y: node %v aria-errormessage references unknown author id %q", rel.nodeID, authorID))
-			} else {
-				node.SetErrorMessage(targetID)
-			}
-		}
+		clear(b.pendingRelations)
+		b.pendingRelations = b.pendingRelations[:0]
 	}
-	clear(b.pendingRelations)
-	b.pendingRelations = b.pendingRelations[:0]
+
+	if len(b.pendingTooltipLinks) > 0 {
+		for _, link := range b.pendingTooltipLinks {
+			triggerIdx, ok := nodeIndexByID[link.triggerNodeID]
+			if !ok {
+				continue
+			}
+			if _, ok := nodeIndexByID[link.tooltipNodeID]; !ok {
+				continue
+			}
+			triggerNode := &b.allNodes[triggerIdx].Node
+			if !slices.Contains(triggerNode.DescribedBy(), link.tooltipNodeID) {
+				triggerNode.PushDescribedBy(link.tooltipNodeID)
+			}
+		}
+		b.pendingTooltipLinks = b.pendingTooltipLinks[:0]
+	}
 }
 
-func repairRelationIDs(nodeID a11y.NodeID, relation string, ids []a11y.NodeID, contains func(a11y.NodeID) bool, set func([]a11y.NodeID), clearFn func()) {
+func filterValidNodeIDs(ids []a11y.NodeID, contains func(a11y.NodeID) bool) ([]a11y.NodeID, bool) {
 	if len(ids) == 0 {
-		return
+		return nil, false
 	}
 	invalidCount := 0
-	for _, target := range ids {
-		if !contains(target) {
+	for _, id := range ids {
+		if !contains(id) {
 			invalidCount++
 		}
 	}
 	if invalidCount == 0 {
-		return
+		return ids, false
 	}
-	slog.Warn(fmt.Sprintf("a11y: Node %v %s references %d nodes not present in the tree. Stripping invalid references.", nodeID, relation, invalidCount))
 	if invalidCount == len(ids) {
-		clearFn()
-		return
+		return nil, true
 	}
 	valid := make([]a11y.NodeID, 0, len(ids)-invalidCount)
-	for _, target := range ids {
-		if contains(target) {
-			valid = append(valid, target)
+	for _, id := range ids {
+		if contains(id) {
+			valid = append(valid, id)
 		}
 	}
-	set(valid)
+	return valid, true
 }
 
-func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
-	nodeIDs := make(map[a11y.NodeID]struct{}, len(update.Nodes))
-	for _, entry := range update.Nodes {
-		nodeIDs[entry.ID] = struct{}{}
+func repairTreeUpdate(update a11y.TreeUpdate, nodeIDs map[a11y.NodeID]struct{}) a11y.TreeUpdate {
+	if nodeIDs == nil {
+		nodeIDs = make(map[a11y.NodeID]struct{}, len(update.Nodes))
+		for _, entry := range update.Nodes {
+			nodeIDs[entry.ID] = struct{}{}
+		}
 	}
 	contains := func(id a11y.NodeID) bool {
 		_, ok := nodeIDs[id]
@@ -616,7 +663,6 @@ func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
 	}
 
 	for i := range update.Nodes {
-		entryID := update.Nodes[i].ID
 		node := &update.Nodes[i].Node
 		children := node.Children()
 		invalidCount := 0
@@ -626,7 +672,7 @@ func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
 			}
 		}
 		if invalidCount > 0 {
-			slog.Error(fmt.Sprintf("a11y: Node %v references %d children not present in the tree. Stripping invalid child references.", entryID, invalidCount))
+			slog.Error(fmt.Sprintf("a11y: Node %v references %d children not present in the tree. Stripping invalid child references.", update.Nodes[i].ID, invalidCount))
 			valid := make([]a11y.NodeID, 0, len(children)-invalidCount)
 			for _, child := range children {
 				if contains(child) {
@@ -635,11 +681,35 @@ func repairTreeUpdate(update a11y.TreeUpdate) a11y.TreeUpdate {
 			}
 			node.SetChildren(valid)
 		}
-		repairRelationIDs(entryID, "labelled_by", node.LabelledBy(), contains, node.SetLabelledBy, node.ClearLabelledBy)
-		repairRelationIDs(entryID, "described_by", node.DescribedBy(), contains, node.SetDescribedBy, node.ClearDescribedBy)
-		repairRelationIDs(entryID, "controls", node.Controls(), contains, node.SetControls, node.ClearControls)
-		if errTarget, ok := node.ErrorMessage(); ok && !contains(errTarget) {
-			slog.Warn(fmt.Sprintf("a11y: Node %v error_message references missing node %v. Clearing invalid reference.", entryID, errTarget))
+		if valid, changed := filterValidNodeIDs(node.DescribedBy(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearDescribedBy()
+			} else {
+				node.SetDescribedBy(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.LabelledBy(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearLabelledBy()
+			} else {
+				node.SetLabelledBy(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.Controls(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearControls()
+			} else {
+				node.SetControls(valid)
+			}
+		}
+		if valid, changed := filterValidNodeIDs(node.Owns(), contains); changed {
+			if len(valid) == 0 {
+				node.ClearOwns()
+			} else {
+				node.SetOwns(valid)
+			}
+		}
+		if errID, ok := node.ErrorMessage(); ok && !contains(errID) {
 			node.ClearErrorMessage()
 		}
 	}
