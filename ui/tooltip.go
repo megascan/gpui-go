@@ -147,6 +147,9 @@ func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOptio
 	}
 	var builder func(*gpui.Window, *gpui.App) gpui.AnyView
 	if cfg.shortcut != "" {
+		if !el.Interactivity().HasAriaKeyshortcuts() {
+			el = el.AriaKeyshortcuts(gpui.SharedString(cfg.shortcut))
+		}
 		builder = TooltipWithShortcut(text, cfg.shortcut, cfg.style)
 	} else {
 		builder = TextTooltip(text, cfg.style)
