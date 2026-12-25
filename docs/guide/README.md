@@ -11,7 +11,9 @@ Start with the tutorial, then use the guides when you need them.
 - [Elements and styling](elements-and-styling.md): layout, lengths, colors, hover styles, components, images, animation.
 - [Actions, keymaps and focus](actions-keymaps-focus.md): keyboard input, key bindings, focus and tab order.
 - [Async work and tasks](async-and-tasks.md): timers, background work, cancellation.
-- [Lists and scrolling](lists-and-scrolling.md): scrollable divs, uniform lists, variable-height lists.
+- [Lists and scrolling](lists-and-scrolling.md): scrollable divs, uniform lists, variable-height lists, pinned section headers.
+- [UI primitives](ui-primitives.md): unstyled accessible `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, and `VirtualGrid`.
+- [Slider](slider.md): single, range, and nested multi-thumb horizontal sliders.
 - [Text input](text-input.md): the single-line or multi-line `textinput.TextInput` field, its events, keys, styling and IME.
 - [Testing](testing.md): test apps, simulated input, the fake clock, seeds and leak detection.
 - [Platforms](platforms.md): Linux (Wayland and X11), macOS, Windows, web and iOS; requirements and known limits.
