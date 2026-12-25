@@ -283,6 +283,12 @@ func (ts *TextSystem) AddFonts(fonts [][]byte) error {
 	clear(ts.fontIDsByFont)
 	ts.fontIDsByFontMu.Unlock()
 	ts.fontIDsUpgradeMu.Unlock()
+	ts.fontMetricsMu.Lock()
+	clear(ts.fontMetrics)
+	ts.fontMetricsMu.Unlock()
+	ts.rasterBoundsMu.Lock()
+	clear(ts.rasterBounds)
+	ts.rasterBoundsMu.Unlock()
 	ts.missingGlyphReporter.reset()
 	ts.fontGeneration.Add(1)
 	return nil
@@ -501,6 +507,8 @@ func (ts *TextSystem) LineWrapper(font Font, fontSize Pixels) *LineWrapperHandle
 	}
 }
 
+const maxCachedRasterBounds = 16384
+
 func (ts *TextSystem) getRasterBounds(params RenderGlyphParams) (Bounds[DevicePixels], error) {
 	ts.rasterBoundsMu.RLock()
 	bounds, ok := ts.rasterBounds[params]
@@ -516,6 +524,9 @@ func (ts *TextSystem) getRasterBounds(params RenderGlyphParams) (Bounds[DevicePi
 	bounds, err := ts.platformTextSystem.GlyphRasterBounds(params)
 	if err != nil {
 		return Bounds[DevicePixels]{}, err
+	}
+	if len(ts.rasterBounds) >= maxCachedRasterBounds {
+		clear(ts.rasterBounds)
 	}
 	ts.rasterBounds[params] = bounds
 	return bounds, nil
