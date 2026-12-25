@@ -419,8 +419,8 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	case TouchEvent:
 		w.lastInputModality = inputModalityTouch
 	}
-	if w.lastInputModality != oldModality {
-		w.Refresh()
+	if w.lastInputModality != oldModality && w.tooltipBounds.IsSome() && w.invalidator.notDrawing() {
+		w.invalidator.setDirty(true)
 	}
 
 	cx.propagateEvent = true
@@ -526,7 +526,19 @@ func (w *Window) DispatchEvent(event PlatformInput, cx *App) DispatchEventResult
 	}
 
 	if anyMouseEvent := platformInputMouseEvent(event); anyMouseEvent != nil {
+		var prevTooltipHitTest []HitboxID
+		trackDismissedTooltipMove := false
+		if _, isMouseMove := anyMouseEvent.(*MouseMoveEvent); isMouseMove && w.hasDismissedTooltip {
+			prevTooltipHitTest = slices.Clone(w.mouseHitTest.ids)
+			trackDismissedTooltipMove = true
+		}
 		w.dispatchMouseEvent(anyMouseEvent, cx)
+		if trackDismissedTooltipMove && !slices.Equal(w.mouseHitTest.ids, prevTooltipHitTest) {
+			w.hasDismissedTooltip = false
+			if w.invalidator.notDrawing() {
+				w.invalidator.setDirty(true)
+			}
+		}
 	} else if anyKeyEvent := platformInputKeyboardEvent(event); anyKeyEvent != nil {
 		w.dispatchKeyEvent(anyKeyEvent, cx)
 	} else if touchEvent, ok := event.TouchEvent(); ok {
@@ -811,8 +823,24 @@ func releasePendingInput(pending *pendingInput) {
 	}
 }
 
+func (w *Window) needsKeyDispatchDraw() bool {
+	if !w.invalidator.isDirty() {
+		return false
+	}
+	if w.renderedFrame.dispatchTree.len() == 0 {
+		return true
+	}
+	if w.focusGeneration != w.renderedFocusGeneration {
+		return true
+	}
+	if w.prompt.IsSome() != w.renderedHadPrompt {
+		return true
+	}
+	return w.keyDispatchDirty
+}
+
 func (w *Window) dispatchKeyEvent(event any, cx *App) {
-	if w.invalidator.isDirty() {
+	if w.needsKeyDispatchDraw() {
 		w.Draw(cx).Clear(cx)
 	}
 
@@ -869,8 +897,16 @@ func (w *Window) dispatchKeyEvent(event any, cx *App) {
 
 	cx.propagateEvent = true
 	w.dispatchKeystrokeInterceptors(&ks, inputPreference, w.ContextStack(), cx)
-	if cx.propagateEvent && w.dismissTooltipOnEscape(&ks, cx) {
-		return
+	if cx.propagateEvent {
+		hadDismissible := len(w.dismissibleTooltips) != 0
+		consumed := w.dismissTooltipOnEscape(&ks, cx)
+		if hadDismissible && len(w.dismissibleTooltips) == 0 {
+			w.hasDismissedTooltip = true
+		}
+		if consumed {
+			w.lastTooltipShownAt = None[scheduler.Instant]()
+			return
+		}
 	}
 	if !cx.propagateEvent {
 		w.finishDispatchKeyEvent(event, &ks, inputPreference, dispatchPath, w.ContextStack(), cx)
@@ -1420,6 +1456,7 @@ func (w *Window) buildCustomPrompt(builder promptBuilder, level PromptLevel, mes
 	if previous, ok := w.prompt.Replace(renderable).Get(); ok {
 		previous.release()
 	}
+	w.keyDispatchDirty = true
 	return receiver
 }
 
@@ -1715,6 +1752,7 @@ func (w *Window) ToggleInspector(cx *App) {
 	} else {
 		w.inspector = Some(cx.New(func(*Context[Inspector]) *Inspector { return newInspector() }))
 	}
+	w.keyDispatchDirty = true
 	w.Refresh()
 }
 
