@@ -1,6 +1,8 @@
 package matrix
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -184,5 +186,160 @@ const Limit = 3
 		if got := symbolIn(set, sym); got != want {
 			t.Errorf("symbolIn(%q) = %v, want %v", sym, got, want)
 		}
+	}
+}
+
+func TestCheck_ExactCountsAndUnlistedArea(t *testing.T) {
+	over := strings.Replace(fixtureParity, "| 2 | 1 |", "| 1 | 1 |", 1)
+	m := mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": over}))
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, "item rows") {
+		t.Fatalf("want exact item count mismatch, got %v", rep.Problems)
+	}
+
+	badTests := strings.Replace(fixtureParity, "| 2 | 1 |", "| 2 | 0 |", 1)
+	m = mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": badTests}))
+	rep, err = Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, "test rows") {
+		t.Fatalf("want exact test count mismatch, got %v", rep.Problems)
+	}
+
+	extraArea := `# Parity: b
+
+## src/b.rs
+
+Go target: ` + "`a.go`" + `
+
+| Upstream item | Kind | Line | Cfg | Go symbol | Status |
+|---|---|---|---|---|---|
+| ` + "`Foo`" + ` | struct | 1 |  | ` + "`Foo`" + ` | done |
+`
+	m = mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/parity/b.md": extraArea}))
+	rep, err = Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, "missing from docs/port/PARITY.md section 2") {
+		t.Fatalf("want unlisted area error, got %v", rep.Problems)
+	}
+}
+
+func TestCheck_UnfoldedDeviation(t *testing.T) {
+	unfolded := strings.Replace(fixtureParity, "| D-NAME | [parity/a.md](parity/a.md) | x | y |\n", "", 1)
+	m := mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": unfolded}))
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `deviation id "D-NAME"`) {
+		t.Fatalf("want unfolded deviation error, got %v", rep.Problems)
+	}
+}
+
+func TestCheck_Section4FileMap(t *testing.T) {
+	missing := strings.Replace(fixtureParity, "| `src/a.rs` | 10 | `a.go` | 2 | 1 |", "| `src/a.rs` | 10 | `missing.go` | 2 | 1 |", 1)
+	m := mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": missing}))
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `section 4 Go file "missing.go" does not exist`) {
+		t.Fatalf("want missing section 4 path error, got %v", rep.Problems)
+	}
+}
+
+func TestCheck_Section6Examples(t *testing.T) {
+	missingDir := strings.Replace(fixtureParity, "`examples/ex`", "`examples/nope`", 1)
+	m := mustLoadRoot(t, newFixture(t, map[string]string{"docs/port/PARITY.md": missingDir}))
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `section 6 example directory "examples/nope" does not exist`) {
+		t.Fatalf("want missing example dir error, got %v", rep.Problems)
+	}
+
+	todoEx := strings.Replace(fixtureParity, "| `examples/ex` |  | done |", "| `examples/ex` |  | todo |", 1)
+	m = mustLoadRoot(t, newFixture(t, map[string]string{
+		"docs/port/PARITY.md":   todoEx,
+		"docs/port/parity/a.md": withStatus("(Foo).Bar", "done"),
+	}))
+	rep, err = Check(m, Options{AllDone: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasProblem(rep.Problems, `section 6 example "examples/ex" is todo under -all-done`) {
+		t.Fatalf("want section 6 todo error, got %v", rep.Problems)
+	}
+}
+
+func TestSync_DeterministicAndIdempotent(t *testing.T) {
+	stale := strings.Replace(fixtureParity, "| 2 | 1 |", "| 99 | 88 |", 1)
+	stale = strings.Replace(stale, "| D-NAME | [parity/a.md](parity/a.md) | x | y |\n", "", 1)
+	extraArea := `# Parity: b
+
+## src/b.rs
+
+Go target: ` + "`a.go`" + `
+
+| Upstream item | Kind | Line | Cfg | Go symbol | Status |
+|---|---|---|---|---|---|
+| ` + "`Foo`" + ` | struct | 1 |  | ` + "`Foo`" + ` | done |
+
+## Deviations registered here
+
+| Id | Deviation | Upstream | Reason |
+|---|---|---|---|
+| D-EXTRA | extra detail | src/b.rs:1 | test |
+`
+	root := newFixture(t, map[string]string{
+		"docs/port/PARITY.md":   stale,
+		"docs/port/parity/b.md": extraArea,
+	})
+	if err := Sync(root); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.ReadFile(filepath.Join(root, ParityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(first)
+	if !strings.Contains(s, "| [parity/a.md](parity/a.md) | a | M0 | root | 1 | 2 | 1 |") {
+		t.Fatalf("expected refreshed area a counts, got:\n%s", s)
+	}
+	if !strings.Contains(s, "| [parity/b.md](parity/b.md) |") {
+		t.Fatalf("expected unlisted area b added, got:\n%s", s)
+	}
+	if !strings.Contains(s, "| D-EXTRA | [parity/b.md](parity/b.md) | extra detail | src/b.rs:1 |") {
+		t.Fatalf("expected D-EXTRA folded into section 5, got:\n%s", s)
+	}
+	if !strings.Contains(s, "| D-NAME | [parity/a.md](parity/a.md) | x | y |") {
+		t.Fatalf("expected D-NAME folded into section 5, got:\n%s", s)
+	}
+
+	m := mustLoadRoot(t, root)
+	rep, err := Check(m, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) != 0 {
+		t.Fatalf("expected clean Check after Sync, got %v", rep.Problems)
+	}
+
+	if err := Sync(root); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.ReadFile(filepath.Join(root, ParityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) != string(second) {
+		t.Fatalf("Sync is not idempotent")
 	}
 }

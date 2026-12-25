@@ -1,6 +1,8 @@
 // Command paritycheck validates the parity matrix in docs/port and enforces the port's import rules.
 package main
 
+//go:generate go run github.com/megascan/gpui-go/internal/cmd/paritycheck -root ../../.. -sync
+
 import (
 	_ "github.com/megascan/gpui-go/internal/cmd/paritycheck/scan"
 
@@ -15,7 +17,7 @@ import (
 	"github.com/megascan/gpui-go/internal/cmd/paritycheck/matrix"
 )
 
-const usage = `usage: paritycheck [-root dir] [-area a,b] [-done prefix,...] [-all-done [-allow-blocked]] [-lint] [-rescan]
+const usage = `usage: paritycheck [-root dir] [-sync] [-area a,b] [-done prefix,...] [-all-done [-allow-blocked]] [-lint] [-rescan]
 
 With no flags, every area file is checked. -lint alone runs only the import and comment lint.`
 
@@ -27,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("paritycheck", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	root := fs.String("root", ".", "repository root")
+	sync := fs.Bool("sync", false, "regenerate Section 2 area totals and Section 5 folded deviations in docs/port/PARITY.md")
 	area := fs.String("area", "", "comma-separated area names to check")
 	done := fs.String("done", "", "comma-separated upstream path prefixes that must have no todo rows")
 	allDone := fs.Bool("all-done", false, "fail on any todo or blocked row")
@@ -41,6 +44,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
+	}
+	if *sync {
+		if err := matrix.Sync(absRoot); err != nil {
+			fmt.Fprintln(stderr, "paritycheck:", err)
+			return 2
+		}
+		if !*lint && *area == "" && *done == "" && !*allDone && !*rescan {
+			return 0
+		}
 	}
 	onlyLint := *lint && *area == "" && *done == "" && !*allDone && !*rescan
 	exit := 0

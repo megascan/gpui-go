@@ -322,8 +322,8 @@ Go target: `a11y/atspi/`
 | `Adapter::update` | method | 528 |  | `(Adapter).Update` | done |
 | `Adapter::update_window_focus_state` | method | 536 |  | `(Adapter).UpdateWindowFocusState` | done |
 | `Adapter::window_created` | method | 542 |  | `(Adapter).windowCreated` | done |
-| `Adapter::window_activated` | method | 546 |  | `(Adapter).windowActivated` | done |
-| `Adapter::window_deactivated` | method | 559 |  | `(Adapter).windowDeactivated` | done |
+| `Adapter::window_activated` | method | 546 |  | `(Adapter).windowActivatedByID` | done |
+| `Adapter::window_deactivated` | method | 559 |  | `(Adapter).windowDeactivatedByID` | done |
 | `Adapter::window_destroyed` | method | 571 |  | `(Adapter).windowDestroyed` | done |
 | `Adapter::id` | method | 575 |  | `(Adapter).ID` | done |
 | `Adapter::is_window_focused` | method | 579 |  | `(Adapter).IsWindowFocused` | done |
