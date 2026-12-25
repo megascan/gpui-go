@@ -730,11 +730,19 @@ func (s *Style) Paint(bounds Bounds[Pixels], window *Window, cx *App, continuati
 	}
 
 	contentStart := window.nextFrame.scene.mark()
+	if composite {
+		window.nextFrame.scene.pushSubtreeBounds()
+	}
 	window.PaintInsetShadows(bounds, cornerRadii, s.BoxShadow)
 
 	continuation(window, cx)
 
-	if borderVisible && (!composite || window.reachesBorder(contentStart, bounds, cornerRadii, borderWidths)) {
+	var subtreeBounds Bounds[ScaledPixels]
+	if composite {
+		subtreeBounds = window.nextFrame.scene.popSubtreeBounds()
+	}
+
+	if borderVisible && (!composite || window.reachesBorder(contentStart, subtreeBounds, bounds, cornerRadii, borderWidths)) {
 		if composite && !(s.BorderColor.UnwrapOrDefault().IsOpaque() && window.elementOpacity() >= 1) {
 			window.nextFrame.scene.updateQuads(compositeStart, compositeEnd, func(quad *Quad) { quad.BorderColor.A = 0 })
 		}
