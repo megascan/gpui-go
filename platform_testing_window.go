@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"runtime"
+	"slices"
 	"sync"
 	"weak"
 
@@ -478,6 +479,18 @@ func (w *TestWindow) Resize(size Size[Pixels]) {
 	w.unlock()
 }
 
+// SetWindowBounds sets the window origin and size without running callbacks.
+func (w *TestWindow) SetWindowBounds(bounds Bounds[Pixels]) {
+	w.lock().bounds = bounds
+	w.unlock()
+}
+
+// MoveWindow sets the window origin without changing its size or running callbacks.
+func (w *TestWindow) MoveWindow(origin Point[Pixels]) {
+	w.lock().bounds.Origin = origin
+	w.unlock()
+}
+
 // ScaleFactor returns the scale factor, 2 by default.
 func (w *TestWindow) ScaleFactor() float32 {
 	defer w.unlock()
@@ -891,7 +904,12 @@ func (w *TestWindow) A11yInit(callbacks A11yCallbacks) {
 
 // A11yTreeUpdate records the latest accessibility tree update pushed by the window.
 func (w *TestWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
-	w.lock().a11yTreeUpdate = Some(cloneTreeUpdate(treeUpdate))
+	w.lock().a11yTreeUpdate = Some(a11y.TreeUpdate{
+		Nodes:  slices.Clone(treeUpdate.Nodes),
+		Tree:   treeUpdate.Tree,
+		TreeID: treeUpdate.TreeID,
+		Focus:  treeUpdate.Focus,
+	})
 	w.unlock()
 }
 
