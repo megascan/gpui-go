@@ -52,7 +52,7 @@ type binding struct {
 // Load opens libpipewire-0.3.so.0 and resolves its symbols. It is safe to call repeatedly.
 func Load() error {
 	loadOnce.Do(func() {
-		lib, err := purego.Dlopen("libpipewire-0.3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("libpipewire-0.3.so.0", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("pw: open libpipewire-0.3.so.0: %w", err)
 			return
@@ -87,7 +87,7 @@ func Load() error {
 				purego.RegisterFunc(&pw_loop_leave, sym)
 			}
 		}
-		libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("pw: open libc.so.6: %w", err)
 			return

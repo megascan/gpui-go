@@ -11,7 +11,7 @@
 - Generic code over contexts
 - Leak detection
 
-Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`.
+Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/gpui-go/platform`, `github.com/megascan/gpui-go/scheduler`, `github.com/megascan/gpui-go/jsonschema`, and the UI widget packages `textinput`, `slider`, `sticky`, and `ui` (see references/ui-widgets.md).
 
 ## Packages and entry points
 
@@ -23,7 +23,10 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 | `platform.CurrentPlatform(headless bool)`, `platform.CurrentHeadlessRenderer()` | For headless rendering and screenshots |
 | `(*Application).Run(func(cx *gpui.App))` | Call from `main`. Importing `platform` pins main to the OS thread |
 | Builders on `*Application` | `WithAssets(AssetSource)`, `WithQuitMode`, `WithHTTPClient`, `OnOpenURLs`, `OnReopen` |
-| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see docs/guide/text-input.md |
+| `textinput.New(cx *gpui.Context[textinput.TextInput], textinput.Options) *textinput.TextInput` | Single-line or multi-line text field view (gpui-go addition). Events `ChangedEvent`, `SubmittedEvent`, `CancelledEvent`; see references/ui-widgets.md |
+| `slider.New(h slider.Handle, slider.Options, window, cx)` | Single, range, or nested multi-thumb slider (`slider.NewHandle()`); see references/ui-widgets.md |
+| `sticky.New(h sticky.Handle, sticky.Options)` | Scrolling sections with pinned top headers (`sticky.NewHandle()`); see references/ui-widgets.md |
+| `ui.Button`, `ui.Checkbox`, `ui.Switch`, `ui.Scrollbar`, `ui.WithTooltip`, `ui.VirtualGrid` | Unstyled-by-default accessible form and chrome primitives (`github.com/megascan/gpui-go/ui`); see references/ui-widgets.md |
 
 ## Application and App
 
@@ -52,7 +55,8 @@ Package `gpui` = `github.com/megascan/gpui-go`. Also used: `github.com/megascan/
 - Fields: `WindowBounds gpui.Option[gpui.WindowBounds]`, `Titlebar gpui.Option[gpui.TitlebarOptions]` (`TitlebarOptions{Title: gpui.Some[gpui.SharedString]("x")}`), `WindowMinSize`, `WindowDecorations`, `AppID`, `WindowBackground`, `DisplayID`, `Kind`.
 - Bounds: `gpui.BoundsCentered(gpui.None[gpui.DisplayID](), gpui.NewSize(gpui.Px(w), gpui.Px(h)), cx)` wrapped in `gpui.WindowBoundsWindowed(b)`. Also `gpui.WindowBoundsMaximized`, `gpui.WindowBoundsFullscreen`, `gpui.WindowBoundsCentered`.
 - `gpui.WindowHandle[V]`: `Root(cx) (gpui.Entity[V], error)` returns a new count that the caller releases. `Update(cx, func(*V, *gpui.Window, *gpui.Context[V])) error`, `Read(cx *gpui.App) (*V, error)`, `ReadWith(cx, func(*V, *gpui.App) R) (R, error)`, `Entity(cx) (gpui.Entity[V], error)` (the caller releases it), `AnyWindowHandle`.
-- `*gpui.Window` is not a context. It is passed next to `cx`. Its methods include `Focus(h, cx)`, `Blur(cx)`, `FocusNext(cx)`, `FocusPrev(cx)`, `DispatchAction(a, cx)`, `SetWindowTitle(s)`, `Bounds()`, `ViewportSize()`, `ScaleFactor()`, `MousePosition()`, `Modifiers()`, `Refresh()`, `RemoveWindow()`, `ActivateWindow()`, `RequestAnimationFrame()`, `Prompt(...)`, `Focused(cx) (gpui.FocusHandle, bool)` (the caller releases the result) and `UseState`/`UseKeyedState` (the caller releases the result).
+- `*gpui.Window` is not a context. It is passed next to `cx`. Its methods include `Focus(h, cx)`, `Blur(cx)`, `FocusNext(cx)`, `FocusPrev(cx)`, `DispatchAction(a, cx)`, `SetWindowTitle(s)`, `Bounds()`, `ViewportSize()`, `ScaleFactor()`, `MousePosition()`, `Modifiers()`, `Refresh()`, `RemoveWindow()`, `ActivateWindow()`, `RequestAnimationFrame()`, `SetInactiveFrameInterval(gpui.Option[time.Duration])` / `InactiveFrameInterval()`, `Prompt(...)`, `Focused(cx) (gpui.FocusHandle, bool)` (the caller releases the result) and `UseState`/`UseKeyedState` (the caller releases the result).
+- Element state stored with `window.WithElementState` that owns handles or resources can implement `gpui.ElementStateDropper` (`DropElementState()`) for deterministic cleanup when evicted at frame swap or window close.
 
 ## Entities and contexts
 
@@ -102,6 +106,8 @@ Async contexts differ:
 | Handles passed into `Observe`/`Subscribe` callbacks | Borrowed for the call. `Clone()` to keep one |
 | `Subscription` from `Observe`/`Subscribe`/`OnFocus`/`OnBlur`/... | You: `Unsubscribe()` it in `Drop`, or `Detach()` |
 | `*Task[T]` from `Spawn`/`BackgroundSpawn` | You: `Cancel()` it in `Drop`, `Detach()`, or `Await` |
+| `gpui.ListState` (and `ui.VirtualGridState`) | You: `Release()` in `Drop` (releases item focus handles from `SpliceFocusable` and clears items) |
+| `slider.Handle` | You: `Release()` in `Drop` (frees per-thumb focus handles immediately) |
 
 An entity whose state owns handles implements `Drop(cx *gpui.App)`, which the app calls on release:
 
