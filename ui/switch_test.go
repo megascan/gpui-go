@@ -147,3 +147,139 @@ func TestSwitch_DisabledBlocksAllInput(t *testing.T) {
 		}
 	})
 }
+
+type switchFocusHost struct {
+	focus        gpui.FocusHandle
+	disabled     bool
+	tabIndex     gpui.Option[int]
+	autoMounted  bool
+	autoDisabled bool
+	autoState    SwitchState
+	autoChecked  bool
+}
+
+func (h *switchFocusHost) Drop(_ *gpui.App) {
+	h.focus.Release()
+}
+
+func (h *switchFocusHost) Render(window *gpui.Window, cx *gpui.Context[switchFocusHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	explicit := Switch(SwitchOptions{
+		ID:          gpui.ElementIDName("sw-explicit"),
+		Label:       "Explicit",
+		FocusHandle: &h.focus,
+		TabIndex:    h.tabIndex,
+		Disabled:    h.disabled,
+		Style: SwitchStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ SwitchState) *gpui.Stateful[*gpui.Div] {
+				return el.W(gpui.Px(160)).H(gpui.Px(28))
+			},
+		},
+	}, window, cx.App)
+
+	root := gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Gap(gpui.Px(8)).
+		Child(explicit)
+
+	if h.autoMounted {
+		auto := Switch(SwitchOptions{
+			ID:       gpui.ElementIDName("sw-auto"),
+			Checked:  h.autoChecked,
+			Label:    "Auto",
+			Disabled: h.autoDisabled,
+			OnChange: func(checked bool, _ *gpui.Window, cx *gpui.App) {
+				_ = weak.Update(cx, func(h *switchFocusHost, cx *gpui.Context[switchFocusHost]) {
+					h.autoChecked = checked
+					cx.Notify()
+				})
+			},
+			Style: SwitchStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], st SwitchState) *gpui.Stateful[*gpui.Div] {
+					h.autoState = st
+					return el.W(gpui.Px(160)).H(gpui.Px(28))
+				},
+			},
+		}, window, cx.App)
+		root = root.Child(auto)
+	}
+	return root
+}
+
+func TestSwitch_FocusHandleWritebackAndAutoFocusLifecycle(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[switchFocusHost]) *switchFocusHost {
+			return &switchFocusHost{
+				focus:       cx.FocusHandle(),
+				tabIndex:    gpui.Some(1),
+				autoMounted: true,
+			}
+		})
+		defer view.Release()
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { app.SetReduceMotion(true) })
+		cx.RunUntilParked()
+
+		read := func() *switchFocusHost {
+			var h *switchFocusHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+		update := func(fn func(*switchFocusHost)) {
+			cx.Update(func(_ *gpui.Window, app *gpui.App) {
+				view.Update(app, func(h *switchFocusHost, cx *gpui.Context[switchFocusHost]) {
+					fn(h)
+					cx.Notify()
+				})
+			})
+			cx.RunUntilParked()
+		}
+
+		if !read().focus.TabStop || read().focus.TabIndex != 1 {
+			t.Errorf("initial handle = (TabStop=%v, TabIndex=%d), want (true, 1)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+		update(func(h *switchFocusHost) { h.disabled = true })
+		if read().focus.TabStop {
+			t.Errorf("disabled handle TabStop = true, want false")
+			return
+		}
+		update(func(h *switchFocusHost) {
+			h.disabled = false
+			h.tabIndex = gpui.Some(6)
+		})
+		if !read().focus.TabStop || read().focus.TabIndex != 6 {
+			t.Errorf("re-enabled handle = (TabStop=%v, TabIndex=%d), want (true, 6)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(18), gpui.Px(48)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if !read().autoState.Focused || read().autoState.FocusVisible {
+			t.Errorf("auto switch after click = %+v, want Focused=true FocusVisible=false", read().autoState)
+			return
+		}
+		if !read().autoChecked {
+			t.Errorf("autoChecked after click = false, want true")
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(18), gpui.Px(14)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if !read().autoState.Focused || !read().autoState.FocusVisible {
+			t.Errorf("auto switch after Tab = %+v, want Focused=true FocusVisible=true", read().autoState)
+			return
+		}
+
+		update(func(h *switchFocusHost) { h.autoDisabled = true })
+		if read().autoState.Focused || read().autoState.FocusVisible {
+			t.Errorf("disabled auto switch = %+v, want Focused=false FocusVisible=false", read().autoState)
+			return
+		}
+		update(func(h *switchFocusHost) { h.autoDisabled = false })
+		update(func(h *switchFocusHost) { h.autoMounted = false })
+	})
+}

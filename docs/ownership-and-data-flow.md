@@ -13,6 +13,7 @@ platform.Application().Run(func(cx *gpui.App) {
 	counter := cx.New(func(_ *gpui.Context[Counter]) *Counter { return &Counter{count: 0} })
 	defer counter.Release()
 	// ...
+	cx.Quit()
 })
 ```
 
@@ -27,6 +28,7 @@ platform.Application().Run(func(cx *gpui.App) {
 	counter.Update(cx, func(counter *Counter, _ *gpui.Context[Counter]) {
 		counter.count += 1
 	})
+	cx.Quit()
 })
 ```
 
@@ -44,6 +46,7 @@ platform.Application().Run(func(cx *gpui.App) {
 		counter.count += 1
 		cx.Notify()
 	})
+	cx.Quit()
 })
 ```
 
@@ -73,6 +76,7 @@ platform.Application().Run(func(cx *gpui.App) {
 	if secondCounter.Read(cx).count != 2 {
 		panic("observer did not run")
 	}
+	cx.Quit()
 })
 ```
 
@@ -113,6 +117,7 @@ platform.Application().Run(func(cx *gpui.App) {
 	if secondCounter.Read(cx).count != 4 {
 		panic("subscriber did not run")
 	}
+	cx.Quit()
 })
 ```
 
