@@ -431,6 +431,7 @@ func (c *wgpuRendererCore) release() {
 		c.depthTexture.release()
 		c.depthTexture = nil
 	}
+	c.frameStaging = nil
 	c.resources.release()
 }
 
@@ -1425,9 +1426,7 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 		*instanceOffset = 0
 	}
 
-	if !c.usesTextureInstanceData {
-		c.frameStaging = c.frameStaging[:0]
-	}
+	c.frameStaging = c.frameStaging[:0]
 	if bindings.quads, err = c.writeInstanceBinding(0, "quads_bind_group", instanceOffset, quadBytes); err != nil {
 		return
 	}
@@ -1449,8 +1448,24 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 	if bindings.polychromeSprites, err = c.writeInstanceBinding(5, "polychrome_sprites_bind_group", instanceOffset, polyBytes); err != nil {
 		return
 	}
-	if !c.usesTextureInstanceData && len(c.frameStaging) != 0 && c.resources.instanceData.storage != nil {
-		c.resources.queue.WriteBuffer(c.resources.instanceData.storage, 0, c.frameStaging)
+	if len(c.frameStaging) != 0 {
+		if c.usesTextureInstanceData {
+			if rem := uint64(len(c.frameStaging)) % instanceTextureTexelSize; rem != 0 {
+				pad := int(instanceTextureTexelSize - rem)
+				end := len(c.frameStaging) + pad
+				if cap(c.frameStaging) < end {
+					grown := make([]byte, end, max(end, cap(c.frameStaging)*2))
+					copy(grown, c.frameStaging)
+					c.frameStaging = grown
+				} else {
+					c.frameStaging = c.frameStaging[:end]
+					clear(c.frameStaging[end-pad : end])
+				}
+			}
+			c.writeInstanceTexture(0, c.frameStaging)
+		} else if c.resources.instanceData.storage != nil {
+			c.resources.queue.WriteBuffer(c.resources.instanceData.storage, 0, c.frameStaging)
+		}
 	}
 	return
 }
@@ -1615,9 +1630,7 @@ func (c *wgpuRendererCore) reserveInstanceData(instanceOffset *uint64, size uint
 			return err
 		}
 		*instanceOffset = 0
-		if !c.usesTextureInstanceData {
-			c.frameStaging = c.frameStaging[:0]
-		}
+		c.frameStaging = c.frameStaging[:0]
 	}
 	return nil
 }
@@ -1632,9 +1645,7 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 			return instanceAllocation{}, err
 		}
 		offset = 0
-		if !c.usesTextureInstanceData {
-			c.frameStaging = c.frameStaging[:0]
-		}
+		c.frameStaging = c.frameStaging[:0]
 	}
 	*instanceOffset = offset + allocationSize
 
@@ -1648,19 +1659,15 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 	}
 
 	if len(data) != 0 {
-		if c.resources.instanceData.storage != nil {
-			end := offset + uint64(len(data))
-			if uint64(cap(c.frameStaging)) < end {
-				grown := make([]byte, end, max(end, uint64(cap(c.frameStaging))*2))
-				copy(grown, c.frameStaging)
-				c.frameStaging = grown
-			} else {
-				c.frameStaging = c.frameStaging[:end]
-			}
-			copy(c.frameStaging[offset:end], data)
+		end := offset + uint64(len(data))
+		if uint64(cap(c.frameStaging)) < end {
+			grown := make([]byte, end, max(end, uint64(cap(c.frameStaging))*2))
+			copy(grown, c.frameStaging)
+			c.frameStaging = grown
 		} else {
-			c.writeInstanceTexture(offset, data)
+			c.frameStaging = c.frameStaging[:end]
 		}
+		copy(c.frameStaging[offset:end], data)
 	}
 	return instanceAllocation{
 		offset:        offset,
@@ -1825,9 +1832,23 @@ func (c *wgpuRendererCore) writeInstanceTexture(offset uint64, data []byte) {
 			slog.Error(fmt.Sprintf("instance texture write out of bounds; dropping %d bytes of instance data", len(data)-byteOffset))
 			return
 		}
-		availableTexels := uint64(width - x)
 		remainingBytes := len(data) - byteOffset
 		completeTexels := uint64(remainingBytes) / instanceTextureTexelSize
+		if x == 0 && completeTexels >= uint64(width) {
+			fullRows := min(completeTexels/uint64(width), uint64(height-y))
+			rowBytes := uint64(width) * instanceTextureTexelSize
+			byteCount := int(fullRows * rowBytes)
+			c.resources.queue.WriteTexture(
+				gpu.TexelCopyTextureInfo{Texture: target.texture, MipLevel: 0, Origin: gpu.Origin3d{X: 0, Y: y}, Aspect: gpu.TextureAspectAll},
+				data[byteOffset:byteOffset+byteCount],
+				gpu.TexelCopyBufferLayout{Offset: 0, BytesPerRow: uint32(rowBytes)},
+				gpu.Extent3d{Width: width, Height: uint32(fullRows), DepthOrArrayLayers: 1},
+			)
+			byteOffset += byteCount
+			texelOffset += fullRows * uint64(width)
+			continue
+		}
+		availableTexels := uint64(width - x)
 		texels := min(completeTexels, availableTexels)
 		if texels > 0 {
 			byteCount := int(texels * instanceTextureTexelSize)
@@ -1890,7 +1911,34 @@ const (
 )
 
 func (c *wgpuRendererCore) maybeShrinkInstanceData(used uint64) {
-	if c.usesTextureInstanceData || c.instanceDataCapacity <= initialInstanceDataCapacity {
+	if c.usesTextureInstanceData {
+		stagingCap := uint64(cap(c.frameStaging))
+		if stagingCap <= initialInstanceDataCapacity*2 {
+			c.lowUsageFrames = 0
+			c.peakFrameBytes = 0
+			return
+		}
+		if used > c.peakFrameBytes {
+			c.peakFrameBytes = used
+		}
+		if used >= stagingCap/4 {
+			c.lowUsageFrames = 0
+			c.peakFrameBytes = 0
+			return
+		}
+		c.lowUsageFrames++
+		if c.lowUsageFrames < instanceShrinkFrameThreshold {
+			return
+		}
+		target := max(initialInstanceDataCapacity, nextPowerOfTwo(max(c.peakFrameBytes, 1)*2))
+		c.lowUsageFrames = 0
+		c.peakFrameBytes = 0
+		if stagingCap > target*2 {
+			c.frameStaging = nil
+		}
+		return
+	}
+	if c.instanceDataCapacity <= initialInstanceDataCapacity {
 		c.lowUsageFrames = 0
 		c.peakFrameBytes = 0
 		return
