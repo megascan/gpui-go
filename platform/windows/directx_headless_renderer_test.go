@@ -278,3 +278,98 @@ func TestDirectXHeadlessRenderer_WarpFallback(t *testing.T) {
 		t.Fatal("expected error after Destroy")
 	}
 }
+
+func TestDirectXHeadlessRenderer_MultiBatchSpritesAndPaths(t *testing.T) {
+	renderer := newTestDirectXHeadlessRenderer(t)
+	atlas := renderer.SpriteAtlas()
+	if atlas == nil {
+		t.Fatal("expected non-nil atlas")
+	}
+	spriteKey := gpui.AtlasKeyFromGlyph(gpui.RenderGlyphParams{
+		FontID:          1,
+		GlyphID:         1,
+		FontSize:        16,
+		SubpixelVariant: gpui.PointOf[uint8]{},
+		ScaleFactor:     1,
+		IsEmoji:         false,
+	})
+	tileSize := gpui.Size[gpui.DevicePixels]{Width: 4, Height: 4}
+	tile, ok, err := atlas.GetOrInsertWith(spriteKey, func() (gpui.Size[gpui.DevicePixels], []byte, bool, error) {
+		bytes := make([]byte, 16)
+		for i := range bytes {
+			bytes[i] = 255
+		}
+		return tileSize, bytes, true, nil
+	})
+	if err != nil || !ok {
+		t.Fatalf("GetOrInsertWith failed: ok=%v err=%v", ok, err)
+	}
+
+	var scene gpui.Scene
+	scene.InsertPrimitive(headlessSolidQuad(0, 0, 16, 16, gpui.Red()))
+	scene.InsertPrimitive(headlessSolidQuad(16, 0, 16, 16, gpui.Blue()))
+
+	spriteBounds1 := gpui.Bounds[gpui.ScaledPixels]{
+		Origin: gpui.Point[gpui.ScaledPixels]{X: 2, Y: 20},
+		Size:   gpui.Size[gpui.ScaledPixels]{Width: 4, Height: 4},
+	}
+	spriteBounds2 := gpui.Bounds[gpui.ScaledPixels]{
+		Origin: gpui.Point[gpui.ScaledPixels]{X: 10, Y: 20},
+		Size:   gpui.Size[gpui.ScaledPixels]{Width: 4, Height: 4},
+	}
+	fullMask := gpui.ContentMask[gpui.ScaledPixels]{
+		Bounds: gpui.Bounds[gpui.ScaledPixels]{
+			Origin: gpui.Point[gpui.ScaledPixels]{X: 0, Y: 0},
+			Size:   gpui.Size[gpui.ScaledPixels]{Width: 32, Height: 32},
+		},
+	}
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Animation:      gpui.SpriteAnimationIDNone,
+		Tile:           tile,
+		Bounds:         spriteBounds1,
+		ContentMask:    fullMask,
+		Color:          gpui.Blue(),
+		Transformation: gpui.TransformationMatrixUnit(),
+	})
+	scene.InsertPrimitive(headlessSolidQuad(0, 16, 4, 4, gpui.Blue()))
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Animation:      gpui.SpriteAnimationIDNone,
+		Tile:           tile,
+		Bounds:         spriteBounds2,
+		ContentMask:    fullMask,
+		Color:          gpui.Red(),
+		Transformation: gpui.TransformationMatrixUnit(),
+	})
+
+	pb := gpui.PathBuilderFill()
+	pb.MoveTo(gpui.Point[gpui.Pixels]{X: 20, Y: 20})
+	pb.LineTo(gpui.Point[gpui.Pixels]{X: 28, Y: 20})
+	pb.LineTo(gpui.Point[gpui.Pixels]{X: 28, Y: 28})
+	pb.LineTo(gpui.Point[gpui.Pixels]{X: 20, Y: 28})
+	pb.Close()
+	builtPath, err := pb.Build()
+	if err != nil {
+		t.Fatalf("build path: %v", err)
+	}
+	pathMask := gpui.ContentMask[gpui.Pixels]{
+		Bounds: gpui.Bounds[gpui.Pixels]{
+			Origin: gpui.Point[gpui.Pixels]{X: 0, Y: 0},
+			Size:   gpui.Size[gpui.Pixels]{Width: 32, Height: 32},
+		},
+	}
+	scene.InsertPrimitive(gpui.NewPaintedPath(builtPath, 1, pathMask, gpui.SolidBackground(gpui.Red())))
+	scene.Finish()
+
+	for frame := range 2 {
+		img, err := renderer.RenderSceneToImage(&scene, headlessDeviceSize(32, 32))
+		if err != nil {
+			t.Fatalf("frame %d RenderSceneToImage: %v", frame, err)
+		}
+		assertHeadlessDimensions(t, img, 32, 32)
+		assertHeadlessPixel(t, img, 8, 8, headlessRed)
+		assertHeadlessPixel(t, img, 24, 8, headlessBlue)
+		assertHeadlessPixel(t, img, 4, 22, headlessBlue)
+		assertHeadlessPixel(t, img, 12, 22, headlessRed)
+		assertHeadlessPixel(t, img, 24, 24, headlessRed)
+	}
+}
