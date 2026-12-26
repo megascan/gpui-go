@@ -48,13 +48,18 @@ func NewMetalAtlasWithQueue(device mtl.Device, commandQueue mtl.CommandQueue, su
 // paint from before the image was dropped, so callers must skip those sprites rather than assume
 // the texture exists.
 func (a *MetalAtlas) MetalTexture(id gpui.AtlasTextureID) (mtl.Texture, bool) {
+	texture, _, ok := a.metalTextureWithSize(id)
+	return texture, ok
+}
+
+func (a *MetalAtlas) metalTextureWithSize(id gpui.AtlasTextureID) (mtl.Texture, gpui.Size[gpui.DevicePixels], bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	texture, ok := a.state.Backend.texture(id)
 	if !ok {
-		return 0, false
+		return 0, gpui.Size[gpui.DevicePixels]{}, false
 	}
-	return mtl.Retain(texture.metalTexture), true
+	return mtl.Retain(texture.metalTexture), texture.size, true
 }
 
 // GetTile returns the cached tile for key without invoking a build closure.
@@ -242,8 +247,8 @@ func (t *metalAtlasTextures) uploadBlit(texture *metalAtlasTexture, origin gpui.
 		return errors.New("atlas upload kind does not match texture")
 	}
 	if !(origin.X >= 0 && origin.Y >= 0 &&
-		checkedAddLE(uint64(origin.X), uint64(upload.size.Width), uint64(texture.metalTexture.Width())) &&
-		checkedAddLE(uint64(origin.Y), uint64(upload.size.Height), uint64(texture.metalTexture.Height()))) {
+		checkedAddLE(uint64(origin.X), uint64(upload.size.Width), uint64(texture.size.Width)) &&
+		checkedAddLE(uint64(origin.Y), uint64(upload.size.Height), uint64(texture.size.Height))) {
 		return errors.New("atlas upload is outside texture bounds")
 	}
 	byteCount := upload.bytesPerRow * uint(upload.size.Height)
@@ -398,6 +403,7 @@ func (t *metalAtlasTextures) pushTexture(minSize gpui.Size[gpui.DevicePixels], k
 		},
 		allocator:    etagere.NewBucketedAtlasAllocator(sizeToEtagere(size)),
 		metalTexture: metalTexture,
+		size:         size,
 	}
 	if old, ok := textureList.Textures[index].Get(); ok {
 		old.release()
@@ -418,6 +424,7 @@ type metalAtlasTexture struct {
 	id            gpui.AtlasTextureID
 	allocator     *etagere.BucketedAtlasAllocator
 	metalTexture  mtl.Texture
+	size          gpui.Size[gpui.DevicePixels]
 	liveAtlasKeys uint32
 	released      sync.Once
 }
@@ -449,8 +456,8 @@ func (t *metalAtlasTexture) upload(origin gpui.Point[gpui.DevicePixels], upload 
 		return errors.New("atlas upload kind does not match texture")
 	}
 	if !(origin.X >= 0 && origin.Y >= 0 &&
-		checkedAddLE(uint64(origin.X), uint64(upload.size.Width), uint64(t.metalTexture.Width())) &&
-		checkedAddLE(uint64(origin.Y), uint64(upload.size.Height), uint64(t.metalTexture.Height()))) {
+		checkedAddLE(uint64(origin.X), uint64(upload.size.Width), uint64(t.size.Width)) &&
+		checkedAddLE(uint64(origin.Y), uint64(upload.size.Height), uint64(t.size.Height))) {
 		return errors.New("atlas upload is outside texture bounds")
 	}
 	region := mtl.Region{

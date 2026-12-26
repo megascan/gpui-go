@@ -335,3 +335,377 @@ func TestMetalHeadlessRenderer_DestroyDrainsPrivateBufferPool(t *testing.T) {
 		headless.Destroy()
 	})
 }
+
+type recordingRenderEncoder struct {
+	setPipelineCalls       int
+	setDepthStencilCalls   int
+	setViewportCalls       int
+	setVertexBufferCalls   int
+	setVertexBytesCalls    int
+	setFragmentBufferCalls int
+	setFragmentTexCalls    int
+	drawCalls              int
+
+	viewports  []mtl.Viewport
+	pipelines  []mtl.RenderPipelineState
+	vertexSize gpui.Size[gpui.DevicePixels]
+}
+
+func (e *recordingRenderEncoder) SetRenderPipelineState(state mtl.RenderPipelineState) {
+	e.setPipelineCalls++
+	e.pipelines = append(e.pipelines, state)
+}
+
+func (e *recordingRenderEncoder) SetDepthStencilState(mtl.DepthStencilState) {
+	e.setDepthStencilCalls++
+}
+
+func (e *recordingRenderEncoder) SetViewport(viewport mtl.Viewport) {
+	e.setViewportCalls++
+	e.viewports = append(e.viewports, viewport)
+}
+
+func (e *recordingRenderEncoder) SetVertexBuffer(mtl.Buffer, uint, uint) {
+	e.setVertexBufferCalls++
+}
+
+func (e *recordingRenderEncoder) SetVertexBytes(bytes unsafe.Pointer, length, _ uint) {
+	e.setVertexBytesCalls++
+	if length == uint(unsafe.Sizeof(e.vertexSize)) && bytes != nil {
+		e.vertexSize = *(*gpui.Size[gpui.DevicePixels])(bytes)
+	}
+}
+
+func (e *recordingRenderEncoder) SetFragmentBuffer(mtl.Buffer, uint, uint) {
+	e.setFragmentBufferCalls++
+}
+
+func (e *recordingRenderEncoder) SetFragmentTexture(mtl.Texture, uint) {
+	e.setFragmentTexCalls++
+}
+
+func (e *recordingRenderEncoder) DrawPrimitives(mtl.PrimitiveType, uint, uint, uint, uint) {
+	e.drawCalls++
+}
+
+func TestRenderEncoderState_DeduplicatesStateUpdates(t *testing.T) {
+	rec := &recordingRenderEncoder{}
+	viewportSize := gpui.Size[gpui.DevicePixels]{Width: 800, Height: 600}
+	state := newRenderEncoderState(0, viewportSize)
+	state.sink = rec
+
+	state.setViewportDepth(0.0, 1.0)
+	if rec.setViewportCalls != 0 {
+		t.Fatalf("initial (0,1) SetViewport calls = %d, want 0", rec.setViewportCalls)
+	}
+	state.setViewportDepth(0.5, 0.5)
+	state.setViewportDepth(0.5, 0.5)
+	if rec.setViewportCalls != 1 {
+		t.Fatalf("deduplicated SetViewport calls = %d, want 1", rec.setViewportCalls)
+	}
+
+	state.setRenderPipelineState(mtl.RenderPipelineState(10))
+	state.setRenderPipelineState(mtl.RenderPipelineState(10))
+	state.setRenderPipelineState(mtl.RenderPipelineState(11))
+	if rec.setPipelineCalls != 2 {
+		t.Fatalf("SetRenderPipelineState calls = %d, want 2", rec.setPipelineCalls)
+	}
+	state.setDepthStencilState(mtl.DepthStencilState(20))
+	state.setDepthStencilState(mtl.DepthStencilState(20))
+	if rec.setDepthStencilCalls != 1 {
+		t.Fatalf("SetDepthStencilState calls = %d, want 1", rec.setDepthStencilCalls)
+	}
+
+	state.setVertexBuffer(mtl.Buffer(1), 0, 2)
+	state.setVertexBuffer(mtl.Buffer(1), 0, 2)
+	state.setVertexBuffer(mtl.Buffer(1), 256, 2)
+	if rec.setVertexBufferCalls != 2 {
+		t.Fatalf("SetVertexBuffer calls = %d, want 2", rec.setVertexBufferCalls)
+	}
+	state.setFragmentBuffer(mtl.Buffer(2), 512, 2)
+	state.setFragmentBuffer(mtl.Buffer(2), 512, 2)
+	if rec.setFragmentBufferCalls != 1 {
+		t.Fatalf("SetFragmentBuffer calls = %d, want 1", rec.setFragmentBufferCalls)
+	}
+
+	sz := gpui.Size[gpui.DevicePixels]{Width: 1024, Height: 1024}
+	state.setVertexTextureSize(sz, spriteInputIndexAtlasTextureSize)
+	state.setVertexTextureSize(sz, spriteInputIndexAtlasTextureSize)
+	if rec.setVertexBytesCalls != 1 {
+		t.Fatalf("SetVertexBytes calls = %d, want 1", rec.setVertexBytesCalls)
+	}
+	var quadCount uint32 = 4
+	state.setVertexBytes(unsafe.Pointer(&quadCount), uint(unsafe.Sizeof(quadCount)), quadInputIndexQuadCount)
+	state.setVertexTextureSize(sz, spriteInputIndexAtlasTextureSize)
+	if rec.setVertexBytesCalls != 3 {
+		t.Fatalf("SetVertexBytes calls after slot-3 invalidation = %d, want 3", rec.setVertexBytesCalls)
+	}
+
+	state.setFragmentTexture(mtl.Texture(42), spriteInputIndexAtlasTexture)
+	state.setFragmentTexture(mtl.Texture(42), spriteInputIndexAtlasTexture)
+	state.setFragmentTexture(mtl.Texture(43), spriteInputIndexAtlasTexture)
+	if rec.setFragmentTexCalls != 2 {
+		t.Fatalf("SetFragmentTexture calls = %d, want 2", rec.setFragmentTexCalls)
+	}
+}
+
+func TestMetalRenderer_EncodePrimitivesDeduplicatesAndCachesAtlas(t *testing.T) {
+	renderer := &MetalRenderer{
+		pathTilesPipelineState:         mtl.RenderPipelineState(1),
+		shadowsPipelineState:           mtl.RenderPipelineState(2),
+		quadsPipelineState:             mtl.RenderPipelineState(3),
+		opaqueQuadsPipelineState:       mtl.RenderPipelineState(4),
+		underlinesPipelineState:        mtl.RenderPipelineState(5),
+		monochromeSpritesPipelineState: mtl.RenderPipelineState(6),
+		polychromeSpritesPipelineState: mtl.RenderPipelineState(7),
+		surfacesPipelineState:          mtl.RenderPipelineState(8),
+		nativeViewsPipelineState:       mtl.RenderPipelineState(9),
+		depthWriteState:                mtl.DepthStencilState(10),
+		depthTestState:                 mtl.DepthStencilState(11),
+	}
+
+	rect := func(x float32) gpui.Bounds[gpui.ScaledPixels] {
+		return gpui.Bounds[gpui.ScaledPixels]{
+			Origin: gpui.NewPoint(gpui.ScaledPixels(x), gpui.ScaledPixels(0)),
+			Size:   gpui.NewSize(gpui.ScaledPixels(16), gpui.ScaledPixels(16)),
+		}
+	}
+	monoID := gpui.AtlasTextureID{Index: 0, Kind: gpui.AtlasTextureKindMonochrome}
+	missingID := gpui.AtlasTextureID{Index: 9, Kind: gpui.AtlasTextureKindMonochrome}
+	polyID := gpui.AtlasTextureID{Index: 0, Kind: gpui.AtlasTextureKindPolychrome}
+
+	var scene gpui.Scene
+	scene.PushLayer()
+	scene.InsertPrimitive(gpui.Quad{Bounds: rect(0), ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)}})
+	scene.PopLayer()
+
+	scene.PushLayer()
+	scene.InsertPrimitive(gpui.Shadow{Bounds: rect(0), ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)}})
+	scene.InsertPrimitive(gpui.Underline{Bounds: rect(0), ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)}, Thickness: 1})
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: monoID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+	})
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: missingID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+	})
+	scene.InsertPrimitive(gpui.PolychromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: polyID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+		Opacity:     1,
+	})
+	scene.PopLayer()
+
+	scene.PushLayer()
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: monoID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+	})
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: missingID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+	})
+	scene.PopLayer()
+
+	scene.PushLayer()
+	scene.InsertPrimitive(gpui.MonochromeSprite{
+		Tile:        gpui.AtlasTile{TextureID: monoID},
+		Bounds:      rect(0),
+		ContentMask: gpui.ContentMask[gpui.ScaledPixels]{Bounds: rect(0)},
+	})
+	scene.PopLayer()
+	scene.Finish()
+
+	bindings := instanceBindings{
+		quads:             instanceBinding{buffer: mtl.Buffer(100), offset: 0},
+		shadows:           instanceBinding{buffer: mtl.Buffer(100), offset: 256},
+		underlines:        instanceBinding{buffer: mtl.Buffer(100), offset: 512},
+		monochromeSprites: instanceBinding{buffer: mtl.Buffer(100), offset: 768},
+		polychromeSprites: instanceBinding{buffer: mtl.Buffer(100), offset: 1024},
+	}
+
+	lookups := map[gpui.AtlasTextureID]int{}
+	releases := map[mtl.Texture]int{}
+	atlasCache := passAtlasCache{
+		lookup: func(id gpui.AtlasTextureID) (mtl.Texture, gpui.Size[gpui.DevicePixels], bool) {
+			lookups[id]++
+			switch id {
+			case monoID:
+				return mtl.Texture(201), gpui.Size[gpui.DevicePixels]{Width: 1024, Height: 1024}, true
+			case polyID:
+				return mtl.Texture(202), gpui.Size[gpui.DevicePixels]{Width: 1024, Height: 1024}, true
+			default:
+				return 0, gpui.Size[gpui.DevicePixels]{}, false
+			}
+		},
+		release: func(tex mtl.Texture) {
+			releases[tex]++
+		},
+	}
+
+	rec := &recordingRenderEncoder{}
+	viewportSize := gpui.Size[gpui.DevicePixels]{Width: 640, Height: 480}
+	encoderState := newRenderEncoderState(0, viewportSize)
+	encoderState.sink = rec
+
+	if err := renderer.encodePrimitives(&scene, &bindings, viewportSize, &encoderState, &atlasCache, nil); err != nil {
+		t.Fatalf("encodePrimitives error: %v", err)
+	}
+	atlasCache.releaseAll()
+
+	for _, id := range []gpui.AtlasTextureID{monoID, polyID, missingID} {
+		if lookups[id] != 1 {
+			t.Fatalf("atlas lookups for %+v = %d, want 1", id, lookups[id])
+		}
+	}
+	if releases[mtl.Texture(201)] != 1 || releases[mtl.Texture(202)] != 1 || len(releases) != 2 {
+		t.Fatalf("atlas releases = %v, want {201:1, 202:1}", releases)
+	}
+
+	if rec.setViewportCalls != 1 {
+		t.Fatalf("SetViewport calls = %d, want 1", rec.setViewportCalls)
+	}
+	if rec.setPipelineCalls != 7 {
+		t.Fatalf("SetRenderPipelineState calls = %d, want 7", rec.setPipelineCalls)
+	}
+	if rec.setVertexBufferCalls != 6 {
+		t.Fatalf("SetVertexBuffer calls = %d, want 6", rec.setVertexBufferCalls)
+	}
+	if rec.setFragmentBufferCalls != 6 {
+		t.Fatalf("SetFragmentBuffer calls = %d, want 6", rec.setFragmentBufferCalls)
+	}
+	if rec.setFragmentTexCalls != 3 {
+		t.Fatalf("SetFragmentTexture calls = %d, want 3", rec.setFragmentTexCalls)
+	}
+	if rec.setVertexBytesCalls != 4 {
+		t.Fatalf("SetVertexBytes calls = %d, want 4", rec.setVertexBytesCalls)
+	}
+	if rec.drawCalls != 8 {
+		t.Fatalf("DrawPrimitives calls = %d, want 8", rec.drawCalls)
+	}
+}
+
+func TestInstanceWriteScratch_ReusesAndTrimsBuffers(t *testing.T) {
+	bounds := gpui.Bounds[gpui.ScaledPixels]{
+		Origin: gpui.NewPoint(gpui.ScaledPixels(0), gpui.ScaledPixels(0)),
+		Size:   gpui.NewSize(gpui.ScaledPixels(32), gpui.ScaledPixels(32)),
+	}
+	mask := gpui.ContentMask[gpui.ScaledPixels]{Bounds: bounds}
+
+	builder := gpui.PathBuilderFill()
+	builder.MoveTo(gpui.NewPoint(gpui.Pixels(0), gpui.Pixels(0)))
+	builder.LineTo(gpui.NewPoint(gpui.Pixels(20), gpui.Pixels(0)))
+	builder.LineTo(gpui.NewPoint(gpui.Pixels(20), gpui.Pixels(20)))
+	builder.Close()
+	builtPath, err := builder.Build()
+	if err != nil {
+		t.Fatalf("building test path: %v", err)
+	}
+
+	var scene gpui.Scene
+	for i := range 4 {
+		scene.InsertPrimitive(gpui.NewPaintedPath(builtPath, 1.0, gpui.ContentMask[gpui.Pixels]{
+			Bounds: gpui.Bounds[gpui.Pixels]{Size: gpui.NewSize(gpui.Pixels(32), gpui.Pixels(32))},
+		}, gpui.Hsla{A: 1}.ToBackground()))
+		scene.InsertPrimitive(gpui.PaintSurface{Order: gpui.DrawOrder(i), Bounds: bounds, ContentMask: mask})
+		scene.InsertPrimitive(gpui.PaintNativeView{Order: gpui.DrawOrder(i), ID: gpui.NativeViewID(i + 1), Bounds: bounds, ContentMask: mask})
+	}
+	scene.Finish()
+
+	var scratch instanceWriteScratch
+	scratch.populate(&scene)
+	wantPaints := len(scratch.pathPaints)
+	wantCurves := len(scratch.pathCurves)
+	wantTiles := len(scratch.pathTiles)
+	wantSurfaces := len(scratch.surfaces)
+	wantNativeViews := len(scratch.nativeViews)
+	if wantPaints == 0 || wantCurves == 0 || wantTiles == 0 || wantSurfaces != 4 || wantNativeViews != 4 {
+		t.Fatalf("unexpected warmup counts: paints=%d curves=%d tiles=%d surfaces=%d nativeViews=%d",
+			wantPaints, wantCurves, wantTiles, wantSurfaces, wantNativeViews)
+	}
+	scratch.trim()
+
+	allocs := testing.AllocsPerRun(50, func() {
+		scratch.populate(&scene)
+		scratch.trim()
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state scratch populate+trim allocs = %v, want 0", allocs)
+	}
+
+	oversizedCount := maxScratchSliceBytes/int(unsafe.Sizeof(SurfaceBounds{})) + 1
+	scratch.surfaces = make([]SurfaceBounds, 0, oversizedCount)
+	scratch.trim()
+	if scratch.surfaces != nil {
+		t.Fatalf("oversized surfaces scratch cap = %d after trim, want nil", cap(scratch.surfaces))
+	}
+
+	r := &MetalRenderer{scratch: scratch}
+	r.scratch.populate(&scene)
+	r.Destroy()
+	if r.scratch.pathPaints != nil || r.scratch.pathCurves != nil || r.scratch.pathTiles != nil || r.scratch.surfaces != nil || r.scratch.nativeViews != nil {
+		t.Fatal("Destroy did not clear MetalRenderer scratch slices")
+	}
+}
+
+func BenchmarkMetalRenderer_RenderScene(b *testing.B) {
+	if err := mtl.Load(); err != nil {
+		b.Skipf("Metal unavailable: %v", err)
+	}
+	device, ok := mtl.CreateSystemDefaultDevice()
+	if !ok {
+		b.Skip("no Metal device")
+	}
+	mtl.Release(device)
+
+	renderer, err := NewMetalHeadlessRenderer()
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer renderer.Destroy()
+
+	atlas := renderer.SpriteAtlas()
+	monoKey := gpui.AtlasKeyFromImage(gpui.RenderImageParams{ImageID: 1, FrameIndex: 0})
+	tile, ok, err := atlas.GetOrInsertWith(monoKey, func() (gpui.Size[gpui.DevicePixels], []byte, bool, error) {
+		sz := gpui.Size[gpui.DevicePixels]{Width: 16, Height: 16}
+		return sz, make([]byte, 16*16*4), true, nil
+	})
+	if err != nil || !ok {
+		b.Fatalf("inserting benchmark atlas tile: ok=%v err=%v", ok, err)
+	}
+
+	size := gpui.Size[gpui.DevicePixels]{Width: 1280, Height: 720}
+	var scene gpui.Scene
+	for i := range 64 {
+		x := gpui.ScaledPixels(float32((i % 16) * 64))
+		y := gpui.ScaledPixels(float32((i / 16) * 64))
+		bounds := gpui.Bounds[gpui.ScaledPixels]{
+			Origin: gpui.NewPoint(x, y),
+			Size:   gpui.NewSize(gpui.ScaledPixels(48), gpui.ScaledPixels(48)),
+		}
+		mask := gpui.ContentMask[gpui.ScaledPixels]{Bounds: bounds}
+		scene.InsertPrimitive(gpui.Quad{Bounds: bounds, ContentMask: mask, Background: gpui.Hsla{H: 0.5, S: 0.5, L: 0.5, A: 1}.ToBackground()})
+		scene.InsertPrimitive(gpui.Shadow{Bounds: bounds, ContentMask: mask, Color: gpui.Hsla{A: 0.3}})
+		scene.InsertPrimitive(gpui.Underline{Bounds: bounds, ContentMask: mask, Thickness: 1, Color: gpui.Hsla{A: 1}})
+		scene.InsertPrimitive(gpui.PolychromeSprite{Tile: tile, Bounds: bounds, ContentMask: mask, Opacity: 1})
+	}
+	scene.Finish()
+
+	if err := renderer.RenderScene(&scene, size); err != nil {
+		b.Fatal(err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if err := renderer.RenderScene(&scene, size); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
