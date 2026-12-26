@@ -640,9 +640,10 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 	var singleChild IntoElement = childA
 	batch := []IntoElement{childA, childB, childC}
 
+	text := string([]byte("hello"))
 	var sink AnyElement
 	baselineTextAllocs := testing.AllocsPerRun(100, func() {
-		sink = SharedString("hello").IntoAnyElement()
+		sink = SharedString(text).IntoAnyElement()
 	})
 	_ = sink
 
@@ -687,7 +688,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { div.Child(singleChild) },
 			children:  func() { div.Children(batch...) },
 			empty:     func() { div.Children() },
-			childText: func() { div.ChildText("hello") },
+			childText: func() { div.ChildText(text) },
 		},
 		{
 			name:      "Stateful",
@@ -695,7 +696,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { stateful.Child(singleChild) },
 			children:  func() { stateful.Children(batch...) },
 			empty:     func() { stateful.Children() },
-			childText: func() { stateful.ChildText("hello") },
+			childText: func() { stateful.ChildText(text) },
 		},
 		{
 			name:      "Anchored",
@@ -703,7 +704,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { anchored.Child(singleChild) },
 			children:  func() { anchored.Children(batch...) },
 			empty:     func() { anchored.Children() },
-			childText: func() { anchored.ChildText("hello") },
+			childText: func() { anchored.ChildText(text) },
 		},
 		{
 			name:      "ImageCacheElement",
@@ -711,7 +712,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { imgCache.Child(singleChild) },
 			children:  func() { imgCache.Children(batch...) },
 			empty:     func() { imgCache.Children() },
-			childText: func() { imgCache.ChildText("hello") },
+			childText: func() { imgCache.ChildText(text) },
 		},
 		{
 			name:      "AnimationElement",
@@ -719,7 +720,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { anim.Child(singleChild) },
 			children:  func() { anim.Children(batch...) },
 			empty:     func() { anim.Children() },
-			childText: func() { anim.ChildText("hello") },
+			childText: func() { anim.ChildText(text) },
 		},
 		{
 			name:      "SpringAnimationElement",
@@ -727,7 +728,7 @@ func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
 			child:     func() { spring.Child(singleChild) },
 			children:  func() { spring.Children(batch...) },
 			empty:     func() { spring.Children() },
-			childText: func() { spring.ChildText("hello") },
+			childText: func() { spring.ChildText(text) },
 		},
 	}
 
