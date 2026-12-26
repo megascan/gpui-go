@@ -1,6 +1,10 @@
 package gpui
 
-import "github.com/megascan/gpui-go/internal/taffy"
+import (
+	"slices"
+
+	"github.com/megascan/gpui-go/internal/taffy"
+)
 
 // AnchoredState is the state that the anchored element uses to track its children.
 type AnchoredState struct {
@@ -149,6 +153,20 @@ func (a *Anchored) ClampToWindowWithMargin(edges Edges[Pixels]) *Anchored {
 // Extend adds child elements.
 func (a *Anchored) Extend(elements []AnyElement) {
 	a.children = append(a.children, elements...)
+}
+
+func (a *Anchored) appendChild(element AnyElement) {
+	a.children = append(a.children, element)
+}
+
+func (a *Anchored) appendChildren(children []IntoElement) {
+	if len(children) == 0 {
+		return
+	}
+	a.children = slices.Grow(a.children, len(children))
+	for _, child := range children {
+		a.children = append(a.children, child.IntoAnyElement())
+	}
 }
 
 // ElementID reports that an anchored element has no id.

@@ -365,3 +365,405 @@ func TestElementGlobalElementIDTests_FrameCost(t *testing.T) {
 		}
 	})
 }
+
+type parentTestMarker struct {
+	tag string
+}
+
+func (m *parentTestMarker) ElementID() (ElementID, bool) {
+	return ElementID{}, false
+}
+
+func (m *parentTestMarker) SourceLocation() *SourceLocation {
+	return nil
+}
+
+func (m *parentTestMarker) RequestLayout(_ *GlobalElementID, _ *InspectorElementID, window *Window, cx *App) (LayoutID, struct{}) {
+	return window.RequestLayout(DefaultStyle(), nil, cx), struct{}{}
+}
+
+func (m *parentTestMarker) Prepaint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, _ *Window, _ *App) struct{} {
+	return struct{}{}
+}
+
+func (m *parentTestMarker) Paint(_ *GlobalElementID, _ *InspectorElementID, _ Bounds[Pixels], _ *struct{}, _ *struct{}, _ *Window, _ *App) {
+}
+
+func (m *parentTestMarker) IntoAnyElement() AnyElement {
+	return NewAnyElement[struct{}, struct{}](m)
+}
+
+type customExtendOnlyParent struct {
+	Parent[*customExtendOnlyParent]
+	children    []AnyElement
+	extendCalls int
+}
+
+func newCustomExtendOnlyParent() *customExtendOnlyParent {
+	p := &customExtendOnlyParent{}
+	BindParent(&p.Parent, p)
+	return p
+}
+
+func (p *customExtendOnlyParent) Extend(elements []AnyElement) {
+	p.extendCalls++
+	p.children = append(p.children, elements...)
+}
+
+func (p *customExtendOnlyParent) IntoAnyElement() AnyElement {
+	return Empty{}.IntoAnyElement()
+}
+
+type nonParentTestElement struct{}
+
+func (nonParentTestElement) IntoAnyElement() AnyElement {
+	return Empty{}.IntoAnyElement()
+}
+
+func parentTestChildTags(t *testing.T, children []AnyElement) []string {
+	t.Helper()
+	got := make([]string, 0, len(children))
+	for i := range children {
+		if m, ok := children[i].DowncastMut[parentTestMarker](); ok {
+			got = append(got, m.tag)
+			continue
+		}
+		if s, ok := children[i].element.innerElement().(SharedString); ok {
+			got = append(got, "text:"+string(s))
+			continue
+		}
+		t.Fatalf("unexpected child %d: %T", i, children[i].element.innerElement())
+	}
+	return got
+}
+
+func assertPanicsWith(t *testing.T, name string, wantSubstr string, fn func()) {
+	t.Helper()
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatalf("%s: expected panic, got none", name)
+		}
+		if wantSubstr != "" {
+			msg, ok := r.(string)
+			if !ok || msg != wantSubstr {
+				t.Fatalf("%s: panic = %#v, want %q", name, r, wantSubstr)
+			}
+		}
+	}()
+	fn()
+}
+
+func TestParentFastPath_OrderingAndFallbacks(t *testing.T) {
+	want := []string{"a", "b", "c", "text:hello"}
+	makeInputs := func() (IntoElement, []IntoElement) {
+		return &parentTestMarker{tag: "a"}, []IntoElement{
+			&parentTestMarker{tag: "b"},
+			&parentTestMarker{tag: "c"},
+		}
+	}
+
+	t.Run("Div", func(t *testing.T) {
+		first, rest := makeInputs()
+		d := NewDiv()
+		got := d.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != d {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, d.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("StatefulDiv", func(t *testing.T) {
+		first, rest := makeInputs()
+		d := NewDiv()
+		s := d.ID(ElementIDName("stateful-div"))
+		got := s.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != s {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, d.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("Anchored", func(t *testing.T) {
+		first, rest := makeInputs()
+		a := NewAnchored()
+		got := a.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != a {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, a.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("ImageCacheElement", func(t *testing.T) {
+		first, rest := makeInputs()
+		e := NewImageCache(AnyImageCache{})
+		got := e.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != e {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, e.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("AnimationElementDiv", func(t *testing.T) {
+		first, rest := makeInputs()
+		d := NewDiv()
+		anim := WithAnimation(d, ElementIDName("anim-div"), NewAnimation(time.Second), func(el *Div, _ float32) *Div {
+			return el
+		})
+		got := anim.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != anim {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, d.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("SpringAnimationElementDiv", func(t *testing.T) {
+		first, rest := makeInputs()
+		d := NewDiv()
+		spring := WithSpring(d, ElementIDName("spring-div"), NewSpringAnimation(NewSpringConfig(100, 10, 1)).To(float32(1)), func(el *Div, _ float32) *Div {
+			return el
+		})
+		got := spring.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != spring {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, d.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("CustomParentFallback", func(t *testing.T) {
+		first, rest := makeInputs()
+		p := newCustomExtendOnlyParent()
+		if _, ok := any(p).(parentChildAppender); ok {
+			t.Fatalf("customExtendOnlyParent must not satisfy parentChildAppender")
+		}
+		got := p.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != p {
+			t.Fatalf("fluent return mismatch")
+		}
+		if p.extendCalls != 4 {
+			t.Fatalf("extendCalls = %d, want 4", p.extendCalls)
+		}
+		if tags := parentTestChildTags(t, p.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("StatefulCustomFallback", func(t *testing.T) {
+		first, rest := makeInputs()
+		p := newCustomExtendOnlyParent()
+		s := &Stateful[*customExtendOnlyParent]{element: p}
+		BindParent(&s.Parent, s)
+		got := s.Child(first).Children().Children(rest...).ChildText("hello")
+		if got != s {
+			t.Fatalf("fluent return mismatch")
+		}
+		if tags := parentTestChildTags(t, p.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("AnimatedCustomFallback", func(t *testing.T) {
+		first, rest := makeInputs()
+		p := newCustomExtendOnlyParent()
+		anim := WithAnimation(p, ElementIDName("anim-custom"), NewAnimation(time.Second), func(el *customExtendOnlyParent, _ float32) *customExtendOnlyParent {
+			return el
+		})
+		anim.Child(first).Children().Children(rest...).ChildText("hello")
+		if tags := parentTestChildTags(t, p.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+
+		first2, rest2 := makeInputs()
+		p2 := newCustomExtendOnlyParent()
+		spring := WithSpring(p2, ElementIDName("spring-custom"), NewSpringAnimation(NewSpringConfig(100, 10, 1)).To(float32(1)), func(el *customExtendOnlyParent, _ float32) *customExtendOnlyParent {
+			return el
+		})
+		spring.Child(first2).Children().Children(rest2...).ChildText("hello")
+		if tags := parentTestChildTags(t, p2.children); !slices.Equal(tags, want) {
+			t.Fatalf("got %v, want %v", tags, want)
+		}
+	})
+
+	t.Run("AnimatedNoneIsNoOp", func(t *testing.T) {
+		anim := &AnimationElement[*Div]{element: None[*Div]()}
+		BindParent(&anim.Parent, anim)
+		anim.Child(&parentTestMarker{tag: "a"}).Children().Children(&parentTestMarker{tag: "b"}).ChildText("x")
+
+		spring := &SpringAnimationElement[*Div]{element: None[*Div]()}
+		BindParent(&spring.Parent, spring)
+		spring.Child(&parentTestMarker{tag: "a"}).Children().Children(&parentTestMarker{tag: "b"}).ChildText("x")
+	})
+
+	t.Run("NonParentPanics", func(t *testing.T) {
+		s := &Stateful[nonParentTestElement]{element: nonParentTestElement{}}
+		BindParent(&s.Parent, s)
+		assertPanicsWith(t, "Stateful.Child", "", func() { s.Child(Empty{}) })
+		assertPanicsWith(t, "Stateful.Children", "", func() { s.Children(Empty{}) })
+		assertPanicsWith(t, "Stateful.ChildrenEmpty", "", func() { s.Children() })
+		assertPanicsWith(t, "Stateful.ChildText", "", func() { s.ChildText("x") })
+
+		wantMsg := "gpui: gpui.nonParentTestElement does not implement ParentElement"
+		anim := WithAnimation(nonParentTestElement{}, ElementIDName("anim-non-parent"), NewAnimation(time.Second), func(el nonParentTestElement, _ float32) nonParentTestElement {
+			return el
+		})
+		assertPanicsWith(t, "AnimationElement.Child", wantMsg, func() { anim.Child(Empty{}) })
+		assertPanicsWith(t, "AnimationElement.Children", wantMsg, func() { anim.Children(Empty{}) })
+		assertPanicsWith(t, "AnimationElement.ChildrenEmpty", wantMsg, func() { anim.Children() })
+		assertPanicsWith(t, "AnimationElement.ChildText", wantMsg, func() { anim.ChildText("x") })
+
+		spring := WithSpring(nonParentTestElement{}, ElementIDName("spring-non-parent"), NewSpringAnimation(NewSpringConfig(100, 10, 1)).To(float32(1)), func(el nonParentTestElement, _ float32) nonParentTestElement {
+			return el
+		})
+		assertPanicsWith(t, "SpringAnimationElement.Child", wantMsg, func() { spring.Child(Empty{}) })
+		assertPanicsWith(t, "SpringAnimationElement.Children", wantMsg, func() { spring.Children(Empty{}) })
+		assertPanicsWith(t, "SpringAnimationElement.ChildrenEmpty", wantMsg, func() { spring.Children() })
+		assertPanicsWith(t, "SpringAnimationElement.ChildText", wantMsg, func() { spring.ChildText("x") })
+	})
+}
+
+func TestParentFastPath_ZeroExtraAllocs(t *testing.T) {
+	childA := (&parentTestMarker{tag: "a"}).IntoAnyElement()
+	childB := (&parentTestMarker{tag: "b"}).IntoAnyElement()
+	childC := (&parentTestMarker{tag: "c"}).IntoAnyElement()
+	var singleChild IntoElement = childA
+	batch := []IntoElement{childA, childB, childC}
+
+	var sink AnyElement
+	baselineTextAllocs := testing.AllocsPerRun(100, func() {
+		sink = SharedString("hello").IntoAnyElement()
+	})
+	_ = sink
+
+	type allocCase struct {
+		name      string
+		reset     func()
+		child     func()
+		children  func()
+		empty     func()
+		childText func()
+	}
+
+	div := NewDiv()
+	div.children = make([]AnyElement, 0, 8)
+
+	statefulDiv := NewDiv()
+	statefulDiv.children = make([]AnyElement, 0, 8)
+	stateful := statefulDiv.ID(ElementIDName("alloc-stateful"))
+
+	anchored := NewAnchored()
+	anchored.children = make([]AnyElement, 0, 8)
+
+	imgCache := NewImageCache(AnyImageCache{})
+	imgCache.children = make([]AnyElement, 0, 8)
+
+	animDiv := NewDiv()
+	animDiv.children = make([]AnyElement, 0, 8)
+	anim := WithAnimation(animDiv, ElementIDName("alloc-anim"), NewAnimation(time.Second), func(el *Div, _ float32) *Div {
+		return el
+	})
+
+	springDiv := NewDiv()
+	springDiv.children = make([]AnyElement, 0, 8)
+	spring := WithSpring(springDiv, ElementIDName("alloc-spring"), NewSpringAnimation(NewSpringConfig(100, 10, 1)).To(float32(1)), func(el *Div, _ float32) *Div {
+		return el
+	})
+
+	cases := []allocCase{
+		{
+			name:      "Div",
+			reset:     func() { div.children = div.children[:0] },
+			child:     func() { div.Child(singleChild) },
+			children:  func() { div.Children(batch...) },
+			empty:     func() { div.Children() },
+			childText: func() { div.ChildText("hello") },
+		},
+		{
+			name:      "Stateful",
+			reset:     func() { statefulDiv.children = statefulDiv.children[:0] },
+			child:     func() { stateful.Child(singleChild) },
+			children:  func() { stateful.Children(batch...) },
+			empty:     func() { stateful.Children() },
+			childText: func() { stateful.ChildText("hello") },
+		},
+		{
+			name:      "Anchored",
+			reset:     func() { anchored.children = anchored.children[:0] },
+			child:     func() { anchored.Child(singleChild) },
+			children:  func() { anchored.Children(batch...) },
+			empty:     func() { anchored.Children() },
+			childText: func() { anchored.ChildText("hello") },
+		},
+		{
+			name:      "ImageCacheElement",
+			reset:     func() { imgCache.children = imgCache.children[:0] },
+			child:     func() { imgCache.Child(singleChild) },
+			children:  func() { imgCache.Children(batch...) },
+			empty:     func() { imgCache.Children() },
+			childText: func() { imgCache.ChildText("hello") },
+		},
+		{
+			name:      "AnimationElement",
+			reset:     func() { animDiv.children = animDiv.children[:0] },
+			child:     func() { anim.Child(singleChild) },
+			children:  func() { anim.Children(batch...) },
+			empty:     func() { anim.Children() },
+			childText: func() { anim.ChildText("hello") },
+		},
+		{
+			name:      "SpringAnimationElement",
+			reset:     func() { springDiv.children = springDiv.children[:0] },
+			child:     func() { spring.Child(singleChild) },
+			children:  func() { spring.Children(batch...) },
+			empty:     func() { spring.Children() },
+			childText: func() { spring.ChildText("hello") },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if allocs := testing.AllocsPerRun(100, func() {
+				tc.reset()
+				tc.child()
+			}); allocs != 0 {
+				t.Fatalf("Child allocs = %.2f, want 0", allocs)
+			}
+			if allocs := testing.AllocsPerRun(100, func() {
+				tc.reset()
+				tc.children()
+			}); allocs != 0 {
+				t.Fatalf("Children allocs = %.2f, want 0", allocs)
+			}
+			if allocs := testing.AllocsPerRun(100, func() {
+				tc.reset()
+				tc.empty()
+			}); allocs != 0 {
+				t.Fatalf("Children() empty allocs = %.2f, want 0", allocs)
+			}
+			if allocs := testing.AllocsPerRun(100, func() {
+				tc.reset()
+				tc.childText()
+			}); allocs != baselineTextAllocs {
+				t.Fatalf("ChildText allocs = %.2f, want %.2f (0 extra over SharedString.IntoAnyElement)", allocs, baselineTextAllocs)
+			}
+		})
+	}
+
+	custom := newCustomExtendOnlyParent()
+	if allocs := testing.AllocsPerRun(100, func() {
+		custom.Children()
+	}); allocs != 0 {
+		t.Fatalf("custom ParentElement Children() empty allocs = %.2f, want 0", allocs)
+	}
+}

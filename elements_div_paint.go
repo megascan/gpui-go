@@ -1957,6 +1957,31 @@ func (s *Stateful[E]) Extend(elements []AnyElement) {
 	any(s.element).(ParentElement).Extend(elements)
 }
 
+func (s *Stateful[E]) appendChild(element AnyElement) {
+	if appender, ok := any(s.element).(parentChildAppender); ok {
+		appender.appendChild(element)
+		return
+	}
+	any(s.element).(ParentElement).Extend([]AnyElement{element})
+}
+
+func (s *Stateful[E]) appendChildren(children []IntoElement) {
+	if appender, ok := any(s.element).(parentChildAppender); ok {
+		appender.appendChildren(children)
+		return
+	}
+	parent := any(s.element).(ParentElement)
+	if len(children) == 0 {
+		parent.Extend(nil)
+		return
+	}
+	elements := make([]AnyElement, 0, len(children))
+	for _, child := range children {
+		elements = append(elements, child.IntoAnyElement())
+	}
+	parent.Extend(elements)
+}
+
 // IntoAnyElement returns the inner element's AnyElement; E must implement IntoElement (D-COND).
 func (s *Stateful[E]) IntoAnyElement() AnyElement {
 	return any(s.element).(IntoElement).IntoAnyElement()
