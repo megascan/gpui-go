@@ -188,7 +188,9 @@ func (d *A11yDemo) Render(_ *gpui.Window, cx *gpui.Context[A11yDemo]) gpui.IntoE
 						Px3().
 						Py1().
 						RoundedMd().
-						Bg(gpui.Rgb(0x585b70)).
+						Border1().
+						BorderColor(gpui.Rgb(0x7f849c)).
+						Bg(gpui.Rgb(0x45475a)).
 						CursorPointer().
 						OnClick(cx.Listener(func(this *A11yDemo, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[A11yDemo]) {
 							this.count = 0
@@ -215,7 +217,7 @@ func (d *A11yDemo) Render(_ *gpui.Window, cx *gpui.Context[A11yDemo]) gpui.IntoE
 						RoundedFull().
 						CursorPointer().
 						When(d.enabled, func(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] { return el.Bg(gpui.Rgb(0x89b4fa)) }).
-						When(!d.enabled, func(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] { return el.Bg(gpui.Rgb(0x585b70)) }).
+						When(!d.enabled, func(el *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] { return el.Bg(gpui.Rgb(0x727791)) }).
 						Child(
 							gpui.NewDiv().
 								Size(gpui.Px(20.)).

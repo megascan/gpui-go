@@ -11,15 +11,16 @@ import (
 
 var (
 	colorBg      = gpui.Rgb(0x1e2127)
-	colorTrack   = gpui.Rgb(0x3e4451)
+	colorTrack   = gpui.Rgb(0x656e7d)
 	colorAccent  = gpui.Rgb(0x61afef)
+	colorFocus   = gpui.Rgb(0x93c5fd)
 	colorThumb   = gpui.Rgb(0xf5f6f7)
 	colorText    = gpui.Rgb(0xdcdfe4)
-	colorMuted   = gpui.Rgb(0x7f848e)
+	colorMuted   = gpui.Rgb(0x949cab)
 	colorDanger  = gpui.Rgb(0xe06c75)
 	colorFree    = gpui.Rgb(0x98c379)
 	colorEase    = gpui.Rgb(0xe5c07b)
-	colorBlocked = gpui.Rgb(0x4b5263)
+	colorBlocked = gpui.Rgb(0x656e7d)
 )
 
 var quadNames = []string{"Hard min", "Soft min", "Soft max", "Hard max"}
@@ -59,7 +60,15 @@ func thumb(t slider.ThumbState) gpui.IntoElement {
 	}
 	el := gpui.NewDiv().Size(size).Rounded(size).Bg(colorThumb).Border2().BorderColor(border)
 	if t.Focused {
-		el = el.Border3()
+		return gpui.NewDiv().
+			Size(size + gpui.Px(8)).
+			Rounded(size + gpui.Px(8)).
+			Border2().
+			BorderColor(colorFocus).
+			Flex().
+			ItemsCenter().
+			JustifyCenter().
+			Child(el)
 	}
 	return el
 }
@@ -83,10 +92,15 @@ func rangeStyle(lit func(index, thumbs int) bool, thumbs int) slider.Style {
 
 func quadStyle() slider.Style {
 	zone := []gpui.Rgba{colorBlocked, colorEase, colorFree, colorEase, colorBlocked}
+	heights := []gpui.Pixels{gpui.Px(3), gpui.Px(6), gpui.Px(12), gpui.Px(6), gpui.Px(3)}
 	return slider.Style{
 		Height: gpui.Px(24),
 		Fill: func(seg slider.Segment, _ slider.State) gpui.IntoElement {
-			return gpui.NewDiv().WFull().H(gpui.Px(8)).Bg(zone[seg.Index])
+			el := gpui.NewDiv().WFull().H(heights[seg.Index]).Bg(zone[seg.Index])
+			if seg.Index == 2 {
+				el = el.Border1().BorderColor(colorThumb)
+			}
+			return el
 		},
 		Thumb: func(t slider.ThumbState) gpui.IntoElement {
 			if t.Index != 0 && t.Index != 3 {
@@ -96,7 +110,20 @@ func quadStyle() slider.Style {
 			if t.Rejected {
 				border = colorDanger
 			}
-			return gpui.NewDiv().W(gpui.Px(6)).H(gpui.Px(22)).Rounded(gpui.Px(2)).Bg(colorThumb).Border1().BorderColor(border)
+			barEl := gpui.NewDiv().W(gpui.Px(6)).H(gpui.Px(22)).Rounded(gpui.Px(2)).Bg(colorThumb).Border1().BorderColor(border)
+			if t.Focused {
+				return gpui.NewDiv().
+					W(gpui.Px(14)).
+					H(gpui.Px(24)).
+					Rounded(gpui.Px(4)).
+					Border2().
+					BorderColor(colorFocus).
+					Flex().
+					ItemsCenter().
+					JustifyCenter().
+					Child(barEl)
+			}
+			return barEl
 		},
 	}
 }
@@ -173,7 +200,7 @@ func (e *Example) Render(window *gpui.Window, cx *gpui.Context[Example]) gpui.In
 		Child(single).
 		Child(label(fmt.Sprintf("Speed %g-%g CPS (thumbs swap)", e.cps[0], e.cps[1]))).
 		Child(gpui.NewDiv().Pb(gpui.Px(18)).Child(pair)).
-		Child(label(fmt.Sprintf("Clamp soft %g-%g, hard %g-%g", e.limit[1], e.limit[2], e.limit[0], e.limit[3]))).
+		Child(label(fmt.Sprintf("Clamp soft %g-%g (thick), hard %g-%g (thin)", e.limit[1], e.limit[2], e.limit[0], e.limit[3]))).
 		Child(quad).
 		Child(gpui.NewDiv().H(gpui.Px(16)).TextSize(gpui.Px(12)).TextColor(colorDanger).ChildText(e.quadErr)).
 		Child(gpui.NewDiv().TextSize(gpui.Px(12)).TextColor(colorMuted).ChildText(e.status))

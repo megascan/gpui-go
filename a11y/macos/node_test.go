@@ -90,3 +90,124 @@ func TestPatch_MethodTypeEncoding(t *testing.T) {
 		t.Fatal("countArgs")
 	}
 }
+
+func TestNode_ExtendedStatesAndAttributes(t *testing.T) {
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetChildren([]a11y.NodeID{1, 2})
+	item := a11y.NewNode(a11y.RoleTreeItem)
+	item.SetExpanded(true)
+	item.SetBusy()
+	item.SetInvalid(a11y.InvalidSpelling)
+	item.SetHasPopup(a11y.HasPopupMenu)
+	item.SetAriaCurrent(a11y.AriaCurrentPage)
+	item.SetLive(a11y.LivePolite)
+	item.SetLiveAtomic()
+	item.SetRequired()
+	errNode := a11y.NewNode(a11y.RoleAlert)
+	errNode.SetLabel("Bad value")
+	item.SetErrorMessage(2)
+
+	tree := consumer.NewTree(a11y.TreeUpdate{
+		Nodes:  []a11y.NodeEntry{{ID: 0, Node: root}, {ID: 1, Node: item}, {ID: 2, Node: errNode}},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, false)
+	node, ok := tree.State().NodeByTreeLocalID(1, a11y.TreeIDRoot())
+	if !ok {
+		t.Fatal("item missing")
+	}
+	w := nodeWrapper{&node}
+	if exp, ok := w.isExpanded(); !ok || !exp {
+		t.Fatalf("isExpanded = (%v, %v)", exp, ok)
+	}
+	if disc, ok := w.isDisclosed(); !ok || !disc {
+		t.Fatalf("isDisclosed = (%v, %v)", disc, ok)
+	}
+	if v, ok := w.invalidAttr(); !ok || v != "spelling" {
+		t.Fatalf("invalidAttr = (%q, %v)", v, ok)
+	}
+	if v, ok := w.hasPopupAttr(); !ok || v != "menu" {
+		t.Fatalf("hasPopupAttr = (%q, %v)", v, ok)
+	}
+	if v, ok := w.ariaCurrentAttr(); !ok || v != "page" {
+		t.Fatalf("ariaCurrentAttr = (%q, %v)", v, ok)
+	}
+	if v, ok := w.ariaLiveAttr(); !ok || v != "polite" {
+		t.Fatalf("ariaLiveAttr = (%q, %v)", v, ok)
+	}
+	if !w.hasCustomAccessibilityAttribute() {
+		t.Fatal("expected custom accessibility attribute support")
+	}
+}
+
+func TestEvent_LiveRegionFallsBackToLabelAndRowExpandNotifications(t *testing.T) {
+	makeTree := func(label, value string, live a11y.Live, expanded bool) a11y.TreeUpdate {
+		root := a11y.NewNode(a11y.RoleWindow)
+		root.SetChildren([]a11y.NodeID{1, 2})
+		status := a11y.NewNode(a11y.RoleStatus)
+		status.SetLive(live)
+		if label != "" {
+			status.SetLabel(label)
+		}
+		if value != "" {
+			status.SetValue(value)
+		}
+		row := a11y.NewNode(a11y.RoleTreeItem)
+		row.SetExpanded(expanded)
+		return a11y.TreeUpdate{
+			Nodes:  []a11y.NodeEntry{{ID: 0, Node: root}, {ID: 1, Node: status}, {ID: 2, Node: row}},
+			Tree:   gpuiutil.Some(a11y.NewTree(0)),
+			TreeID: a11y.TreeIDRoot(),
+			Focus:  0,
+		}
+	}
+
+	tree := consumer.NewTree(makeTree("", "", a11y.LivePolite, false), false)
+	gen := newEventGenerator(nil)
+	tree.UpdateAndProcessChanges(makeTree("Saved", "", a11y.LivePolite, true), gen)
+
+	var announced []queuedEventAnnouncement
+	var notifications []string
+	for _, ev := range gen.events {
+		switch e := ev.(type) {
+		case queuedEventAnnouncement:
+			announced = append(announced, e)
+		case queuedEventGeneric:
+			notifications = append(notifications, e.notification)
+		}
+	}
+	if len(announced) != 1 || announced[0].text != "Saved" || announced[0].priority != nsAccessibilityPriorityMedium {
+		t.Fatalf("announced = %+v", announced)
+	}
+	foundExpanded := false
+	for _, n := range notifications {
+		if n == "NSAccessibilityRowExpandedNotification" {
+			foundExpanded = true
+		}
+	}
+	if !foundExpanded {
+		t.Fatalf("missing row expanded notification in %v", notifications)
+	}
+
+	gen = newEventGenerator(nil)
+	tree.UpdateAndProcessChanges(makeTree("Ignored", "Alert text", a11y.LiveAssertive, false), gen)
+	announced = nil
+	foundCollapsed := false
+	for _, ev := range gen.events {
+		switch e := ev.(type) {
+		case queuedEventAnnouncement:
+			announced = append(announced, e)
+		case queuedEventGeneric:
+			if e.notification == "NSAccessibilityRowCollapsedNotification" {
+				foundCollapsed = true
+			}
+		}
+	}
+	if len(announced) != 1 || announced[0].text != "Alert text" || announced[0].priority != nsAccessibilityPriorityHigh {
+		t.Fatalf("value precedence announced = %+v", announced)
+	}
+	if !foundCollapsed {
+		t.Fatal("missing row collapsed notification")
+	}
+}

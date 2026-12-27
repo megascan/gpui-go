@@ -525,3 +525,54 @@ func TestNode_EnqueueSimplePropertyChanges_ControlsUnchangedPreservesExistingRef
 		t.Fatalf("target 2 refcount %d after unchanged enqueue, want 1", target2Obj.RefCount())
 	}
 }
+
+func TestNode_AriaPropertiesAndInvalid(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetChildren([]a11y.NodeID{1, 2})
+	invalidInput := a11y.NewNode(a11y.RoleTextInput)
+	invalidInput.SetBusy()
+	invalidInput.SetLiveAtomic()
+	invalidInput.SetRequired()
+	invalidInput.SetAriaCurrent(a11y.AriaCurrentPage)
+	invalidInput.SetHasPopup(a11y.HasPopupMenu)
+	invalidInput.SetInvalid(a11y.InvalidGrammar)
+	invalidInput.SetExpanded(true)
+
+	validInput := a11y.NewNode(a11y.RoleTextInput)
+
+	tree := consumer.NewTree(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: invalidInput},
+			{ID: 2, Node: validInput},
+		},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, true)
+	context := newContext(WindowHandle{}, tree, &recordingHandler{}, false)
+	defer context.Release()
+
+	n1 := nodeByLocalID(t, context, 1)
+	var buf []uint16
+	w1 := nodeWrapper{node: &n1, stringBuffer: &buf}
+	wantProps := "atomic=true;busy=true;current=page;haspopup=menu;invalid=grammar"
+	if got := w1.ariaProperties(); !got.ok || got.value != wantProps {
+		t.Fatalf("ariaProperties = %+v, want %q", got, wantProps)
+	}
+	if w1.isDataValidForForm() != false {
+		t.Fatal("invalid input reported IsDataValidForForm=true")
+	}
+	if w1.isRequired() != true {
+		t.Fatal("required input reported IsRequired=false")
+	}
+	if w1.expandCollapseState() != expandCollapseStateExpanded {
+		t.Fatalf("expandCollapseState = %v", w1.expandCollapseState())
+	}
+
+	n2 := nodeByLocalID(t, context, 2)
+	w2 := nodeWrapper{node: &n2, stringBuffer: &buf}
+	if w2.isDataValidForForm() != true {
+		t.Fatal("valid input reported IsDataValidForForm=false")
+	}
+}

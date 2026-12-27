@@ -883,6 +883,7 @@ func (w *webWindowInner) registerPaste() *EventListenerHandle {
 					handler.Paste(gpui.NewClipboardItemString(s))
 					return struct{}{}
 				})
+				w.scheduleImeMirrorSync()
 			}
 			return
 		}

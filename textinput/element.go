@@ -90,7 +90,7 @@ func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorEl
 	style.FlexShrink = 1
 	style.MinSize.Width = gpui.Px(0).ToLength()
 	if err != nil || !info.multiline {
-		style.Size.Height = window.LineHeight().ToLength()
+		style.Size.Height = max(window.LineHeight(), gpui.Px(24)).ToLength()
 		return window.RequestLayout(style, nil, cx), struct{}{}
 	}
 	style.MinSize.Height = gpui.Px(0).ToLength()
@@ -285,7 +285,7 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 	renderText, color := display, textColor
 	if raw == "" {
 		renderText = t.placeholder
-		color = t.style.PlaceholderColor.UnwrapOr(textColor.Opacity(0.5))
+		color = t.style.PlaceholderColor.UnwrapOr(textColor.Opacity(0.56))
 	}
 	run := gpui.TextRun{Len: len(renderText), Font: style.Font(), Color: color}
 	runs := []gpui.TextRun{run}
@@ -346,7 +346,7 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 		return state
 	}
 	if s, end := t.model.Selection(); s < end {
-		selColor := t.style.SelectionColor.UnwrapOr(textColor.Opacity(0.25))
+		selColor := t.style.SelectionColor.UnwrapOr(textColor.Opacity(0.42))
 		ds, de := dmap.rawToDisplay(s), dmap.rawToDisplay(end)
 		state.selections = []gpui.PaintQuad{gpui.NewFill(gpui.BoundsFromCorners(
 			gpui.NewPoint(origin+line.XForIndex(ds), bounds.Top()),
@@ -421,7 +421,7 @@ func (t *TextInput) prepaintMultiline(
 	originX := bounds.Left() - scrollX
 	originY := bounds.Top() - scrollY
 	if s, end := t.model.Selection(); s < end && snap.rawText != "" {
-		selColor := t.style.SelectionColor.UnwrapOr(textColor.Opacity(0.25))
+		selColor := t.style.SelectionColor.UnwrapOr(textColor.Opacity(0.42))
 		ds, de := snap.dmap.rawToDisplay(s), snap.dmap.rawToDisplay(end)
 		for _, vl := range visLines {
 			if de <= vl.dispStart {

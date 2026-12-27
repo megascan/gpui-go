@@ -207,6 +207,7 @@ const (
 	uiaToggleToggleStatePropertyID                 uiaPropertyID = 30086
 	uiaAriaRolePropertyID                          uiaPropertyID = 30101
 	uiaAriaPropertiesPropertyID                    uiaPropertyID = 30102
+	uiaIsDataValidForFormPropertyID                uiaPropertyID = 30103
 	uiaControllerForPropertyID                     uiaPropertyID = 30104
 	uiaProviderDescriptionPropertyID               uiaPropertyID = 30107
 	uiaLiveSettingPropertyID                       uiaPropertyID = 30135

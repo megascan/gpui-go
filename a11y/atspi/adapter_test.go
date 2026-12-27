@@ -326,3 +326,62 @@ func TestAdapter_ReleaseRemovesAdapter(t *testing.T) {
 		t.Fatalf("last event = %+v", log.events[len(log.events)-1])
 	}
 }
+
+type interfaceLog struct {
+	registered   int
+	unregistered int
+	events       []Event
+}
+
+func (l *interfaceLog) RegisterInterfaces(*Adapter, consumer.NodeID, InterfaceSet) {
+	l.registered++
+}
+func (l *interfaceLog) UnregisterInterfaces(*Adapter, consumer.NodeID, InterfaceSet) {
+	l.unregistered++
+}
+func (l *interfaceLog) EmitEvent(_ *Adapter, event Event) {
+	l.events = append(l.events, event)
+}
+
+func TestAdapter_ExtendedStateChangesAndReleaseUnregisters(t *testing.T) {
+	log := &interfaceLog{}
+	appContext := NewAppContext(gpuiutil.None[string]())
+	adapter := NewAdapter(appContext, log, initialTree(), true, WindowBounds{}, noOpActionHandler{})
+	if log.registered != 2 {
+		t.Fatalf("initial registered = %d, want 2", log.registered)
+	}
+
+	log.events = nil
+	btn := a11y.NewNode(a11y.RoleButton)
+	btn.SetExpanded(true)
+	btn.SetBusy()
+	btn.SetInvalid(a11y.InvalidTrue)
+	btn.SetHasPopup(a11y.HasPopupMenu)
+	adapter.Update(update([]a11y.NodeEntry{{ID: 1, Node: btn}}))
+
+	seen := map[State]bool{}
+	for _, e := range log.events {
+		if o, ok := e.(EventObject); ok {
+			if sc, ok := o.Event.(ObjectEventStateChanged); ok && sc.Value {
+				seen[sc.State] = true
+			}
+		}
+	}
+	for _, want := range []State{StateExpandable, StateExpanded, StateBusy, StateInvalidEntry, StateHasPopup} {
+		if !seen[want] {
+			t.Fatalf("missing StateChanged(%v, true) in %+v", want, log.events)
+		}
+	}
+
+	log.registered = 0
+	log.unregistered = 0
+	adapter.RegisterTree()
+	if log.registered != 2 {
+		t.Fatalf("RegisterTree registered = %d, want 2", log.registered)
+	}
+
+	adapter.Release()
+	if log.unregistered != 2 {
+		t.Fatalf("Release unregistered = %d, want 2", log.unregistered)
+	}
+}

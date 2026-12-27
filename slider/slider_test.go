@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 type sliderHost struct {
@@ -306,5 +307,44 @@ func TestSlider_KeyboardStepEases(t *testing.T) {
 		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
 		f.cx.RunUntilParked()
 		check(t, "lands", f.host().thumbs[0].Fraction, 0.5)
+	})
+}
+
+func TestSlider_A11yDisabledAndEscapeAbortDrag(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{4}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+		f.cx.Update(func(_ *gpui.Window, cx *gpui.App) {
+			f.view.Update(cx, func(h *sliderHost, cx *gpui.Context[sliderHost]) {
+				h.disabled = true
+				cx.Notify()
+			})
+		})
+		f.cx.ActivateA11y()
+		f.cx.RunUntilParked()
+		update, ok := f.cx.LastA11yTreeUpdate()
+		check(t, "has a11y update", ok, true)
+		foundDisabled := false
+		for _, entry := range update.Nodes {
+			if entry.Node.Role() == a11y.RoleSlider && entry.Node.IsDisabled() {
+				foundDisabled = true
+			}
+		}
+		check(t, "disabled slider exposed in a11y", foundDisabled, true)
+	})
+
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{4}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+		f.cx.SimulateMouseDown(f.at(0.4), gpui.MouseButtonLeft, gpui.Modifiers{})
+		f.cx.SimulateMouseMove(f.at(0.8), gpui.Some(gpui.MouseButtonLeft), gpui.Modifiers{})
+		f.cx.RunUntilParked()
+		check(t, "dragging before escape", f.host().handle.Dragging(), true)
+		check(t, "moved during drag", f.host().values, []float64{8})
+		f.cx.SimulateKeystrokes("escape")
+		f.cx.RunUntilParked()
+		check(t, "drag ended on escape", f.host().handle.Dragging(), false)
+		check(t, "values reverted on escape", f.host().values, []float64{4})
+		check(t, "no commit on escape", f.host().commits, 0)
 	})
 }

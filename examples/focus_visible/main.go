@@ -140,25 +140,34 @@ func styled(style *gpui.StyleRefinement) *gpui.Styled[*gpui.StyleRefinement] {
 func buttonBase(id string, label string) *gpui.Stateful[*gpui.Div] {
 	return gpui.NewDiv().
 		ID(id).
-		H16().
 		WFull().
-		Flex().
-		JustifyCenter().
-		ItemsCenter().
-		Bg(gpui.Rgb(0x2563eb)).
-		TextColor(gpui.White()).
-		RoundedMd().
+		P(gpui.Px(2)).
+		Border4().
+		BorderColor(gpui.Rgb(0xf3f4f6)).
+		Bg(gpui.Rgb(0xf3f4f6)).
+		RoundedLg().
 		CursorPointer().
-		Hover(func(style *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(style).Bg(gpui.Rgb(0x1d4ed8)) }).
-		ChildText(label)
+		Child(
+			gpui.NewDiv().
+				H16().
+				WFull().
+				Flex().
+				JustifyCenter().
+				ItemsCenter().
+				Bg(gpui.Rgb(0x2563eb)).
+				TextColor(gpui.White()).
+				RoundedMd().
+				Hover(func(style *gpui.StyleRefinement) *gpui.StyleRefinement { return styled(style).Bg(gpui.Rgb(0x1d4ed8)) }).
+				ChildText(label),
+		)
 }
 
 func focusStyle(style *gpui.StyleRefinement) *gpui.StyleRefinement {
-	return styled(styled(style).Border4()).BorderColor(gpui.Rgb(0xfbbf24))
+	return styled(styled(style).Border4()).BorderColor(gpui.Rgb(0xb45309))
 }
 
 func focusVisibleStyle(style *gpui.StyleRefinement) *gpui.StyleRefinement {
-	return styled(styled(style).Border4()).BorderColor(gpui.Rgb(0x10b981))
+	return styled(styled(style).Border4()).BorderColor(gpui.Rgb(0x047857))
 }
 
 func heading(text string) *gpui.Div {

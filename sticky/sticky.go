@@ -18,11 +18,12 @@ type Options struct {
 }
 
 type state struct {
-	scroll    gpui.ScrollHandle
-	headerIx  []int
-	maxHeader gpui.Pixels
-	pin       Pin
-	pinned    bool
+	scroll        gpui.ScrollHandle
+	headerIx      []int
+	headerHeights []gpui.Pixels
+	maxHeader     gpui.Pixels
+	pin           Pin
+	pinned        bool
 }
 
 // Handle keeps the scroll position and the last pinned header. Copies share state; create one
@@ -82,9 +83,13 @@ func New(h Handle, opts Options) *gpui.Stateful[*gpui.Div] {
 		list = opts.List(list)
 	}
 	n := 0
-	for _, sec := range opts.Sections {
+	for i, sec := range opts.Sections {
 		s.headerIx = append(s.headerIx, n)
-		list = list.Child(gpui.NewDiv().FlexNone().Child(sec.Header(false)))
+		if s.pinned && s.pin.Section == i && i < len(s.headerHeights) && s.headerHeights[i] > 0 {
+			list = list.Child(gpui.NewDiv().FlexNone().H(s.headerHeights[i]))
+		} else {
+			list = list.Child(gpui.NewDiv().FlexNone().Child(sec.Header(false)))
+		}
 		n++
 		for _, row := range sec.Rows {
 			list = list.Child(gpui.NewDiv().FlexNone().Child(row))
@@ -93,13 +98,27 @@ func New(h Handle, opts Options) *gpui.Stateful[*gpui.Div] {
 	}
 	sections := opts.Sections
 	overlay := gpui.NewCanvas(func(_ gpui.Bounds[gpui.Pixels], window *gpui.Window, cx *gpui.App) *pinnedHeader {
+		prevMax := s.maxHeader
+		prevPinned := s.pinned
+		prevSection := s.pin.Section
 		spans, scrollTop, vp := h.spans()
 		s.maxHeader = 0
-		for _, sp := range spans {
+		if len(s.headerHeights) < len(spans) {
+			s.headerHeights = make([]gpui.Pixels, len(spans))
+		} else {
+			s.headerHeights = s.headerHeights[:len(spans)]
+		}
+		for i, sp := range spans {
 			s.maxHeader = max(s.maxHeader, sp.Height)
+			s.headerHeights[i] = sp.Height
 		}
 		pin, ok := Compute(spans, scrollTop)
 		s.pin, s.pinned = pin, ok
+		if s.maxHeader != prevMax || s.pinned != prevPinned || (s.pinned && s.pin.Section != prevSection) {
+			window.Defer(cx, func(window *gpui.Window, _ *gpui.App) {
+				window.Refresh()
+			})
+		}
 		if !ok || pin.Section >= len(sections) {
 			return nil
 		}

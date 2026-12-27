@@ -92,6 +92,8 @@ func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stat
 		Role(a11y.RoleCheckBox).
 		AriaToggled(opts.State.Toggled()).
 		AriaDisabled(opts.Disabled).
+		MinW(gpui.Px(24)).
+		MinH(gpui.Px(24)).
 		Flex().
 		FlexRow().
 		ItemsCenter().
@@ -134,7 +136,7 @@ func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stat
 	if opts.Style.Box != nil {
 		box = opts.Style.Box(state)
 	} else {
-		box = defaultCheckboxBox(state)
+		box = defaultCheckboxBox(state, window)
 	}
 	if box != nil {
 		el = el.Child(box)
@@ -150,9 +152,13 @@ func Checkbox(opts CheckboxOptions, window *gpui.Window, _ *gpui.App) *gpui.Stat
 	return el
 }
 
-func defaultCheckboxBox(state CheckboxState) gpui.IntoElement {
-	border := gpui.Rgba{R: 0.55, G: 0.58, B: 0.64, A: 1}
-	mark := gpui.Rgba{R: 0.9, G: 0.92, B: 0.96, A: 1}
+func defaultCheckboxBox(state CheckboxState, window *gpui.Window) gpui.IntoElement {
+	border := gpui.Rgb(0x8c94a3)
+	mark := gpui.Rgb(0xe6ebf5)
+	if isLightAppearance(window) {
+		border = gpui.Rgb(0x596070)
+		mark = gpui.Rgb(0x1b6ec2)
+	}
 	if state.Disabled {
 		border.A = 0.4
 		mark.A = 0.4

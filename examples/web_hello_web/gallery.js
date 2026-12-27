@@ -2,6 +2,7 @@ const route = window.location.pathname.replace(/\/+$/, "") || "/";
 const gallery = document.getElementById("gallery");
 const back = document.getElementById("back");
 const status = document.getElementById("status");
+const errorBanner = document.getElementById("error");
 const example = [...gallery.querySelectorAll("a[data-module]")].find(
     (link) => new URL(link.href).pathname === route,
 );
@@ -9,9 +10,8 @@ const sharedBinary = new Set(["hello-web", "dynamic-fonts"]);
 
 function showError(error) {
     console.error(error);
-    status.hidden = false;
-    status.textContent = `Unable to start example: ${error.message ?? error}`;
-    status.setAttribute("role", "alert");
+    status.textContent = "";
+    errorBanner.textContent = `Unable to start example: ${error.message ?? error}`;
 }
 
 function loadWasmExec() {
@@ -40,18 +40,17 @@ async function startExample(module) {
 if (route !== "/") {
     gallery.hidden = true;
     back.hidden = false;
-    status.hidden = false;
 
     if (!example) {
         showError(new Error(`Unknown example path "${route}". Choose an example from the gallery.`));
     } else {
         const title = example.querySelector("strong").textContent;
-        document.title = `${title} — GPUI Web Examples`;
+        document.title = `${title} - GPUI Web Examples`;
         status.textContent = `Loading ${title}…`;
 
         try {
             await startExample(example.dataset.module);
-            status.hidden = true;
+            status.textContent = "";
         } catch (error) {
             showError(error);
         }

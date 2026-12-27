@@ -993,11 +993,36 @@ func (n Node) Controls() iter.Seq[Node] {
 	state, id, controls := n.TreeState, n.id, n.state.data.Controls()
 	return func(yield func(Node) bool) {
 		for _, controlID := range controls {
-			if !yield(state.mustNode(id.withSameTree(controlID))) {
-				return
+			if target, ok := state.NodeByID(id.withSameTree(controlID)); ok {
+				if !yield(target) {
+					return
+				}
 			}
 		}
 	}
+}
+
+// DescribedBy returns the nodes that describe this node.
+func (n Node) DescribedBy() iter.Seq[Node] {
+	state, id, describedBy := n.TreeState, n.id, n.state.data.DescribedBy()
+	return func(yield func(Node) bool) {
+		for _, descID := range describedBy {
+			if target, ok := state.NodeByID(id.withSameTree(descID)); ok {
+				if !yield(target) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// ErrorMessage returns the node that holds the error message for this node.
+func (n Node) ErrorMessage() (Node, bool) {
+	id, ok := n.state.data.ErrorMessage()
+	if !ok {
+		return Node{}, false
+	}
+	return n.TreeState.NodeByID(n.id.withSameTree(id))
 }
 
 // ActiveDescendant returns the node's active descendant.

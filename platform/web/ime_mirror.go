@@ -116,7 +116,11 @@ func (m *imeMirror) applyConfiguration(configuration gpui.TextInputConfiguration
 		}
 		return "off"
 	}
-	_, _ = jsCall(m.element, "setAttribute", "autocomplete", onOff(configuration.Suggestions))
+	if configuration.Suggestions {
+		_, _ = jsCall(m.element, "setAttribute", "autocomplete", "on")
+	} else {
+		_, _ = jsCall(m.element, "removeAttribute", "autocomplete")
+	}
 	_, _ = jsCall(m.element, "setAttribute", "autocorrect", onOff(configuration.Autocorrect))
 	var autocapitalize string
 	switch configuration.Autocapitalize {

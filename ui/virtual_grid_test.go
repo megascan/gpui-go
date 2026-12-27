@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 func TestVirtualGridColumnsAndRowCount(t *testing.T) {
@@ -136,6 +137,86 @@ func TestVirtualGrid_VirtualizesResizeAndScrollToItem(t *testing.T) {
 		}
 		if read().rendered[0] {
 			t.Fatal("item 0 should not be rendered when scrolled to item 5000")
+		}
+	})
+}
+
+func TestVirtualGrid_A11yRolesAndKeyboardNav(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[virtualGridHost]) *virtualGridHost {
+			g := NewVirtualGridState(40, gpui.Px(100), gpui.Px(10)).
+				WithEstimatedRowHeight(func(int) gpui.Pixels { return gpui.Px(50) })
+			return &virtualGridHost{
+				grid:   g,
+				count:  40,
+				width:  gpui.Px(430),
+				height: gpui.Px(200),
+			}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		read := func() *virtualGridHost {
+			var h *virtualGridHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		_, gridNode, ok := findA11yNodeByRole(update, a11y.RoleGrid)
+		if !ok {
+			t.Fatal("expected RoleGrid in a11y tree")
+		}
+		if rc, ok := gridNode.RowCount(); !ok || rc != 10 {
+			t.Fatalf("grid RowCount = %d (%v), want 10", rc, ok)
+		}
+		if cc, ok := gridNode.ColumnCount(); !ok || cc != 4 {
+			t.Fatalf("grid ColumnCount = %d (%v), want 4", cc, ok)
+		}
+		if _, _, ok := findA11yNodeByRole(update, a11y.RoleRow); !ok {
+			t.Fatal("expected RoleRow in a11y tree")
+		}
+		if _, _, ok := findA11yNodeByRole(update, a11y.RoleGridCell); !ok {
+			t.Fatal("expected RoleGridCell in a11y tree")
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		cx.SimulateKeystrokes("right down")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got != 5 {
+			t.Fatalf("ActiveItem after right+down = %d, want 5", got)
+		}
+		cx.SimulateKeystrokes("end")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got != 7 {
+			t.Fatalf("ActiveItem after end = %d, want 7", got)
+		}
+		cx.SimulateKeystrokes("home")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got != 4 {
+			t.Fatalf("ActiveItem after home = %d, want 4", got)
+		}
+		cx.SimulateKeystrokes("pagedown")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got <= 4 {
+			t.Fatalf("ActiveItem after pagedown = %d, expected > 4", got)
+		}
+		cx.SimulateKeystrokes("left up")
+		cx.RunUntilParked()
+		cx.SimulateKeystrokes("ctrl-home")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got != 0 {
+			t.Fatalf("ActiveItem after ctrl-home = %d, want 0", got)
+		}
+		cx.SimulateKeystrokes("ctrl-end")
+		cx.RunUntilParked()
+		if got := read().grid.ActiveItem(); got != 39 {
+			t.Fatalf("ActiveItem after ctrl-end = %d, want 39", got)
 		}
 	})
 }

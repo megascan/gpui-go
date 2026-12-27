@@ -15,9 +15,9 @@ var (
 	colorBg     = gpui.Rgb(0x1e2127)
 	colorPanel  = gpui.Rgb(0x252931)
 	colorText   = gpui.Rgb(0xdcdfe4)
-	colorMuted  = gpui.Rgb(0x7f848e)
+	colorMuted  = gpui.Rgb(0x949cab)
 	colorAccent = gpui.Rgb(0xe5c07b)
-	colorLine   = gpui.Rgb(0x3e4451)
+	colorLine   = gpui.Rgb(0x656e7d)
 )
 
 type item struct{ name, about string }

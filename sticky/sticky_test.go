@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 func TestCompute(t *testing.T) {
@@ -138,6 +139,71 @@ func TestSticky_PinsPushesAndClicks(t *testing.T) {
 		top := row.Top() + h().handle.Scroll().Offset().Y - vp.Top()
 		if top < 24 {
 			t.Fatalf("revealed row top %v is under the pinned header", top)
+		}
+	})
+}
+
+type a11yHost struct {
+	handle Handle
+}
+
+func (v *a11yHost) Render(_ *gpui.Window, _ *gpui.Context[a11yHost]) gpui.IntoElement {
+	var sections []Section
+	for s := range 3 {
+		var rows []gpui.IntoElement
+		for r := range 4 {
+			rows = append(rows, gpui.NewDiv().ID(fmt.Sprintf("r-%d-%d", s, r)).H(gpui.Px(40)))
+		}
+		secIdx := s
+		sections = append(sections, Section{
+			Header: func(_ bool) gpui.IntoElement {
+				return gpui.NewDiv().
+					ID(fmt.Sprintf("hdr-%d", secIdx)).
+					Role(a11y.RoleButton).
+					AriaLabel(gpui.SharedString(fmt.Sprintf("Section %d", secIdx))).
+					Focusable().
+					TabStop(true).
+					H(gpui.Px(24))
+			},
+			Rows: rows,
+		})
+	}
+	return gpui.NewDiv().SizeFull().Child(New(v.handle, Options{ID: gpui.ElementIDName("menu"), Sections: sections}).W(gpui.Px(200)).H(gpui.Px(100)))
+}
+
+func TestSticky_NoDuplicateHeaderA11yAndFrame1Padding(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[a11yHost]) *a11yHost {
+			return &a11yHost{handle: NewHandle()}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		var h Handle
+		cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app).handle })
+		if h.s.maxHeader != 24 {
+			t.Fatalf("frame-1 maxHeader = %v, want 24", h.s.maxHeader)
+		}
+
+		cx.Update(func(window *gpui.Window, _ *gpui.App) {
+			h.Scroll().SetOffset(gpui.NewPoint(gpui.Px(0), gpui.Px(-50)))
+			window.Refresh()
+		})
+		cx.RunUntilParked()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		sec0Count := 0
+		for _, entry := range update.Nodes {
+			if l, ok := entry.Node.Label(); ok && l == "Section 0" {
+				sec0Count++
+			}
+		}
+		if sec0Count != 1 {
+			t.Fatalf("expected strictly 1 a11y node for pinned Section 0 header, got %d", sec0Count)
 		}
 	})
 }

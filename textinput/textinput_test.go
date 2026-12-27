@@ -1626,3 +1626,49 @@ func TestTextInput_BlinkStopsWhenWindowInactive(t *testing.T) {
 		check(t, "caret remains on when inactive", caret(), true)
 	})
 }
+
+func TestTextInput_FocusVisibleAndPasteFallback(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		var lastState State
+		f := newFixture(tc, Options{
+			Text: "hi",
+			Style: Style{
+				Container: func(el *gpui.Stateful[*gpui.Div], st State) *gpui.Stateful[*gpui.Div] {
+					lastState = st
+					return el
+				},
+			},
+		})
+		defer f.release()
+
+		f.cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(12)), gpui.Modifiers{})
+		f.cx.RunUntilParked()
+		check(t, "mouse focus sets Focused", lastState.Focused, true)
+		check(t, "mouse focus keeps FocusVisible false", lastState.FocusVisible, false)
+
+		f.cx.SimulateKeystrokes("left")
+		f.cx.RunUntilParked()
+		check(t, "keyboard input sets FocusVisible true", lastState.FocusVisible, true)
+
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) {
+			f.view.Read(cx).input.Update(cx, func(in *TextInput, cx *gpui.Context[TextInput]) {
+				in.Paste(gpui.NewClipboardItemString(" world"), window, cx)
+			})
+		})
+		f.cx.RunUntilParked()
+		check(t, "EntityInputHandler.Paste inserts text", f.text(t), "h worldi")
+
+		var handled bool
+		f.cx.Update(func(window *gpui.Window, cx *gpui.App) {
+			f.view.Read(cx).input.Update(cx, func(in *TextInput, cx *gpui.Context[TextInput]) {
+				handled = in.handleKey(&gpui.KeyDownEvent{
+					Keystroke: gpui.Keystroke{
+						Key:       "v",
+						Modifiers: gpui.Modifiers{Control: true},
+					},
+				}, window, cx)
+			})
+		})
+		check(t, "empty clipboard Ctrl+V does not consume key", handled, false)
+	})
+}

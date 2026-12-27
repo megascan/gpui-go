@@ -1,13 +1,16 @@
 package ui
 
 import (
+	"strconv"
+
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/a11y"
 )
 
 const (
-	defaultScrollbarMinThumb  = gpui.Pixels(24)
-	defaultScrollbarThickness = gpui.Pixels(10)
+	defaultScrollbarMinThumb        = gpui.Pixels(24)
+	defaultScrollbarThickness       = gpui.Pixels(24)
+	defaultScrollbarVisualThickness = gpui.Pixels(8)
 )
 
 // Scrollable abstracts a scrollable container driven by a Scrollbar.
@@ -159,10 +162,12 @@ type scrollbarSnapshot struct {
 }
 
 type scrollbarState struct {
-	bounds         gpui.Bounds[gpui.Pixels]
-	dragging       bool
-	dragGrabOffset gpui.Pixels
-	lastRendered   scrollbarSnapshot
+	bounds          gpui.Bounds[gpui.Pixels]
+	dragging        bool
+	dragGrabOffset  gpui.Pixels
+	dragStartOffset gpui.Point[gpui.Pixels]
+	escSub          *gpui.Subscription
+	lastRendered    scrollbarSnapshot
 }
 
 // ScrollbarHandle holds drag state and measured track bounds for a Scrollbar.
@@ -193,7 +198,7 @@ type ScrollbarState struct {
 
 // ScrollbarStyle configures how Scrollbar draws its container, track, and thumb.
 type ScrollbarStyle struct {
-	// Thickness is the cross-axis size (width for vertical, height for horizontal); defaults to 10px.
+	// Thickness is the cross-axis hit size (width for vertical, height for horizontal); defaults to 24px.
 	Thickness gpui.Pixels
 	// Container styles the scrollbar root element after its interaction and ARIA setup.
 	Container func(*gpui.Stateful[*gpui.Div], ScrollbarState) *gpui.Stateful[*gpui.Div]
@@ -216,7 +221,7 @@ type ScrollbarOptions struct {
 }
 
 // Scrollbar builds an accessible, draggable scrollbar bound to opts.Target.
-func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
+func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful[*gpui.Div] {
 	if h.s == nil {
 		panic("ui: zero ScrollbarHandle, create one with NewScrollbarHandle")
 	}
@@ -275,7 +280,14 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 	}
 
 	target := opts.Target
+	clearEscSub := func() {
+		if s.escSub != nil {
+			s.escSub.Unsubscribe()
+			s.escSub = nil
+		}
+	}
 	endDrag := func(window *gpui.Window) {
+		clearEscSub()
 		if !s.dragging {
 			return
 		}
@@ -285,11 +297,31 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		}
 		window.Refresh()
 	}
-	applyThumbStart := func(newThumbStart, curTrackLen, curThumbLen, curMaxOff gpui.Pixels, window *gpui.Window) {
+	cancelDrag := func(window *gpui.Window) {
+		clearEscSub()
+		if !s.dragging {
+			return
+		}
+		s.dragging = false
+		if target != nil {
+			target.SetOffset(s.dragStartOffset)
+		}
+		if hooks, ok := target.(ScrollableDragHooks); ok {
+			hooks.ScrollbarDragEnded()
+		}
+		window.Refresh()
+	}
+	setAxisOffset := func(axisOffset gpui.Pixels, window *gpui.Window) {
 		if target == nil {
 			return
 		}
-		axisOffset := ScrollbarOffsetForThumb(newThumbStart, curTrackLen, curThumbLen, curMaxOff)
+		_, curMax, _ := readScrollAxis(target, axis)
+		if axisOffset > 0 {
+			axisOffset = 0
+		}
+		if axisOffset < -curMax {
+			axisOffset = -curMax
+		}
 		cur := target.Offset()
 		if axis == gpui.AxisVertical {
 			cur.Y = axisOffset
@@ -298,6 +330,80 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		}
 		target.SetOffset(cur)
 		window.Refresh()
+	}
+	stepScroll := func(dir gpui.Pixels, page bool, window *gpui.Window) {
+		if target == nil {
+			return
+		}
+		curVP, curMax, curOff := readScrollAxis(target, axis)
+		if curMax <= 0 {
+			return
+		}
+		step := max(curVP*0.15, gpui.Px(24))
+		if page {
+			step = max(curVP*0.85, gpui.Px(24))
+		}
+		setAxisOffset(curOff-dir*step, window)
+	}
+	applyThumbStart := func(newThumbStart, curTrackLen, curThumbLen, curMaxOff gpui.Pixels, window *gpui.Window) {
+		if target == nil {
+			return
+		}
+		axisOffset := ScrollbarOffsetForThumb(newThumbStart, curTrackLen, curThumbLen, curMaxOff)
+		setAxisOffset(axisOffset, window)
+	}
+
+	if target != nil {
+		root = root.
+			OnA11yAction(a11y.ActionIncrement, func(_ a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+				stepScroll(1, false, window)
+			}).
+			OnA11yAction(a11y.ActionDecrement, func(_ a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+				stepScroll(-1, false, window)
+			}).
+			OnA11yAction(a11y.ActionSetValue, func(data a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+				var pct float64
+				switch d := data.(type) {
+				case a11y.ActionDataNumericValue:
+					pct = float64(d)
+				case a11y.ActionDataValue:
+					parsed, err := strconv.ParseFloat(string(d), 64)
+					if err != nil {
+						return
+					}
+					pct = parsed
+				default:
+					return
+				}
+				if pct < 0 {
+					pct = 0
+				} else if pct > 100 {
+					pct = 100
+				}
+				_, curMax, _ := readScrollAxis(target, axis)
+				setAxisOffset(-(curMax * gpui.Pixels(pct/100)), window)
+			})
+		if axis == gpui.AxisVertical {
+			root = root.
+				OnA11yAction(a11y.ActionScrollDown, func(data a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+					unit, _ := data.(a11y.ActionDataScrollUnit)
+					stepScroll(1, a11y.ScrollUnit(unit) == a11y.ScrollUnitPage, window)
+				}).
+				OnA11yAction(a11y.ActionScrollUp, func(data a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+					unit, _ := data.(a11y.ActionDataScrollUnit)
+					stepScroll(-1, a11y.ScrollUnit(unit) == a11y.ScrollUnitPage, window)
+				})
+		} else {
+			root = root.
+				OnA11yAction(a11y.ActionScrollRight, func(data a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+					unit, _ := data.(a11y.ActionDataScrollUnit)
+					stepScroll(1, a11y.ScrollUnit(unit) == a11y.ScrollUnitPage, window)
+				}).
+				OnA11yAction(a11y.ActionScrollLeft, func(data a11y.ActionData, window *gpui.Window, _ *gpui.App) {
+					unit, _ := data.(a11y.ActionDataScrollUnit)
+					stepScroll(-1, a11y.ScrollUnit(unit) == a11y.ScrollUnitPage, window)
+				})
+		}
 	}
 
 	if visible && target != nil {
@@ -310,6 +416,15 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 			}
 			localPos := axisPoint(ev.Position, axis) - axisOrigin(s.bounds, axis)
 			s.dragging = true
+			s.dragStartOffset = target.Offset()
+			clearEscSub()
+			sub := cx.InterceptKeystrokes(func(kev *gpui.KeystrokeEvent, window *gpui.Window, cx *gpui.App) {
+				if s.dragging && kev.Keystroke.Key == "escape" && !kev.Keystroke.Modifiers.Modified() {
+					cancelDrag(window)
+					cx.StopPropagation()
+				}
+			})
+			s.escSub = &sub
 			if hooks, ok := target.(ScrollableDragHooks); ok {
 				hooks.ScrollbarDragStarted()
 			}
@@ -375,7 +490,7 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		if opts.Style.Track != nil {
 			trackEl = opts.Style.Track(state)
 		} else {
-			trackEl = defaultScrollbarTrack(thickness)
+			trackEl = defaultScrollbarTrack(axis, thickness, window)
 		}
 		if trackEl != nil {
 			root = root.Child(gpui.NewDiv().Absolute().Inset0().Child(trackEl))
@@ -387,7 +502,7 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		if opts.Style.Thumb != nil {
 			thumbEl = opts.Style.Thumb(state)
 		} else {
-			thumbEl = defaultScrollbarThumb(state, thickness)
+			thumbEl = defaultScrollbarThumb(state, thickness, window)
 		}
 		if thumbEl != nil {
 			var box *gpui.Div
@@ -454,14 +569,38 @@ func scrollRatio(maxOffset, offset gpui.Pixels) float64 {
 	return float64(pos / maxOffset)
 }
 
-func defaultScrollbarTrack(thickness gpui.Pixels) gpui.IntoElement {
-	return gpui.NewDiv().SizeFull().Rounded(thickness / 2).Bg(gpui.Rgba{R: 1, G: 1, B: 1, A: 0.06})
+func defaultScrollbarTrack(axis gpui.Axis, thickness gpui.Pixels, window *gpui.Window) gpui.IntoElement {
+	bg := gpui.Rgba{R: 1, G: 1, B: 1, A: 0.08}
+	if isLightAppearance(window) {
+		bg = gpui.Rgba{R: 0, G: 0, B: 0, A: 0.08}
+	}
+	vis := min(thickness, defaultScrollbarVisualThickness)
+	bar := gpui.NewDiv().Rounded(vis / 2).Bg(bg)
+	if axis == gpui.AxisVertical {
+		return gpui.NewDiv().SizeFull().Flex().JustifyCenter().Child(bar.W(vis).HFull())
+	}
+	return gpui.NewDiv().SizeFull().Flex().ItemsCenter().Child(bar.H(vis).WFull())
 }
 
-func defaultScrollbarThumb(state ScrollbarState, thickness gpui.Pixels) gpui.IntoElement {
-	a := float32(0.32)
-	if state.Dragging {
-		a = 0.56
+func defaultScrollbarThumb(state ScrollbarState, thickness gpui.Pixels, window *gpui.Window) gpui.IntoElement {
+	var bg gpui.Rgba
+	if isLightAppearance(window) {
+		a := float32(0.56)
+		if state.Dragging {
+			a = 0.76
+		}
+		bg = gpui.Rgba{R: 0.12, G: 0.14, B: 0.19, A: a}
+	} else {
+		a := float32(0.50)
+		if state.Dragging {
+			a = 0.72
+		}
+		bg = gpui.Rgba{R: 0.85, G: 0.88, B: 0.94, A: a}
 	}
-	return gpui.NewDiv().SizeFull().Rounded(thickness / 2).Bg(gpui.Rgba{R: 0.85, G: 0.88, B: 0.94, A: a})
+	vis := min(thickness, defaultScrollbarVisualThickness)
+	bar := gpui.NewDiv().Rounded(vis / 2).Bg(bg)
+	if state.Axis == gpui.AxisVertical {
+		return gpui.NewDiv().SizeFull().Flex().JustifyCenter().Child(bar.W(vis).HFull())
+	}
+	return gpui.NewDiv().SizeFull().Flex().ItemsCenter().Child(bar.H(vis).WFull())
 }

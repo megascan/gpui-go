@@ -72,7 +72,7 @@ type State struct {
 // placement box spans the slider's height and centres its child vertically. A nil hook or a nil
 // result draws nothing.
 type Style struct {
-	// Height is the slider's height; defaults to 20px.
+	// Height is the slider's height; defaults to 24px.
 	Height gpui.Pixels
 	// ThumbSize is the square hit area of a thumb; defaults to Height.
 	ThumbSize gpui.Pixels
@@ -115,11 +115,12 @@ type Options struct {
 }
 
 type drag struct {
-	thumb   int
-	x0      gpui.Pixels
-	stack   []int
-	changed bool
-	raw     float64
+	thumb       int
+	x0          gpui.Pixels
+	stack       []int
+	changed     bool
+	raw         float64
+	startValues []float64
 }
 
 type anim struct {
@@ -325,7 +326,7 @@ func (h Handle) press(opts Options, thumb int, x gpui.Pixels, window *gpui.Windo
 	}
 	h.s.anim = nil
 	raw := h.rawAt(x)
-	d := &drag{thumb: thumb, x0: x, raw: raw}
+	d := &drag{thumb: thumb, x0: x, raw: raw, startValues: slices.Clone(h.s.values)}
 	h.s.drag = d
 	if thumb < 0 {
 		d.thumb = opts.Model.Nearest(h.s.values, opts.Model.ValueAt(raw))
@@ -385,6 +386,24 @@ func (h Handle) releaseDrag(opts Options, window *gpui.Window, cx *gpui.App) {
 	h.s.rejected, h.s.keyRej = false, false
 	if d.changed && opts.OnCommit != nil {
 		opts.OnCommit(slices.Clone(h.s.values), window, cx)
+	}
+	window.Refresh()
+}
+
+func (h Handle) cancelDrag(opts Options, window *gpui.Window, cx *gpui.App) {
+	d := h.s.drag
+	if d == nil {
+		return
+	}
+	h.s.drag = nil
+	h.s.disp = nil
+	h.s.anim = nil
+	h.s.rejected, h.s.keyRej = false, false
+	if d.changed && len(d.startValues) == len(h.s.values) {
+		h.s.values = slices.Clone(d.startValues)
+		if opts.OnChange != nil {
+			opts.OnChange(slices.Clone(h.s.values), d.thumb, window, cx)
+		}
 	}
 	window.Refresh()
 }
@@ -490,7 +509,7 @@ func New(h Handle, opts Options, window *gpui.Window, cx *gpui.App) *gpui.Statef
 	}
 	height := opts.Style.Height
 	if height <= 0 {
-		height = gpui.Px(20)
+		height = gpui.Px(24)
 	}
 	size := opts.Style.ThumbSize
 	if size <= 0 {
@@ -616,6 +635,7 @@ func (h Handle) thumb(opts Options, k int, fraction float64, focused bool, size 
 	el := gpui.NewDiv().
 		ID(gpui.ElementIDNamedInteger("slider-thumb", uint64(k))).
 		Role(a11y.RoleSlider).
+		AriaDisabled(opts.Disabled).
 		AriaOrientation(a11y.OrientationHorizontal).
 		AriaNumericValue(v).
 		AriaMinNumericValue(opts.Model.Min).
@@ -630,7 +650,18 @@ func (h Handle) thumb(opts Options, k int, fraction float64, focused bool, size 
 		el = el.AriaLabel(gpui.SharedString(label))
 	}
 	if !opts.Disabled {
+		ring := gpui.Rgb(0x7ab4f5)
+		if window != nil && (window.Appearance() == gpui.WindowAppearanceLight || window.Appearance() == gpui.WindowAppearanceVibrantLight) {
+			ring = gpui.Rgb(0x1b6ec2)
+		}
 		el = el.TrackFocus(s.focus[k]).
+			Rounded(size/2).
+			FocusVisible(func(s *gpui.StyleRefinement) *gpui.StyleRefinement {
+				s.BoxShadow = gpui.Some([]gpui.BoxShadow{
+					gpui.NewBoxShadow(0, 0, ring.ToHsla()).SpreadRadius(gpui.Px(2)).ClipOutside(),
+				})
+				return s
+			}).
 			OnMouseDown(gpui.MouseButtonLeft, func(ev *gpui.MouseDownEvent, window *gpui.Window, cx *gpui.App) {
 				cx.StopPropagation()
 				if ev.ClickCount == 2 && opts.OnReset != nil {
@@ -641,6 +672,11 @@ func (h Handle) thumb(opts Options, k int, fraction float64, focused bool, size 
 				h.press(opts, k, ev.Position.X, window, cx)
 			}).
 			OnKeyDown(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) {
+				if s.drag != nil && ev.Keystroke.Key == "escape" && !ev.Keystroke.Modifiers.Modified() {
+					h.cancelDrag(opts, window, cx)
+					cx.StopPropagation()
+					return
+				}
 				if h.key(opts, k, ev, window, cx) {
 					cx.StopPropagation()
 				}

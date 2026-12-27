@@ -562,3 +562,389 @@ func TestA11y_ImgReplacementNestsUnderImgNode(t *testing.T) {
 		}
 	})
 }
+
+type a11yExtendedAriaView struct{}
+
+func (v *a11yExtendedAriaView) Render(_ *Window, _ *Context[a11yExtendedAriaView]) IntoElement {
+	return NewDiv().
+		Child(
+			NewDiv().
+				ID("email-label").
+				AccessibilityID("auth.email-label").
+				Role(a11y.RoleLabel).
+				AriaLabel("Email"),
+		).
+		Child(
+			NewDiv().
+				ID("email-input").
+				Role(a11y.RoleTextInput).
+				AriaLabel("Email Input").
+				AriaBusy(true).
+				AriaLive(a11y.LivePolite).
+				AriaLiveAtomic(true).
+				AriaRequired(true).
+				AriaInvalid(true).
+				AriaCurrent(a11y.AriaCurrentStep).
+				AriaHasPopup(a11y.HasPopupListbox).
+				AriaMultiselectable(true).
+				AriaRoleDescription("email box").
+				AriaTooltip("Enter email").
+				AriaDisabled(true).
+				AriaReadOnly(true).
+				AriaLabelledBy("auth.email-label").
+				AriaDescribedBy("email-help").
+				AriaControls("email-popup").
+				AriaErrorMessage("auth.email-error"),
+		).
+		Child(
+			NewDiv().
+				ID("email-help").
+				Role(a11y.RoleLabel).
+				AriaLabel("Work email"),
+		).
+		Child(
+			NewDiv().
+				ID("email-popup").
+				Role(a11y.RoleListBox).
+				AriaLabel("Suggestions"),
+		).
+		Child(
+			NewDiv().
+				ID("email-err").
+				AccessibilityID("auth.email-error").
+				Role(a11y.RoleAlert).
+				AriaLabel("Invalid email"),
+		).
+		Child(
+			NewDiv().
+				ID("valid-input").
+				Role(a11y.RoleTextInput).
+				AriaLabel("Valid Input").
+				AriaInvalid(true).
+				AriaInvalid(false).
+				AriaHidden(true),
+		)
+}
+
+func TestA11y_StatefulInteractiveExtendedAriaAndDebugJSON(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, _ *Context[a11yExtendedAriaView]) *a11yExtendedAriaView {
+			return &a11yExtendedAriaView{}
+		})
+		defer view.Release()
+
+		cx.ActivateA11y()
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		labelID, _, found := a11yTestFindNodeByLabel(update, "Email")
+		if !found {
+			t.Fatal("missing Email label node")
+		}
+		helpID, _, found := a11yTestFindNodeByLabel(update, "Work email")
+		if !found {
+			t.Fatal("missing Work email node")
+		}
+		popupID, _, found := a11yTestFindNodeByLabel(update, "Suggestions")
+		if !found {
+			t.Fatal("missing Suggestions node")
+		}
+		errID, _, found := a11yTestFindNodeByLabel(update, "Invalid email")
+		if !found {
+			t.Fatal("missing Invalid email node")
+		}
+		_, input, found := a11yTestFindNodeByLabel(update, "Email Input")
+		if !found {
+			t.Fatal("missing Email Input node")
+		}
+		if !input.IsBusy() || !input.IsLiveAtomic() || !input.IsRequired() || !input.IsMultiselectable() || !input.IsDisabled() || !input.IsReadOnly() {
+			t.Fatalf("missing boolean aria states on input")
+		}
+		if inv, ok := input.Invalid(); !ok || inv != a11y.InvalidTrue {
+			t.Fatalf("invalid = (%v, %v)", inv, ok)
+		}
+		if cur, ok := input.AriaCurrent(); !ok || cur != a11y.AriaCurrentStep {
+			t.Fatalf("current = (%v, %v)", cur, ok)
+		}
+		if popup, ok := input.HasPopup(); !ok || popup != a11y.HasPopupListbox {
+			t.Fatalf("hasPopup = (%v, %v)", popup, ok)
+		}
+		if desc, ok := input.RoleDescription(); !ok || desc != "email box" {
+			t.Fatalf("roleDescription = (%q, %v)", desc, ok)
+		}
+		if tip, ok := input.Tooltip(); !ok || tip != "Enter email" {
+			t.Fatalf("tooltip = (%q, %v)", tip, ok)
+		}
+		if got := input.LabelledBy(); len(got) != 1 || got[0] != labelID {
+			t.Fatalf("labelledBy = %v, want [%v]", got, labelID)
+		}
+		if got := input.DescribedBy(); len(got) != 1 || got[0] != helpID {
+			t.Fatalf("describedBy = %v, want [%v]", got, helpID)
+		}
+		if got := input.Controls(); len(got) != 1 || got[0] != popupID {
+			t.Fatalf("controls = %v, want [%v]", got, popupID)
+		}
+		if got, ok := input.ErrorMessage(); !ok || got != errID {
+			t.Fatalf("errorMessage = (%v, %v), want (%v, true)", got, ok, errID)
+		}
+
+		_, validInput, found := a11yTestFindNodeByLabel(update, "Valid Input")
+		if !found {
+			t.Fatal("missing Valid Input node")
+		}
+		if _, ok := validInput.Invalid(); ok {
+			t.Fatal("AriaInvalid(false) did not clear invalid state")
+		}
+		if !validInput.IsHidden() {
+			t.Fatal("AriaHidden(true) did not set hidden")
+		}
+
+		var debugJSON string
+		var debugOK bool
+		cx.Update(func(window *Window, _ *App) {
+			debugJSON, debugOK = window.a11y.debugTreeJSON()
+		})
+		if !debugOK {
+			t.Fatal("missing debug tree JSON")
+		}
+		for _, want := range []string{
+			`"disabled": true`,
+			`"read_only": true`,
+			`"hidden": true`,
+			`"busy": true`,
+			`"live": "Polite"`,
+			`"live_atomic": true`,
+			`"required": true`,
+			`"invalid": "True"`,
+			`"aria_current": "Step"`,
+			`"has_popup": "Listbox"`,
+			`"multiselectable": true`,
+			`"labelled_by":`,
+			`"described_by":`,
+			`"controls":`,
+			`"error_message":`,
+		} {
+			if !strings.Contains(debugJSON, want) {
+				t.Fatalf("debug JSON missing %s:\n%s", want, debugJSON)
+			}
+		}
+	})
+}
+
+type a11yModalTestView struct {
+	openModal   bool
+	openNested  bool
+	hiddenModal bool
+	bgFocus     FocusHandle
+	modalFocus  FocusHandle
+	nestedFocus FocusHandle
+}
+
+func (v *a11yModalTestView) Drop(_ *App) {
+	v.bgFocus.Release()
+	v.modalFocus.Release()
+	v.nestedFocus.Release()
+}
+
+func (v *a11yModalTestView) Render(_ *Window, _ *Context[a11yModalTestView]) IntoElement {
+	root := NewDiv().
+		Child(
+			NewDiv().
+				ID("bg-panel").
+				Role(a11y.RoleGroup).
+				AriaLabel("Background Panel").
+				Child(
+					NewDiv().
+						ID("bg-btn").
+						Role(a11y.RoleButton).
+						AriaLabel("Background Button").
+						TrackFocus(v.bgFocus),
+				),
+		)
+	if v.openModal {
+		modal := NewDiv().
+			ID("modal-dialog").
+			Role(a11y.RoleDialog).
+			AriaLabel("Primary Modal").
+			AriaModal(true).
+			AriaHidden(v.hiddenModal).
+			Child(
+				NewDiv().
+					ID("modal-btn").
+					Role(a11y.RoleButton).
+					AriaLabel("Modal Action").
+					TrackFocus(v.modalFocus),
+			)
+		if v.openNested {
+			modal = modal.Child(
+				NewDiv().
+					ID("nested-modal").
+					Role(a11y.RoleAlertDialog).
+					AriaLabel("Confirm Modal").
+					AriaModal(true).
+					Child(
+						NewDiv().
+							ID("nested-btn").
+							Role(a11y.RoleButton).
+							AriaLabel("Confirm Action").
+							TrackFocus(v.nestedFocus),
+					),
+			)
+		}
+		root = root.Child(modal)
+	}
+	return root
+}
+
+func TestA11y_ModalHidesBackgroundSubtrees(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, cx *Context[a11yModalTestView]) *a11yModalTestView {
+			return &a11yModalTestView{
+				openModal:   true,
+				bgFocus:     cx.FocusHandle(),
+				modalFocus:  cx.FocusHandle(),
+				nestedFocus: cx.FocusHandle(),
+			}
+		})
+		defer view.Release()
+
+		cx.Update(func(window *Window, cx *App) {
+			window.ActivateWindow()
+			window.Focus(view.Read(cx).bgFocus, cx)
+		})
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing tree update")
+		}
+		_, bgPanel, _ := a11yTestFindNodeByLabel(update, "Background Panel")
+		_, bgBtn, _ := a11yTestFindNodeByLabel(update, "Background Button")
+		modalID, modalNode, _ := a11yTestFindNodeByLabel(update, "Primary Modal")
+		_, modalBtn, _ := a11yTestFindNodeByLabel(update, "Modal Action")
+
+		if !bgPanel.IsHidden() || !bgBtn.IsHidden() {
+			t.Fatal("background nodes should be hidden while modal is open")
+		}
+		if modalNode.IsHidden() || modalBtn.IsHidden() {
+			t.Fatal("active modal and its children must remain visible")
+		}
+		if update.Focus != modalID {
+			t.Fatalf("background focus should redirect to modal %v, got %v", modalID, update.Focus)
+		}
+
+		cx.Update(func(window *Window, cx *App) {
+			window.Focus(view.Read(cx).modalFocus, cx)
+		})
+		cx.Refresh()
+		update, _ = cx.LastA11yTreeUpdate()
+		modalBtnID, _, _ := a11yTestFindNodeByLabel(update, "Modal Action")
+		if update.Focus != modalBtnID {
+			t.Fatalf("modal child focus = %v, want %v", update.Focus, modalBtnID)
+		}
+
+		view.Update(tcx, func(v *a11yModalTestView, cx *Context[a11yModalTestView]) {
+			v.openNested = true
+			cx.Notify()
+		})
+		cx.Refresh()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, bgBtn, _ = a11yTestFindNodeByLabel(update, "Background Button")
+		_, primaryModal, _ := a11yTestFindNodeByLabel(update, "Primary Modal")
+		_, primaryBtn, _ := a11yTestFindNodeByLabel(update, "Modal Action")
+		nestedID, nestedModal, _ := a11yTestFindNodeByLabel(update, "Confirm Modal")
+		_, nestedBtn, _ := a11yTestFindNodeByLabel(update, "Confirm Action")
+		if !bgBtn.IsHidden() || !primaryBtn.IsHidden() {
+			t.Fatal("background and outer modal sibling should be hidden when nested modal is active")
+		}
+		if primaryModal.IsHidden() {
+			t.Fatal("ancestor of nested modal must stay unhidden for tree connectivity")
+		}
+		if nestedModal.IsHidden() || nestedBtn.IsHidden() {
+			t.Fatal("nested modal subtree must stay visible")
+		}
+		if update.Focus != nestedID {
+			t.Fatalf("outer modal focus should redirect to nested modal %v, got %v", nestedID, update.Focus)
+		}
+
+		view.Update(tcx, func(v *a11yModalTestView, cx *Context[a11yModalTestView]) {
+			v.openNested = false
+			v.hiddenModal = true
+			cx.Notify()
+		})
+		cx.Refresh()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, bgPanel, _ = a11yTestFindNodeByLabel(update, "Background Panel")
+		_, bgBtn, _ = a11yTestFindNodeByLabel(update, "Background Button")
+		if bgPanel.IsHidden() || bgBtn.IsHidden() {
+			t.Fatal("hidden modal must not hide background nodes")
+		}
+
+		view.Update(tcx, func(v *a11yModalTestView, cx *Context[a11yModalTestView]) {
+			v.openModal = false
+			v.hiddenModal = false
+			cx.Notify()
+		})
+		cx.Refresh()
+		update, _ = cx.LastA11yTreeUpdate()
+		_, bgPanel, _ = a11yTestFindNodeByLabel(update, "Background Panel")
+		_, bgBtn, _ = a11yTestFindNodeByLabel(update, "Background Button")
+		if bgPanel.IsHidden() || bgBtn.IsHidden() {
+			t.Fatal("closing modal must restore background visibility")
+		}
+	})
+}
+
+func TestTooltip_HoverableWaitingForHidePreservesFlags(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		tcx := tc.Cx()
+		view, cx := tcx.AddWindowView(func(_ *Window, _ *Context[EmptyView]) *EmptyView {
+			return &EmptyView{}
+		})
+		defer view.Release()
+
+		cx.Update(func(window *Window, cx *App) {
+			tooltipView := AnyViewFromEntity(cx.New(func(*Context[EmptyView]) *EmptyView { return &EmptyView{} }))
+			cell := &activeTooltipCell{
+				value: Some(activeTooltipState{
+					kind:        activeTooltipVisible,
+					tooltip:     AnyTooltip{View: tooltipView},
+					isHoverable: true,
+					byFocus:     true,
+				}),
+			}
+			defer func() {
+				if taken, ok := cell.take().Get(); ok {
+					taken.drop()
+				}
+			}()
+
+			bounds := Bounds[Pixels]{Origin: Point[Pixels]{X: 100, Y: 100}, Size: Size[Pixels]{Width: 50, Height: 20}}
+			visible := handleTooltipCheckVisibleAndUpdate(cell, true, func(*Window) bool { return false }, bounds, window, cx)
+			if !visible {
+				t.Fatal("hoverable tooltip should stay active during hide grace window")
+			}
+			state, ok := cell.value.Get()
+			if !ok || state.kind != activeTooltipWaitingForHide {
+				t.Fatalf("state kind = %v (ok=%v), want activeTooltipWaitingForHide", state.kind, ok)
+			}
+			if !state.isHoverable || !state.byFocus {
+				t.Fatalf("waiting-for-hide dropped flags: isHoverable=%v byFocus=%v", state.isHoverable, state.byFocus)
+			}
+
+			visible = handleTooltipCheckVisibleAndUpdate(cell, true, func(*Window) bool { return true }, bounds, window, cx)
+			if !visible {
+				t.Fatal("re-hovered tooltip should remain visible")
+			}
+			state, ok = cell.value.Get()
+			if !ok || state.kind != activeTooltipVisible || !state.isHoverable || !state.byFocus {
+				t.Fatalf("cancel-hide state = %+v (ok=%v)", state, ok)
+			}
+		})
+		cx.RunUntilParked()
+	})
+}

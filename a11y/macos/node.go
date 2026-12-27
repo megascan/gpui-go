@@ -549,6 +549,112 @@ func (w nodeWrapper) isItemLike() bool {
 	return w.node.IsItemLike() && w.node.Role() != a11y.RoleTab
 }
 
+func (w nodeWrapper) isExpanded() (bool, bool) {
+	return w.node.Data().IsExpanded()
+}
+
+func (w nodeWrapper) isDisclosed() (bool, bool) {
+	role := w.node.Role()
+	if role != a11y.RoleTreeItem && role != a11y.RoleDisclosureTriangle {
+		return false, false
+	}
+	return w.node.Data().IsExpanded()
+}
+
+func (w nodeWrapper) invalidAttr() (string, bool) {
+	invalid, ok := w.node.Data().Invalid()
+	if !ok {
+		return "", false
+	}
+	switch invalid {
+	case a11y.InvalidTrue:
+		return "true", true
+	case a11y.InvalidGrammar:
+		return "grammar", true
+	case a11y.InvalidSpelling:
+		return "spelling", true
+	default:
+		return "", false
+	}
+}
+
+func (w nodeWrapper) hasPopupAttr() (string, bool) {
+	hasPopup, ok := w.node.HasPopup()
+	if !ok {
+		return "", false
+	}
+	switch hasPopup {
+	case a11y.HasPopupMenu:
+		return "menu", true
+	case a11y.HasPopupListbox:
+		return "listbox", true
+	case a11y.HasPopupTree:
+		return "tree", true
+	case a11y.HasPopupGrid:
+		return "grid", true
+	case a11y.HasPopupDialog:
+		return "dialog", true
+	default:
+		return "", false
+	}
+}
+
+func (w nodeWrapper) ariaCurrentAttr() (string, bool) {
+	current, ok := w.node.AriaCurrent()
+	if !ok || current == a11y.AriaCurrentFalse {
+		return "", false
+	}
+	switch current {
+	case a11y.AriaCurrentTrue:
+		return "true", true
+	case a11y.AriaCurrentPage:
+		return "page", true
+	case a11y.AriaCurrentStep:
+		return "step", true
+	case a11y.AriaCurrentLocation:
+		return "location", true
+	case a11y.AriaCurrentDate:
+		return "date", true
+	case a11y.AriaCurrentTime:
+		return "time", true
+	default:
+		return "", false
+	}
+}
+
+func (w nodeWrapper) ariaLiveAttr() (string, bool) {
+	switch w.node.Live() {
+	case a11y.LivePolite:
+		return "polite", true
+	case a11y.LiveAssertive:
+		return "assertive", true
+	default:
+		return "", false
+	}
+}
+
+func (w nodeWrapper) hasCustomAccessibilityAttribute() bool {
+	if w.node.HasBrailleLabel() || w.node.HasBrailleRoleDescription() || w.node.IsBusy() || w.node.IsLiveAtomic() {
+		return true
+	}
+	if _, ok := w.invalidAttr(); ok {
+		return true
+	}
+	if _, ok := w.hasPopupAttr(); ok {
+		return true
+	}
+	if _, ok := w.ariaCurrentAttr(); ok {
+		return true
+	}
+	if _, ok := w.ariaLiveAttr(); ok {
+		return true
+	}
+	if errNode, ok := w.node.ErrorMessage(); ok && filter(&errNode) == consumer.FilterResultInclude {
+		return true
+	}
+	return false
+}
+
 func downcastRef(obj objc.ID, class string) bool {
 	return obj != objc.Nil && objc.Send[bool](obj, objc.Sel("isKindOfClass:"), objc.GetClass(class))
 }
@@ -625,6 +731,8 @@ func registerPlatformNodeClass() {
 		{Cmd: objc.Sel("accessibilityStyleRangeForIndex:"), Fn: platformNodeStyleRangeForIndex},
 		{Cmd: objc.Sel("setAccessibilitySelectedTextRange:"), Fn: platformNodeSetSelectedTextRange},
 		{Cmd: objc.Sel("isAccessibilityRequired"), Fn: platformNodeIsRequired},
+		{Cmd: objc.Sel("isAccessibilityExpanded"), Fn: platformNodeIsExpanded},
+		{Cmd: objc.Sel("isAccessibilityDisclosed"), Fn: platformNodeIsDisclosed},
 		{Cmd: objc.Sel("isAccessibilitySelected"), Fn: platformNodeIsSelected},
 		{Cmd: objc.Sel("setAccessibilitySelected:"), Fn: platformNodeSetSelected},
 		{Cmd: objc.Sel("accessibilityAttributeValue:"), Fn: platformNodeAccessibilityAttributeValue},
@@ -1266,6 +1374,20 @@ func platformNodeIsRequired(this objc.ID, _ objc.SEL) bool {
 	return resolveBool(this, func(node *consumer.Node) bool { return node.IsRequired() })
 }
 
+func platformNodeIsExpanded(this objc.ID, _ objc.SEL) bool {
+	return resolveBool(this, func(node *consumer.Node) bool {
+		expanded, ok := (nodeWrapper{node}).isExpanded()
+		return ok && expanded
+	})
+}
+
+func platformNodeIsDisclosed(this objc.ID, _ objc.SEL) bool {
+	return resolveBool(this, func(node *consumer.Node) bool {
+		disclosed, ok := (nodeWrapper{node}).isDisclosed()
+		return ok && disclosed
+	})
+}
+
 func platformNodeIsSelected(this objc.ID, _ objc.SEL) bool {
 	return resolveBool(this, func(node *consumer.Node) bool {
 		selected, _ := node.IsSelected()
@@ -1288,13 +1410,42 @@ func platformNodeSetSelected(this objc.ID, _ objc.SEL, selected bool) {
 }
 
 func platformNodeAccessibilityAttributeValue(this objc.ID, _ objc.SEL, attr objc.ID) objc.ID {
-	return flatten(resolve(this, func(node *consumer.Node) objc.ID {
+	return flatten(resolveWithContext(this, func(node *consumer.Node, _ *consumer.Tree, context *Context) objc.ID {
+		wrapper := nodeWrapper{node}
 		if nsStringEqual(attr, nsString("AXBrailleLabel")) && node.HasBrailleLabel() {
 			label, _ := node.BrailleLabel()
 			return nsStringAutoreleased(label)
 		} else if nsStringEqual(attr, nsString("AXBrailleRoleDescription")) && node.HasBrailleRoleDescription() {
 			description, _ := node.BrailleRoleDescription()
 			return nsStringAutoreleased(description)
+		} else if nsStringEqual(attr, nsString("AXElementBusy")) && node.IsBusy() {
+			return nsNumberWithBool(true)
+		} else if nsStringEqual(attr, nsString("AXInvalid")) {
+			if v, ok := wrapper.invalidAttr(); ok {
+				return nsStringAutoreleased(v)
+			}
+		} else if nsStringEqual(attr, nsString("AXHasPopup")) {
+			if _, ok := wrapper.hasPopupAttr(); ok {
+				return nsNumberWithBool(true)
+			}
+		} else if nsStringEqual(attr, nsString("AXPopupValue")) {
+			if v, ok := wrapper.hasPopupAttr(); ok {
+				return nsStringAutoreleased(v)
+			}
+		} else if nsStringEqual(attr, nsString("AXARIACurrent")) {
+			if v, ok := wrapper.ariaCurrentAttr(); ok {
+				return nsStringAutoreleased(v)
+			}
+		} else if nsStringEqual(attr, nsString("AXARIALive")) {
+			if v, ok := wrapper.ariaLiveAttr(); ok {
+				return nsStringAutoreleased(v)
+			}
+		} else if nsStringEqual(attr, nsString("AXARIAAtomic")) && node.IsLiveAtomic() {
+			return nsNumberWithBool(true)
+		} else if nsStringEqual(attr, nsString("AXErrorMessageElements")) {
+			if errNode, ok := node.ErrorMessage(); ok && filter(&errNode) == consumer.FilterResultInclude {
+				return nsArrayAutoreleased([]objc.ID{context.getOrCreatePlatformNode(errNode.ID())})
+			}
 		}
 		return objc.Nil
 	}))
@@ -1429,11 +1580,19 @@ func platformNodeIsSelectorAllowed(this objc.ID, _ objc.SEL, selector objc.SEL) 
 		if is("accessibilityTabs") {
 			return node.Role() == a11y.RoleTabList
 		}
+		if is("isAccessibilityExpanded") {
+			_, ok := (nodeWrapper{node}).isExpanded()
+			return ok
+		}
+		if is("isAccessibilityDisclosed") {
+			_, ok := (nodeWrapper{node}).isDisclosed()
+			return ok
+		}
 		if is("isAccessibilityModal") {
 			return node.IsDialog()
 		}
 		if is("accessibilityAttributeValue:") {
-			return node.HasBrailleLabel() || node.HasBrailleRoleDescription()
+			return (nodeWrapper{node}).hasCustomAccessibilityAttribute()
 		}
 		if is("accessibilityURL") {
 			return node.SupportsURL()

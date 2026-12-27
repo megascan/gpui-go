@@ -564,3 +564,84 @@ func TestScrollbar_ContentShrinksDuringDragStillEndsDrag(t *testing.T) {
 		}
 	})
 }
+
+func TestScrollbar_A11yActionsAndEscapeCancel(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[scrollDivHost]) *scrollDivHost {
+			return &scrollDivHost{
+				scroll:      gpui.NewScrollHandle(),
+				bar:         NewScrollbarHandle(),
+				axis:        gpui.AxisVertical,
+				contentSize: gpui.Px(800),
+			}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		read := func() *scrollDivHost {
+			var h *scrollDivHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		sbID, sbNode, ok := findA11yNodeByRole(update, a11y.RoleScrollBar)
+		if !ok {
+			t.Fatal("scrollbar missing from a11y tree")
+		}
+		if !sbNode.SupportsAction(a11y.ActionIncrement) || !sbNode.SupportsAction(a11y.ActionSetValue) {
+			t.Fatal("scrollbar missing expected a11y actions")
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionIncrement,
+			TargetNode: sbID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		cx.RunUntilParked()
+		if read().scroll.Offset().Y >= 0 {
+			t.Fatalf("ActionIncrement did not scroll down: offset.Y=%v", read().scroll.Offset().Y)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionSetValue,
+			TargetNode: sbID,
+			TargetTree: a11y.TreeIDRoot(),
+			Data:       a11y.ActionDataNumericValue(50),
+		})
+		cx.RunUntilParked()
+		if !approxPx(read().scroll.Offset().Y, gpui.Px(-300)) {
+			t.Fatalf("ActionSetValue(50) offset.Y=%v, want -300", read().scroll.Offset().Y)
+		}
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionScrollUp,
+			TargetNode: sbID,
+			TargetTree: a11y.TreeIDRoot(),
+			Data:       a11y.ActionDataScrollUnit(a11y.ScrollUnitPage),
+		})
+		cx.RunUntilParked()
+		if read().scroll.Offset().Y <= gpui.Px(-300) {
+			t.Fatalf("ActionScrollUp did not scroll up: offset.Y=%v", read().scroll.Offset().Y)
+		}
+
+		beforeDrag := read().scroll.Offset().Y
+		cx.SimulateMouseDown(gpui.NewPoint(gpui.Px(206), gpui.Px(190)), gpui.MouseButtonLeft, gpui.Modifiers{})
+		cx.RunUntilParked()
+		if !read().bar.Dragging() {
+			t.Fatal("expected dragging after mousedown")
+		}
+		cx.SimulateKeystrokes("escape")
+		cx.RunUntilParked()
+		if read().bar.Dragging() {
+			t.Fatal("expected Escape to cancel scrollbar drag")
+		}
+		if !approxPx(read().scroll.Offset().Y, beforeDrag) {
+			t.Fatalf("Escape did not revert scrollbar offset: got %v, want %v", read().scroll.Offset().Y, beforeDrag)
+		}
+	})
+}

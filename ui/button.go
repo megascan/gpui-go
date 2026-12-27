@@ -48,6 +48,8 @@ func Button(opts ButtonOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		ID(opts.ID).
 		Role(role).
 		AriaDisabled(opts.Disabled).
+		MinW(gpui.Px(24)).
+		MinH(gpui.Px(24)).
 		Flex().
 		ItemsCenter().
 		JustifyCenter()
@@ -103,6 +105,31 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+func isLightAppearance(window *gpui.Window) bool {
+	if window == nil {
+		return false
+	}
+	a := window.Appearance()
+	return a == gpui.WindowAppearanceLight || a == gpui.WindowAppearanceVibrantLight
+}
+
+func defaultFocusRingColor(window *gpui.Window) gpui.Rgba {
+	if isLightAppearance(window) {
+		return gpui.Rgb(0x1b6ec2)
+	}
+	return gpui.Rgb(0x7ab4f5)
+}
+
+func applyDefaultFocusVisible(el *gpui.Stateful[*gpui.Div], window *gpui.Window) *gpui.Stateful[*gpui.Div] {
+	ring := defaultFocusRingColor(window)
+	return el.FocusVisible(func(s *gpui.StyleRefinement) *gpui.StyleRefinement {
+		s.BoxShadow = gpui.Some([]gpui.BoxShadow{
+			gpui.NewBoxShadow(0, 0, ring.ToHsla()).SpreadRadius(gpui.Px(2)).ClipOutside(),
+		})
+		return s
+	})
+}
+
 func applyFocus(
 	el *gpui.Stateful[*gpui.Div],
 	handle *gpui.FocusHandle,
@@ -119,7 +146,7 @@ func applyFocus(
 		if idx, ok := tabIndex.Get(); ok {
 			h = h.WithTabIndex(idx)
 		}
-		el = el.TrackFocus(h)
+		el = applyDefaultFocusVisible(el.TrackFocus(h), window)
 		focused := window != nil && h.IsFocused(window)
 		focusVisible := focused && window.LastInputWasKeyboard()
 		return el, focused, focusVisible
@@ -131,5 +158,6 @@ func applyFocus(
 	if idx, ok := tabIndex.Get(); ok {
 		el = el.TabIndex(idx)
 	}
+	el = applyDefaultFocusVisible(el, window)
 	return el, false, false
 }

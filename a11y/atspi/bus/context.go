@@ -187,9 +187,23 @@ func deactivateAdapter(entry *adapterEntry) {
 	}
 }
 
+func reregisterAdapter(entry *adapterEntry) {
+	state := entry.state
+	state.mu.Lock()
+	if state.kind == adapterStateActive && state.impl != nil {
+		impl := state.impl
+		state.mu.Unlock()
+		impl.RegisterTree()
+		return
+	}
+	state.mu.Unlock()
+	activateAdapter(entry)
+}
+
 type statusChange struct {
-	value   bool
-	present bool
+	value     bool
+	present   bool
+	reconnect bool
 }
 
 func (c statusChange) get(sessionBus *dbus.Conn) (bool, error) {
@@ -231,11 +245,15 @@ func logRecoverable(err error) error {
 	return nil
 }
 
-func syncAdapters(adapters []adapterEntry, atspiBus *Bus) {
+func syncAdapters(adapters []adapterEntry, atspiBus *Bus, reconnected bool) {
 	active := atspiBus != nil
 	for n := range adapters {
 		if active {
-			activateAdapter(&adapters[n])
+			if reconnected {
+				reregisterAdapter(&adapters[n])
+			} else {
+				activateAdapter(&adapters[n])
+			}
 		} else {
 			deactivateAdapter(&adapters[n])
 		}
@@ -343,7 +361,7 @@ func (s *statusStream) changes(signal *dbus.Signal) []statusChange {
 			return []statusChange{{value: false, present: true}}
 		}
 		if value, err := getIsEnabled(s.sessionBus); err == nil {
-			return []statusChange{{value: value, present: true}}
+			return []statusChange{{value: value, present: true, reconnect: true}}
 		}
 	}
 	return nil
@@ -368,7 +386,7 @@ func runEventLoop(sessionBus *dbus.Conn, rx *messageQueue, adapters *[]adapterEn
 		if err != nil {
 			return logRecoverable(err)
 		}
-		if enabled && atspiBus != nil {
+		if enabled && atspiBus != nil && !change.reconnect && atspiBus.conn.Connected() {
 			return nil
 		}
 		newBus, err := busAfterStatusChange(statusChange{value: enabled, present: true}, sessionBus)
@@ -377,10 +395,10 @@ func runEventLoop(sessionBus *dbus.Conn, rx *messageQueue, adapters *[]adapterEn
 		if old != nil {
 			old.close()
 		}
+		syncAdapters(*adapters, atspiBus, old != nil && atspiBus != nil)
 		if err != nil {
 			return logRecoverable(err)
 		}
-		syncAdapters(*adapters, atspiBus)
 		return nil
 	}
 

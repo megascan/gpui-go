@@ -4,6 +4,7 @@ import (
 	"math"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 const defaultVirtualGridOverdraw = gpui.Pixels(120)
@@ -40,6 +41,7 @@ type virtualGridInner struct {
 	list            gpui.ListState
 	columns         int
 	itemCount       int
+	activeItem      int
 	minColumnWidth  gpui.Pixels
 	gap             gpui.Pixels
 	hasSized        bool
@@ -106,6 +108,22 @@ func (s VirtualGridState) Columns() int {
 	return s.inner.columns
 }
 
+// ActiveItem returns the currently focused/selected item index for keyboard navigation.
+func (s VirtualGridState) ActiveItem() int {
+	if s.inner == nil || s.inner.itemCount <= 0 {
+		return 0
+	}
+	return max(0, min(s.inner.activeItem, s.inner.itemCount-1))
+}
+
+// SetActiveItem updates the active item index, clamped to the current item count.
+func (s VirtualGridState) SetActiveItem(ix int) {
+	if s.inner == nil || s.inner.itemCount <= 0 {
+		return
+	}
+	s.inner.activeItem = max(0, min(ix, s.inner.itemCount-1))
+}
+
 // ScrollToItem scrolls the grid so the row containing item ix is positioned according to strategy.
 func (s VirtualGridState) ScrollToItem(ix int, strategy gpui.ScrollStrategy) {
 	if s.inner == nil || s.inner.itemCount <= 0 {
@@ -141,6 +159,13 @@ func VirtualGrid(
 		itemCount = 0
 	}
 	inner.itemCount = itemCount
+	if itemCount == 0 {
+		inner.activeItem = 0
+	} else if inner.activeItem >= itemCount {
+		inner.activeItem = itemCount - 1
+	} else if inner.activeItem < 0 {
+		inner.activeItem = 0
+	}
 	cols := max(inner.columns, 1)
 	rows := VirtualGridRowCount(itemCount, cols)
 	inner.list.SyncCount(rows)
@@ -149,23 +174,114 @@ func VirtualGrid(
 	list := gpui.NewList(inner.list, func(row int, window *gpui.Window, cx *gpui.App) gpui.AnyElement {
 		curCols := max(inner.columns, 1)
 		start := row * curCols
-		rowDiv := gpui.NewDiv().WFull().Flex().FlexRow().Gap(gap)
+		rowDiv := gpui.NewDiv().
+			ID(gpui.ElementIDNamedInteger("vgrid-row", uint64(row))).
+			Role(a11y.RoleRow).
+			AriaRowIndex(row + 1).
+			WFull().
+			Flex().
+			FlexRow().
+			Gap(gap)
 		for col := range curCols {
 			ix := start + col
-			cell := gpui.NewDiv().Flex1().MinW(gpui.Px(0))
-			if ix < itemCount && renderItem != nil {
-				if el := renderItem(ix, window, cx); el != nil {
-					cell = cell.Child(el)
+			if ix < itemCount {
+				cell := gpui.NewDiv().
+					ID(gpui.ElementIDNamedInteger("vgrid-cell", uint64(ix))).
+					Role(a11y.RoleGridCell).
+					AriaRowIndex(row + 1).
+					AriaColumnIndex(col + 1).
+					AriaSelected(ix == inner.activeItem).
+					Flex1().
+					MinW(gpui.Px(0))
+				if renderItem != nil {
+					if el := renderItem(ix, window, cx); el != nil {
+						cell = cell.Child(el)
+					}
 				}
+				rowDiv = rowDiv.Child(cell)
+			} else {
+				rowDiv = rowDiv.Child(gpui.NewDiv().Flex1().MinW(gpui.Px(0)))
 			}
-			rowDiv = rowDiv.Child(cell)
 		}
 		return rowDiv.IntoAnyElement()
 	}).SizeFull().Gap(gap)
 
-	return gpui.NewDiv().
+	root := gpui.NewDiv().
 		ID(id).
+		Role(a11y.RoleGrid).
+		AriaRowCount(rows).
+		AriaColumnCount(cols).
+		Focusable().
+		TabStop(itemCount > 0).
 		SizeFull().
+		OnKeyDown(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) {
+			if inner.itemCount <= 0 {
+				return
+			}
+			m := ev.Keystroke.Modifiers
+			if m.Alt || m.Shift {
+				return
+			}
+			curCols := max(inner.columns, 1)
+			cur := max(0, min(inner.activeItem, inner.itemCount-1))
+			next := cur
+			pageRows := 5
+			if vpH := inner.list.ViewportBounds().Size.Height; vpH > 0 {
+				if rowH := inner.list.ViewportBounds().Size.Height / 5; rowH > 0 {
+					pageRows = max(1, int(vpH/rowH))
+				}
+			}
+			switch ev.Keystroke.Key {
+			case "right":
+				if m.Control || m.Platform {
+					return
+				}
+				next = min(cur+1, inner.itemCount-1)
+			case "left":
+				if m.Control || m.Platform {
+					return
+				}
+				next = max(cur-1, 0)
+			case "down":
+				if m.Control || m.Platform {
+					return
+				}
+				next = min(cur+curCols, inner.itemCount-1)
+			case "up":
+				if m.Control || m.Platform {
+					return
+				}
+				next = max(cur-curCols, 0)
+			case "home":
+				if m.Control || m.Platform {
+					next = 0
+				} else {
+					next = (cur / curCols) * curCols
+				}
+			case "end":
+				if m.Control || m.Platform {
+					next = inner.itemCount - 1
+				} else {
+					next = min((cur/curCols+1)*curCols-1, inner.itemCount-1)
+				}
+			case "pagedown":
+				if m.Control || m.Platform {
+					return
+				}
+				next = min(cur+pageRows*curCols, inner.itemCount-1)
+			case "pageup":
+				if m.Control || m.Platform {
+					return
+				}
+				next = max(cur-pageRows*curCols, 0)
+			default:
+				return
+			}
+			inner.activeItem = next
+			state.ScrollToItem(next, gpui.ScrollStrategyNearest)
+			cx.StopPropagation()
+			window.Refresh()
+		}).
 		OnSizeChanged(func(size gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App) {
 			newCols := VirtualGridColumns(size.Width, inner.minColumnWidth, inner.gap)
 			changed := newCols != inner.columns
@@ -191,4 +307,5 @@ func VirtualGrid(
 			}
 		}).
 		Child(list)
+	return applyDefaultFocusVisible(root, nil)
 }

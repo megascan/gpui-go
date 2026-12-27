@@ -32,16 +32,26 @@ type queuedEventAnnouncement struct {
 	priority objc.NSInteger
 }
 
-func liveRegionAnnouncement(node *consumer.Node) queuedEvent {
-	text, ok := node.Value()
+func liveRegionText(node *consumer.Node) (string, bool) {
+	if text, ok := node.Value(); ok && text != "" {
+		return text, true
+	}
+	if text, ok := node.Label(); ok && text != "" {
+		return text, true
+	}
+	return "", false
+}
+
+func liveRegionAnnouncement(node *consumer.Node) (queuedEvent, bool) {
+	text, ok := liveRegionText(node)
 	if !ok {
-		panic("called `Option::unwrap()` on a `None` value")
+		return nil, false
 	}
 	priority := nsAccessibilityPriorityMedium
 	if node.Live() == a11y.LiveAssertive {
 		priority = nsAccessibilityPriorityHigh
 	}
-	return queuedEventAnnouncement{text: text, priority: priority}
+	return queuedEventAnnouncement{text: text, priority: priority}, true
 }
 
 func (e queuedEventGeneric) raise(context *Context) {
@@ -177,8 +187,10 @@ func (g *eventGenerator) NodeAdded(node *consumer.Node) {
 	if selected, ok := node.IsSelected(); ok && selected {
 		g.enqueueSelectedRowsChangeIfNeeded(node)
 	}
-	if _, ok := node.Value(); ok && node.Live() != a11y.LiveOff {
-		g.events = append(g.events, liveRegionAnnouncement(node))
+	if node.Live() != a11y.LiveOff {
+		if event, ok := liveRegionAnnouncement(node); ok {
+			g.events = append(g.events, event)
+		}
 	}
 }
 
@@ -229,13 +241,24 @@ func (g *eventGenerator) NodeUpdated(oldNode, newNode *consumer.Node) {
 			g.events = append(g.events, queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilitySelectedTextChangedNotification"})
 		}
 	}
-	newNodeValue, newNodeValueOK := newNode.Value()
-	oldNodeValue, oldNodeValueOK := oldNode.Value()
-	if newNodeValueOK && newNode.Live() != a11y.LiveOff &&
-		(newNodeValue != oldNodeValue || newNodeValueOK != oldNodeValueOK ||
+	newLiveText, newLiveTextOK := liveRegionText(newNode)
+	oldLiveText, oldLiveTextOK := liveRegionText(oldNode)
+	if newLiveTextOK && newNode.Live() != a11y.LiveOff &&
+		(newLiveText != oldLiveText || newLiveTextOK != oldLiveTextOK ||
 			newNode.Live() != oldNode.Live() ||
 			oldFilterResult != consumer.FilterResultInclude) {
-		g.events = append(g.events, liveRegionAnnouncement(newNode))
+		if event, ok := liveRegionAnnouncement(newNode); ok {
+			g.events = append(g.events, event)
+		}
+	}
+	newDisclosed, newDisclosedOK := newWrapper.isDisclosed()
+	oldDisclosed, oldDisclosedOK := oldWrapper.isDisclosed()
+	if newDisclosedOK && (!oldDisclosedOK || newDisclosed != oldDisclosed || oldFilterResult != consumer.FilterResultInclude) {
+		if newDisclosed {
+			g.events = append(g.events, queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilityRowExpandedNotification"})
+		} else if oldDisclosedOK && oldDisclosed {
+			g.events = append(g.events, queuedEventGeneric{nodeID: nodeID, notification: "NSAccessibilityRowCollapsedNotification"})
+		}
 	}
 	newSelected, newSelectedOK := selectedOpt(newNode)
 	oldSelected, oldSelectedOK := selectedOpt(oldNode)

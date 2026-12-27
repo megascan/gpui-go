@@ -263,6 +263,73 @@ func nodeToJSON(id a11y.NodeID, node *a11y.Node, ephemeral map[a11y.NodeID]strin
 	if v, ok := node.Orientation(); ok {
 		aria.insert("orientation", v.String())
 	}
+	if node.IsDisabled() {
+		aria.insert("disabled", true)
+	}
+	if node.IsReadOnly() {
+		aria.insert("read_only", true)
+	}
+	if node.IsModal() {
+		aria.insert("modal", true)
+	}
+	if node.IsHidden() {
+		aria.insert("hidden", true)
+	}
+	if node.IsBusy() {
+		aria.insert("busy", true)
+	}
+	if v, ok := node.Live(); ok {
+		aria.insert("live", v.String())
+	}
+	if node.IsLiveAtomic() {
+		aria.insert("live_atomic", true)
+	}
+	if node.IsRequired() {
+		aria.insert("required", true)
+	}
+	if v, ok := node.Invalid(); ok {
+		aria.insert("invalid", v.String())
+	}
+	if v, ok := node.AriaCurrent(); ok {
+		aria.insert("aria_current", v.String())
+	}
+	if v, ok := node.HasPopup(); ok {
+		aria.insert("has_popup", v.String())
+	}
+	if node.IsMultiselectable() {
+		aria.insert("multiselectable", true)
+	}
+
+	resolveRefs := func(ids []a11y.NodeID) []string {
+		if len(ids) == 0 {
+			return nil
+		}
+		refs := make([]string, 0, len(ids))
+		for _, refID := range ids {
+			key, ok := ephemeral[refID]
+			if !ok {
+				key = strconv.FormatUint(uint64(refID), 10)
+			}
+			refs = append(refs, key)
+		}
+		return refs
+	}
+	if refs := resolveRefs(node.LabelledBy()); len(refs) > 0 {
+		aria.insert("labelled_by", refs)
+	}
+	if refs := resolveRefs(node.DescribedBy()); len(refs) > 0 {
+		aria.insert("described_by", refs)
+	}
+	if refs := resolveRefs(node.Controls()); len(refs) > 0 {
+		aria.insert("controls", refs)
+	}
+	if refID, ok := node.ErrorMessage(); ok {
+		key, ok := ephemeral[refID]
+		if !ok {
+			key = strconv.FormatUint(uint64(refID), 10)
+		}
+		aria.insert("error_message", key)
+	}
 
 	insertFloat := func(key string, get func() (float64, bool)) {
 		if v, ok := get(); ok {

@@ -121,9 +121,16 @@ func (q *Quote) change() float64 {
 
 func (q *Quote) changeColor() gpui.Hsla {
 	if q.change() > 0.0 {
-		return gpui.Green()
+		return gpui.Rgb(0x146c2e).ToHsla()
 	}
-	return gpui.Red()
+	return gpui.Rgb(0xc81e1e).ToHsla()
+}
+
+func (q *Quote) changeSign() string {
+	if q.change() > 0.0 {
+		return "+"
+	}
+	return "-"
 }
 
 func (q *Quote) turnoverRatio() float64 {
@@ -157,11 +164,11 @@ func (r TableRow) renderCell(key string, width gpui.Pixels, color gpui.Hsla) gpu
 	case "name":
 		cell = gpui.NewDiv().Child(q.name)
 	case "last_done":
-		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%.3f", q.lastDone))
+		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%s%.3f", q.changeSign(), q.lastDone))
 	case "prev_close":
 		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%.3f", q.prevClose))
 	case "change":
-		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%.2f%%", q.change()))
+		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%+.2f%%", q.change()))
 	case "timestamp":
 		cell = gpui.NewDiv().TextColor(color).ChildText(fmt.Sprintf("%d", uint64(q.timestamp/time.Second)))
 	case "open":
@@ -443,7 +450,8 @@ func (t *DataTable) Render(window *gpui.Window, cx *gpui.Context[DataTable]) gpu
 						TextColor(gpui.Rgb(0x555555)).
 						Bg(gpui.Rgb(0xF0F0F0)).
 						Py1().
-						Px2().
+						Pl2().
+						Pr(gpui.Px(16)).
 						TextXs().
 						Children(headers...),
 				).
@@ -467,6 +475,7 @@ func (t *DataTable) Render(window *gpui.Window, cx *gpui.Context[DataTable]) gpu
 								}),
 							).
 								SizeFull().
+								Pr(gpui.Px(16)).
 								TrackUniformListScroll(t.scrollHandle),
 						).
 						Child(t.renderScrollbar(window, cx)),

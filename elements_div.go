@@ -986,6 +986,88 @@ func (m *StatefulInteractive[S]) AriaHasPopup(popup a11y.HasPopup) S {
 	return m.self
 }
 
+// AriaBusy sets whether the element is currently busy.
+func (m *StatefulInteractive[S]) AriaBusy(busy bool) S {
+	m.self.Interactivity().aria.busy = Some(busy)
+	return m.self
+}
+
+// AriaLiveAtomic sets whether assistive technology announces the live region as a whole.
+func (m *StatefulInteractive[S]) AriaLiveAtomic(atomic bool) S {
+	m.self.Interactivity().aria.liveAtomic = Some(atomic)
+	return m.self
+}
+
+// AriaRequired sets whether user input is required on the element.
+func (m *StatefulInteractive[S]) AriaRequired(required bool) S {
+	m.self.Interactivity().aria.required = Some(required)
+	return m.self
+}
+
+// AriaInvalid sets whether the element's value is invalid.
+func (m *StatefulInteractive[S]) AriaInvalid(invalid bool) S {
+	if invalid {
+		m.self.Interactivity().aria.invalid = Some(a11y.InvalidTrue)
+	} else {
+		m.self.Interactivity().aria.invalid = None[a11y.Invalid]()
+	}
+	return m.self
+}
+
+// AriaCurrent sets the current item indicator within a container or set of related elements.
+func (m *StatefulInteractive[S]) AriaCurrent(current a11y.AriaCurrent) S {
+	m.self.Interactivity().aria.current = Some(current)
+	return m.self
+}
+
+// AriaMultiselectable sets whether multiple items in the container may be selected at once.
+func (m *StatefulInteractive[S]) AriaMultiselectable(multiselectable bool) S {
+	m.self.Interactivity().aria.multiselectable = Some(multiselectable)
+	return m.self
+}
+
+// AriaRoleDescription sets a human-readable description for the element's role.
+func (m *StatefulInteractive[S]) AriaRoleDescription(description SharedString) S {
+	m.self.Interactivity().aria.roleDescription = Some(description)
+	return m.self
+}
+
+// AriaTooltip sets the element's accessible tooltip text.
+func (m *StatefulInteractive[S]) AriaTooltip(tooltip SharedString) S {
+	m.self.Interactivity().aria.tooltip = Some(tooltip)
+	return m.self
+}
+
+// AriaHidden sets whether the element and its subtree are hidden from assistive technologies.
+func (m *StatefulInteractive[S]) AriaHidden(hidden bool) S {
+	m.self.Interactivity().aria.hidden = Some(hidden)
+	return m.self
+}
+
+// AriaLabelledBy associates the element with one or more labelling elements by AccessibilityID or named ElementID.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().aria.labelledBy = append(m.self.Interactivity().aria.labelledBy, ids...)
+	return m.self
+}
+
+// AriaDescribedBy associates the element with one or more describing elements by AccessibilityID or named ElementID.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().aria.describedBy = append(m.self.Interactivity().aria.describedBy, ids...)
+	return m.self
+}
+
+// AriaControls associates the element with one or more controlled elements by AccessibilityID or named ElementID.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().aria.controls = append(m.self.Interactivity().aria.controls, ids...)
+	return m.self
+}
+
+// AriaErrorMessage associates the element with an error message element by AccessibilityID or named ElementID.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().aria.errorMessage = Some(id)
+	return m.self
+}
+
 // AriaToggled sets the accessible toggled state.
 func (m *StatefulInteractive[S]) AriaToggled(toggled a11y.Toggled) S {
 	m.self.Interactivity().aria.toggled = Some(toggled)
@@ -1395,6 +1477,19 @@ type ariaProperties struct {
 	modal            Option[bool]
 	live             Option[a11y.Live]
 	hasPopup         Option[a11y.HasPopup]
+	busy             Option[bool]
+	liveAtomic       Option[bool]
+	required         Option[bool]
+	invalid          Option[a11y.Invalid]
+	current          Option[a11y.AriaCurrent]
+	multiselectable  Option[bool]
+	roleDescription  Option[SharedString]
+	tooltip          Option[SharedString]
+	hidden           Option[bool]
+	labelledBy       []SharedString
+	describedBy      []SharedString
+	controls         []SharedString
+	errorMessage     Option[SharedString]
 	toggled          Option[a11y.Toggled]
 	numericValue     Option[float64]
 	minNumericValue  Option[float64]

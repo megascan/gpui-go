@@ -87,8 +87,25 @@ func TestTooltip_WithTooltipHoverFocusAndEscape(t *testing.T) {
 		if !ok {
 			t.Fatal("expected RoleTooltip node on hover")
 		}
-		if label, ok := tipNode.Label(); !ok || label != "Save changes" {
-			t.Fatalf("tooltip label = %q (%v), want Save changes", label, ok)
+		if label, hasLabel := tipNode.Label(); hasLabel && label != "" {
+			t.Fatalf("RoleTooltip should not set AriaLabel, got %q", label)
+		}
+		foundText := false
+		for _, entry := range update.Nodes {
+			if entry.Node.Role() == a11y.RoleLabel {
+				if val, ok := entry.Node.Value(); ok && val == "Save changes" {
+					foundText = true
+					break
+				}
+			}
+		}
+		if !foundText {
+			t.Fatal("expected tooltip text child node 'Save changes' in a11y tree")
+		}
+		if _, btnNode, ok := findA11yNodeByLabel(update, "Save"); !ok {
+			t.Fatal("expected Save trigger button in a11y tree")
+		} else if tip, ok := btnNode.Tooltip(); !ok || tip != "Save changes" {
+			t.Fatalf("trigger tooltip = %q (%v), want Save changes", tip, ok)
 		}
 		if ks, ok := tipNode.KeyboardShortcut(); !ok || ks != "Ctrl+S" {
 			t.Fatalf("tooltip shortcut = %q (%v), want Ctrl+S", ks, ok)

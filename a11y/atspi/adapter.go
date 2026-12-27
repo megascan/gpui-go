@@ -419,6 +419,32 @@ func (a *Adapter) registerTree() {
 	}
 }
 
+// RegisterTree registers all current tree nodes and announces the root window on the adapter callback.
+func (a *Adapter) RegisterTree() {
+	if a.released {
+		return
+	}
+	a.registerTree()
+}
+
+func (a *Adapter) unregisterTree() {
+	var objectsToRemove []objectToAdd
+
+	func() {
+		tree, doneTree := a.context.readTree()
+		defer doneTree()
+		root := tree.State().Root()
+		rootID := root.ID()
+		wrapper := nodeWrapper{&root}
+		objectsToRemove = append(objectsToRemove, objectToAdd{rootID, wrapper.interfaces()})
+		addChildren(root, &objectsToRemove)
+	}()
+
+	for i := len(objectsToRemove) - 1; i >= 0; i-- {
+		a.unregisterInterfaces(objectsToRemove[i].id, objectsToRemove[i].interfaces)
+	}
+}
+
 // PlatformNode returns the AT-SPI object for id.
 func (a *Adapter) PlatformNode(id consumer.NodeID) PlatformNode {
 	return newPlatformNode(a.context, a.id, id)
@@ -542,6 +568,7 @@ func (a *Adapter) Release() {
 		return
 	}
 	a.released = true
+	a.unregisterTree()
 	rootID := a.RootID()
 	a.windowDestroyed(rootID)
 	appContext, done := a.context.writeAppContext()

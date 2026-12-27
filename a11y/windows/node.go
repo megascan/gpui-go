@@ -781,6 +781,19 @@ func (w *nodeWrapper) ariaProperties() optString {
 		must(properties.writeProperty("haspopup", value))
 	}
 
+	if invalid, ok := w.node.Data().Invalid(); ok {
+		var value string
+		switch invalid {
+		case a11y.InvalidTrue:
+			value = "true"
+		case a11y.InvalidGrammar:
+			value = "grammar"
+		case a11y.InvalidSpelling:
+			value = "spelling"
+		}
+		must(properties.writeProperty("invalid", value))
+	}
+
 	if level, ok := w.node.Level(); ok {
 		must(properties.writeUsizeProperty("level", level))
 	}
@@ -940,6 +953,11 @@ func (w *nodeWrapper) isRequired() boolValue {
 	return boolValue(w.node.IsRequired())
 }
 
+func (w *nodeWrapper) isDataValidForForm() boolValue {
+	_, invalid := w.node.Data().Invalid()
+	return boolValue(!invalid)
+}
+
 func (w *nodeWrapper) isScrollItemPatternSupported() bool {
 	return w.node.SupportsAction(a11y.ActionScrollIntoView, filter)
 }
@@ -1092,6 +1110,7 @@ var nodeProperties = [...]nodeProperty{
 	{uiaClassNamePropertyID, func(w *nodeWrapper) propValue { return w.className() }},
 	{uiaOrientationPropertyID, func(w *nodeWrapper) propValue { return w.orientation() }},
 	{uiaIsRequiredForFormPropertyID, func(w *nodeWrapper) propValue { return w.isRequired() }},
+	{uiaIsDataValidForFormPropertyID, func(w *nodeWrapper) propValue { return w.isDataValidForForm() }},
 	{uiaIsPasswordPropertyID, func(w *nodeWrapper) propValue { return w.isPassword() }},
 	{uiaLevelPropertyID, func(w *nodeWrapper) propValue { return w.level() }},
 	{uiaPositionInSetPropertyID, func(w *nodeWrapper) propValue { return w.positionInSet() }},

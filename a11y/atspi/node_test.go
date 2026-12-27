@@ -391,3 +391,103 @@ func TestTextAttributes_Size(t *testing.T) {
 		t.Fatal("f32 display differs")
 	}
 }
+
+func TestNode_ExtendedStatesAttributesAndRelations(t *testing.T) {
+	window := a11y.NewNode(a11y.RoleWindow)
+	window.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	label := a11y.NewNode(a11y.RoleLabel)
+	label.SetValue("Email")
+
+	desc := a11y.NewNode(a11y.RoleLabel)
+	desc.SetValue("Enter work email")
+
+	errMsg := a11y.NewNode(a11y.RoleAlert)
+	errMsg.SetLabel("Required field")
+
+	popup := a11y.NewNode(a11y.RoleMenu)
+	popup.SetLabel("Options")
+
+	control := a11y.NewNode(a11y.RoleButton)
+	control.SetExpanded(true)
+	control.SetBusy()
+	control.SetInvalid(a11y.InvalidGrammar)
+	control.SetHasPopup(a11y.HasPopupMenu)
+	control.SetRequired()
+	control.SetLive(a11y.LiveAssertive)
+	control.SetLiveAtomic()
+	control.SetAriaCurrent(a11y.AriaCurrentPage)
+	control.SetLabelledBy([]a11y.NodeID{1})
+	control.SetDescribedBy([]a11y.NodeID{2})
+	control.SetErrorMessage(3)
+	control.SetControls([]a11y.NodeID{4})
+
+	collapsed := a11y.NewNode(a11y.RoleButton)
+	collapsed.SetExpanded(false)
+
+	appContext := NewAppContext(gpuiutil.Some("app"))
+	defer runtime.KeepAlive(appContext)
+	context := newContext(appContext, consumer.NewTree(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: label},
+			{ID: 2, Node: desc},
+			{ID: 3, Node: errMsg},
+			{ID: 4, Node: popup},
+			{ID: 5, Node: control},
+			{ID: 6, Node: collapsed},
+		},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, true), &recordingHandler{}, WindowBounds{})
+	appContext.pushAdapter(7, context)
+
+	ctrlNode := newPlatformNode(context, 7, nodeID(context, 5))
+	st := ctrlNode.State()
+	for _, want := range []State{StateExpandable, StateExpanded, StateBusy, StateInvalidEntry, StateHasPopup, StateRequired} {
+		if !st.Contains(want) {
+			t.Fatalf("control state missing %v (bits=%x)", want, st.Bits())
+		}
+	}
+
+	collapsedNode := newPlatformNode(context, 7, nodeID(context, 6))
+	cst := collapsedNode.State()
+	if !cst.Contains(StateExpandable) || cst.Contains(StateExpanded) {
+		t.Fatalf("collapsed state = %x", cst.Bits())
+	}
+
+	attrs, err := ctrlNode.Attributes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAttrs := map[string]string{
+		"live":     "assertive",
+		"atomic":   "true",
+		"current":  "page",
+		"haspopup": "menu",
+		"invalid":  "grammar",
+	}
+	for k, want := range wantAttrs {
+		if attrs[k] != want {
+			t.Fatalf("attr[%q] = %q, want %q (all=%v)", k, attrs[k], want, attrs)
+		}
+	}
+
+	rels, err := ctrlNode.RelationSet(func(id consumer.NodeID) consumer.NodeID { return id })
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRel := func(rt RelationType, local a11y.NodeID) {
+		t.Helper()
+		got := rels[rt]
+		want := nodeID(context, local)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("relation %v = %v, want [%v]", rt, got, want)
+		}
+	}
+	checkRel(RelationTypeLabelledBy, 1)
+	checkRel(RelationTypeDescribedBy, 2)
+	checkRel(RelationTypeErrorMessage, 3)
+	checkRel(RelationTypeControllerFor, 4)
+}

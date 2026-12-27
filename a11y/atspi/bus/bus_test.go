@@ -641,3 +641,162 @@ func TestBus_StatusStreamIgnoresSpoofedUnicastSignals(t *testing.T) {
 	}
 	receive(t, deactivation.deactivated, "final deactivation")
 }
+
+func TestBus_ReconnectReregistersActiveAdapter(t *testing.T) {
+	if privateBusAddress == "" {
+		t.Skip("dbus-daemon is not available")
+	}
+	exportFakeBus := func(enabled bool) (*dbus.Conn, *fakeStatus, *fakeRegistry) {
+		t.Helper()
+		conn, err := dbus.Connect(privateBusAddress)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		st := &fakeStatus{conn: conn, enabled: enabled}
+		reg := &fakeRegistry{}
+		if err := conn.ExportMethodTable(map[string]any{
+			"GetAddress": func() (string, *dbus.Error) { return privateBusAddress, nil },
+		}, statusPath, "org.a11y.Bus"); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.ExportMethodTable(map[string]any{
+			"Get": func(iface, name string) (dbus.Variant, *dbus.Error) {
+				if iface != statusInterface || name != "IsEnabled" {
+					return dbus.Variant{}, fdoError(errorUnknownProperty, name)
+				}
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				return dbus.MakeVariant(st.enabled), nil
+			},
+			"GetAll": func(iface string) (map[string]dbus.Variant, *dbus.Error) {
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				return map[string]dbus.Variant{"IsEnabled": dbus.MakeVariant(st.enabled)}, nil
+			},
+		}, statusPath, propertiesInterface); err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.ExportMethodTable(map[string]any{
+			"Embed": func(plug ownedObjectAddress) (ownedObjectAddress, *dbus.Error) {
+				reg.mu.Lock()
+				reg.plugs = append(reg.plugs, plug)
+				reg.mu.Unlock()
+				return ownedObjectAddress{BusName: conn.Names()[0], Path: rootPath}, nil
+			},
+		}, rootPath, "org.a11y.atspi.Socket"); err != nil {
+			t.Fatal(err)
+		}
+		return conn, st, reg
+	}
+
+	conn1, status1, registry1 := exportFakeBus(false)
+	for _, name := range []string{"org.a11y.Bus", "org.a11y.atspi.Registry"} {
+		reply, err := conn1.RequestName(name, dbus.NameFlagDoNotQueue|dbus.NameFlagAllowReplacement)
+		if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+			t.Fatalf("RequestName(%s) = %v, %v", name, reply, err)
+		}
+	}
+
+	client, err := dbus.Connect(privateBusAddress)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	activation := &testActivation{activated: make(chan struct{}, 4)}
+	action := &testAction{requests: make(chan a11y.ActionRequest, 4)}
+	deactivation := &testDeactivation{deactivated: make(chan struct{}, 4)}
+	adapter := NewAdapter(activation, action, deactivation)
+	defer adapter.Release()
+
+	if err := status1.setEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, activation.activated, "initial activation")
+
+	waitPlug := func(reg *fakeRegistry) string {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			reg.mu.Lock()
+			var name string
+			if len(reg.plugs) > 0 {
+				name = reg.plugs[len(reg.plugs)-1].BusName
+			}
+			reg.mu.Unlock()
+			if name != "" {
+				return name
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for registry plug")
+		return ""
+	}
+	firstBusName := waitPlug(registry1)
+
+	conn2, status2, registry2 := exportFakeBus(true)
+	for _, name := range []string{"org.a11y.atspi.Registry", "org.a11y.Bus"} {
+		reply, err := conn2.RequestName(name, dbus.NameFlagDoNotQueue|dbus.NameFlagReplaceExisting|dbus.NameFlagAllowReplacement)
+		if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
+			t.Fatalf("RequestName(%s) replace = %v, %v", name, reply, err)
+		}
+	}
+
+	secondBusName := waitPlug(registry2)
+	if secondBusName == firstBusName {
+		t.Fatalf("expected fresh AT-SPI bus connection on reconnect, got same %s", secondBusName)
+	}
+
+	select {
+	case <-deactivation.deactivated:
+		t.Fatal("active adapter unexpectedly deactivated during live bus owner swap")
+	default:
+	}
+
+	root := client.Object(secondBusName, rootPath)
+	deadline := time.Now().Add(10 * time.Second)
+	var children []ownedObjectAddress
+	for time.Now().Before(deadline) {
+		call := root.Call(accessibleInterfaceName+".GetChildren", 0)
+		if call.Err == nil {
+			if err := call.Store(&children); err == nil && len(children) == 1 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(children) != 1 {
+		t.Fatalf("root children after reconnect = %v, want 1", children)
+	}
+
+	window := client.Object(secondBusName, children[0].Path)
+	var windowChildren []ownedObjectAddress
+	for time.Now().Before(deadline) {
+		call := window.Call(accessibleInterfaceName+".GetChildren", 0)
+		if call.Err == nil {
+			if err := call.Store(&windowChildren); err == nil && len(windowChildren) == 1 {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(windowChildren) != 1 {
+		t.Fatalf("window children after reconnect = %v, want 1", windowChildren)
+	}
+
+	button := client.Object(secondBusName, windowChildren[0].Path)
+	var done bool
+	if err := button.Call(actionInterfaceName+".DoAction", 0, int32(0)).Store(&done); err != nil || !done {
+		t.Fatalf("DoAction after reconnect = %v, %v", done, err)
+	}
+	request := receive(t, action.requests, "action request after reconnect")
+	if request.Action != a11y.ActionClick {
+		t.Fatalf("action after reconnect = %v", request.Action)
+	}
+
+	if err := status2.setEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, deactivation.deactivated, "deactivation after reconnect")
+}

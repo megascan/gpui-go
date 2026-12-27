@@ -25,9 +25,6 @@ type tooltipView struct {
 
 func (v *tooltipView) Render(window *gpui.Window, cx *gpui.Context[tooltipView]) gpui.IntoElement {
 	el := gpui.NewDiv().ID(v.id).Role(a11y.RoleTooltip)
-	if v.label != "" {
-		el = el.AriaLabel(gpui.SharedString(v.label))
-	}
 	if v.shortcut != "" {
 		el = el.AriaKeyshortcuts(gpui.SharedString(v.shortcut))
 	}
@@ -69,8 +66,13 @@ func TooltipWithShortcut(text, shortcut string, style TooltipStyle) func(*gpui.W
 				shortcut: shortcut,
 				style:    style,
 				build: func(_ *gpui.Window, _ *gpui.App) gpui.IntoElement {
+					textEl := gpui.NewDiv().
+						ID(gpui.ElementIDName("ui-tooltip-text")).
+						Role(a11y.RoleLabel).
+						AriaValue(gpui.SharedString(text)).
+						ChildText(text)
 					if shortcut == "" {
-						return gpui.NewDiv().ChildText(text)
+						return textEl
 					}
 					badge := gpui.NewDiv().ChildText(shortcut)
 					if style.Shortcut != nil {
@@ -83,7 +85,7 @@ func TooltipWithShortcut(text, shortcut string, style TooltipStyle) func(*gpui.W
 						FlexRow().
 						ItemsCenter().
 						Gap(gpui.Px(8)).
-						Child(gpui.NewDiv().ChildText(text)).
+						Child(textEl).
 						Child(badge)
 				},
 			}
@@ -139,7 +141,7 @@ func TooltipHoverable(hoverable bool) TooltipOption {
 // WithTooltip attaches an accessible anchored tooltip (gpui.AnchoredTooltipOptions with RoleTooltip)
 // to el, applying any optional overrides.
 func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOption) *gpui.Stateful[*gpui.Div] {
-	cfg := tooltipConfig{options: gpui.AnchoredTooltipOptions()}
+	cfg := tooltipConfig{options: gpui.AnchoredTooltipOptions(), hoverable: true}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
@@ -155,6 +157,9 @@ func WithTooltip(el *gpui.Stateful[*gpui.Div], text string, opts ...TooltipOptio
 		el = el.HoverableTooltip(builder)
 	} else {
 		el = el.Tooltip(builder)
+	}
+	if text != "" {
+		el = el.AriaTooltip(gpui.SharedString(text))
 	}
 	return el.TooltipOptions(cfg.options)
 }

@@ -382,6 +382,21 @@ func (w nodeWrapper) state(isWindowFocused bool) StateSet {
 	if state.IsRequired() {
 		atspiState.Insert(StateRequired)
 	}
+	if expanded, ok := state.Data().IsExpanded(); ok {
+		atspiState.Insert(StateExpandable)
+		if expanded {
+			atspiState.Insert(StateExpanded)
+		}
+	}
+	if state.IsBusy() {
+		atspiState.Insert(StateBusy)
+	}
+	if _, ok := state.Data().Invalid(); ok {
+		atspiState.Insert(StateInvalidEntry)
+	}
+	if _, ok := state.HasPopup(); ok {
+		atspiState.Insert(StateHasPopup)
+	}
 	if state.IsMultiselectable() {
 		atspiState.Insert(StateMultiselectable)
 	}
@@ -486,6 +501,55 @@ func (w nodeWrapper) attributes() map[string]string {
 	}
 	if roleDescription, ok := w.brailleRoleDescription(); ok {
 		attributes["brailleroledescription"] = roleDescription
+	}
+	switch w.node.Live() {
+	case a11y.LivePolite:
+		attributes["live"] = "polite"
+	case a11y.LiveAssertive:
+		attributes["live"] = "assertive"
+	}
+	if w.node.IsLiveAtomic() {
+		attributes["atomic"] = "true"
+	}
+	if current, ok := w.node.AriaCurrent(); ok && current != a11y.AriaCurrentFalse {
+		switch current {
+		case a11y.AriaCurrentTrue:
+			attributes["current"] = "true"
+		case a11y.AriaCurrentPage:
+			attributes["current"] = "page"
+		case a11y.AriaCurrentStep:
+			attributes["current"] = "step"
+		case a11y.AriaCurrentLocation:
+			attributes["current"] = "location"
+		case a11y.AriaCurrentDate:
+			attributes["current"] = "date"
+		case a11y.AriaCurrentTime:
+			attributes["current"] = "time"
+		}
+	}
+	if hasPopup, ok := w.node.HasPopup(); ok {
+		switch hasPopup {
+		case a11y.HasPopupMenu:
+			attributes["haspopup"] = "menu"
+		case a11y.HasPopupListbox:
+			attributes["haspopup"] = "listbox"
+		case a11y.HasPopupTree:
+			attributes["haspopup"] = "tree"
+		case a11y.HasPopupGrid:
+			attributes["haspopup"] = "grid"
+		case a11y.HasPopupDialog:
+			attributes["haspopup"] = "dialog"
+		}
+	}
+	if invalid, ok := w.node.Data().Invalid(); ok {
+		switch invalid {
+		case a11y.InvalidTrue:
+			attributes["invalid"] = "true"
+		case a11y.InvalidGrammar:
+			attributes["invalid"] = "grammar"
+		case a11y.InvalidSpelling:
+			attributes["invalid"] = "spelling"
+		}
 	}
 	return attributes
 }
@@ -993,6 +1057,29 @@ func (p PlatformNode) RelationSet[T any](f func(consumer.NodeID) T) (map[Relatio
 		}
 		if len(controls) > 0 {
 			relations[RelationTypeControllerFor] = controls
+		}
+		if len(node.Data().LabelledBy()) > 0 {
+			var labelledBy []T
+			for label := range node.LabelledBy().All() {
+				if filter(&label) == consumer.FilterResultInclude {
+					labelledBy = append(labelledBy, f(label.ID()))
+				}
+			}
+			if len(labelledBy) > 0 {
+				relations[RelationTypeLabelledBy] = labelledBy
+			}
+		}
+		var describedBy []T
+		for desc := range node.DescribedBy() {
+			if filter(&desc) == consumer.FilterResultInclude {
+				describedBy = append(describedBy, f(desc.ID()))
+			}
+		}
+		if len(describedBy) > 0 {
+			relations[RelationTypeDescribedBy] = describedBy
+		}
+		if errNode, ok := node.ErrorMessage(); ok && filter(&errNode) == consumer.FilterResultInclude {
+			relations[RelationTypeErrorMessage] = []T{f(errNode.ID())}
 		}
 		return relations, nil
 	})

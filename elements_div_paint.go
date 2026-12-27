@@ -328,6 +328,22 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 		})
 	}
 
+	if window.a11y.isActive() && globalID != nil {
+		nodeID := globalID.accesskitNodeID()
+		if id, ok := i.ElementID.Get(); ok && id.kind == elementIDName && id.name != "" {
+			window.a11y.recordElementName(nodeID, string(id.name))
+		}
+		if len(i.aria.labelledBy) != 0 || len(i.aria.describedBy) != 0 || len(i.aria.controls) != 0 || i.aria.errorMessage.IsSome() {
+			window.a11y.recordPendingRelation(a11yPendingRelation{
+				sourceID:     nodeID,
+				labelledBy:   i.aria.labelledBy,
+				describedBy:  i.aria.describedBy,
+				controls:     i.aria.controls,
+				errorMessage: i.aria.errorMessage,
+			})
+		}
+	}
+
 	if i.reportActiveDescendantFocus && window.a11y.isActive() {
 		if globalID != nil {
 			window.a11y.setActiveDescendant(globalID.accesskitNodeID())
@@ -1478,6 +1494,33 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	if popup, ok := i.aria.hasPopup.Get(); ok {
 		node.SetHasPopup(popup)
 	}
+	if busy, ok := i.aria.busy.Get(); ok && busy {
+		node.SetBusy()
+	}
+	if atomic, ok := i.aria.liveAtomic.Get(); ok && atomic {
+		node.SetLiveAtomic()
+	}
+	if required, ok := i.aria.required.Get(); ok && required {
+		node.SetRequired()
+	}
+	if invalid, ok := i.aria.invalid.Get(); ok {
+		node.SetInvalid(invalid)
+	}
+	if current, ok := i.aria.current.Get(); ok {
+		node.SetAriaCurrent(current)
+	}
+	if multiselectable, ok := i.aria.multiselectable.Get(); ok && multiselectable {
+		node.SetMultiselectable()
+	}
+	if roleDescription, ok := i.aria.roleDescription.Get(); ok {
+		node.SetRoleDescription(string(roleDescription))
+	}
+	if tooltip, ok := i.aria.tooltip.Get(); ok {
+		node.SetTooltip(string(tooltip))
+	}
+	if hidden, ok := i.aria.hidden.Get(); ok && hidden {
+		node.SetHidden()
+	}
 	if value, ok := i.aria.numericValue.Get(); ok {
 		node.SetNumericValue(value)
 	}
@@ -1897,7 +1940,7 @@ func handleTooltipCheckVisibleAndUpdate(activeTooltip *activeTooltipCell, toolti
 				_ = cx.Update(func(window *Window, _ *App) { window.Refresh() })
 			}
 		})
-		activeTooltip.replace(activeTooltipState{kind: activeTooltipWaitingForHide, tooltip: tooltip, task: delayedHideTask})
+		activeTooltip.replace(activeTooltipState{kind: activeTooltipWaitingForHide, tooltip: tooltip, task: delayedHideTask, isHoverable: true, byFocus: byFocus})
 	case tooltipCheckVisibleCancelHide:
 		activeTooltip.replace(activeTooltipState{kind: activeTooltipVisible, tooltip: tooltip, isHoverable: true, byFocus: byFocus})
 	}

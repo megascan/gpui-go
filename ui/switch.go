@@ -62,6 +62,8 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 		Role(a11y.RoleSwitch).
 		AriaToggled(toggled).
 		AriaDisabled(opts.Disabled).
+		MinW(gpui.Px(24)).
+		MinH(gpui.Px(24)).
 		Flex().
 		FlexRow().
 		ItemsCenter().
@@ -115,7 +117,7 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 	if opts.Style.Track != nil {
 		trackEl = opts.Style.Track(state)
 	} else {
-		trackEl = defaultSwitchTrack(state, trackH)
+		trackEl = defaultSwitchTrack(state, trackH, window)
 	}
 	if trackEl != nil {
 		trackBox = trackBox.Child(gpui.NewDiv().Absolute().Inset0().Child(trackEl))
@@ -125,7 +127,7 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 	if opts.Style.Thumb != nil {
 		thumbEl = opts.Style.Thumb(state)
 	} else {
-		thumbEl = defaultSwitchThumb(state, thumbSize)
+		thumbEl = defaultSwitchThumb(state, thumbSize, window)
 	}
 	if thumbEl != nil {
 		holder := gpui.NewDiv().
@@ -155,19 +157,27 @@ func Switch(opts SwitchOptions, window *gpui.Window, _ *gpui.App) *gpui.Stateful
 	return el
 }
 
-func defaultSwitchTrack(state SwitchState, height gpui.Pixels) gpui.IntoElement {
-	bg := gpui.Rgba{R: 0.30, G: 0.33, B: 0.39, A: 1}
+func defaultSwitchTrack(state SwitchState, height gpui.Pixels, window *gpui.Window) gpui.IntoElement {
+	light := isLightAppearance(window)
+	bg := gpui.Rgb(0x2a2f3a)
+	border := gpui.Rgb(0x8c94a3)
+	if light {
+		bg = gpui.Rgb(0x596070)
+		border = bg
+	}
 	if state.Checked {
-		bg = gpui.Rgba{R: 0.38, G: 0.69, B: 0.94, A: 1}
+		bg = gpui.Rgb(0x1b6ec2)
+		border = bg
 	}
 	if state.Disabled {
 		bg.A = 0.4
+		border.A = 0.4
 	}
-	return gpui.NewDiv().SizeFull().Rounded(height / 2).Bg(bg)
+	return gpui.NewDiv().SizeFull().Rounded(height / 2).Bg(bg).Border1().BorderColor(border)
 }
 
-func defaultSwitchThumb(state SwitchState, size gpui.Pixels) gpui.IntoElement {
-	bg := gpui.Rgba{R: 0.95, G: 0.96, B: 0.98, A: 1}
+func defaultSwitchThumb(state SwitchState, size gpui.Pixels, _ *gpui.Window) gpui.IntoElement {
+	bg := gpui.Rgb(0xffffff)
 	if state.Disabled {
 		bg.A = 0.6
 	}

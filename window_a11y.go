@@ -112,6 +112,18 @@ func (a *windowA11y) setActiveDescendant(nodeID a11y.NodeID) {
 	}
 }
 
+func (a *windowA11y) recordElementName(nodeID a11y.NodeID, name string) {
+	if a.nodes.hasNode(nodeID) {
+		a.nodes.recordElementName(nodeID, name)
+	}
+}
+
+func (a *windowA11y) recordPendingRelation(rel a11yPendingRelation) {
+	if a.nodes.hasNode(rel.sourceID) {
+		a.nodes.recordPendingRelation(rel)
+	}
+}
+
 func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
@@ -263,12 +275,22 @@ func (b *A11ySubtreeBuilder) ParentNode() *a11y.Node {
 	return node
 }
 
+type a11yPendingRelation struct {
+	sourceID     a11y.NodeID
+	labelledBy   []SharedString
+	describedBy  []SharedString
+	controls     []SharedString
+	errorMessage Option[SharedString]
+}
+
 type a11yNodeBuilder struct {
 	idsStack         []a11y.NodeID
 	nodesStack       []a11y.Node
 	childrenStack    [][]a11y.NodeID
 	allNodes         []a11y.NodeEntry
 	seenIDs          map[a11y.NodeID]struct{}
+	elementNames     map[string]a11y.NodeID
+	pendingRelations []a11yPendingRelation
 	focus            Option[a11y.NodeID]
 	activeDescendant Option[a11y.NodeID]
 	nodeInfo         map[a11y.NodeID]nodeDebugInfo
@@ -276,9 +298,21 @@ type a11yNodeBuilder struct {
 
 func newA11yNodeBuilder() a11yNodeBuilder {
 	return a11yNodeBuilder{
-		seenIDs:  make(map[a11y.NodeID]struct{}),
-		nodeInfo: make(map[a11y.NodeID]nodeDebugInfo),
+		seenIDs:      make(map[a11y.NodeID]struct{}),
+		elementNames: make(map[string]a11y.NodeID),
+		nodeInfo:     make(map[a11y.NodeID]nodeDebugInfo),
 	}
+}
+
+func (b *a11yNodeBuilder) recordElementName(id a11y.NodeID, name string) {
+	if b.elementNames == nil {
+		b.elementNames = make(map[string]a11y.NodeID)
+	}
+	b.elementNames[name] = id
+}
+
+func (b *a11yNodeBuilder) recordPendingRelation(rel a11yPendingRelation) {
+	b.pendingRelations = append(b.pendingRelations, rel)
 }
 
 func (b *a11yNodeBuilder) recordNodeInfo(id a11y.NodeID, info nodeDebugInfo) {
@@ -391,6 +425,11 @@ func (b *a11yNodeBuilder) beginFrame(windowTitle *SharedString) {
 		b.seenIDs = make(map[a11y.NodeID]struct{})
 	}
 	clear(b.seenIDs)
+	if b.elementNames == nil {
+		b.elementNames = make(map[string]a11y.NodeID)
+	}
+	clear(b.elementNames)
+	b.pendingRelations = b.pendingRelations[:0]
 	if b.nodeInfo == nil {
 		b.nodeInfo = make(map[a11y.NodeID]nodeDebugInfo)
 	}
@@ -493,7 +532,163 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 	if b.seenIDs != nil && len(nodes) > 0 {
 		b.seenIDs[rootNodeID] = struct{}{}
 	}
+	resolveA11yRelations(&update, b.elementNames, b.pendingRelations, b.seenIDs)
+	applyModalInertness(&update)
 	return repairTreeUpdate(update, b.seenIDs)
+}
+
+func resolveA11yRelations(update *a11y.TreeUpdate, elementNames map[string]a11y.NodeID, pending []a11yPendingRelation, seenIDs map[a11y.NodeID]struct{}) {
+	if len(pending) == 0 {
+		return
+	}
+	nodeIndex := make(map[a11y.NodeID]int, len(update.Nodes))
+	authorIDs := make(map[string]a11y.NodeID)
+	for i := range update.Nodes {
+		id := update.Nodes[i].ID
+		nodeIndex[id] = i
+		if authorID, ok := update.Nodes[i].Node.AuthorID(); ok && authorID != "" {
+			authorIDs[authorID] = id
+		}
+	}
+	lookup := func(sourceID a11y.NodeID, name SharedString) (a11y.NodeID, bool) {
+		key := string(name)
+		if key == "" {
+			return 0, false
+		}
+		if id, ok := authorIDs[key]; ok && id != sourceID {
+			if _, exists := seenIDs[id]; exists {
+				return id, true
+			}
+		}
+		if id, ok := elementNames[key]; ok && id != sourceID {
+			if _, exists := seenIDs[id]; exists {
+				return id, true
+			}
+		}
+		return 0, false
+	}
+	resolveList := func(sourceID a11y.NodeID, names []SharedString) []a11y.NodeID {
+		if len(names) == 0 {
+			return nil
+		}
+		ids := make([]a11y.NodeID, 0, len(names))
+		for _, name := range names {
+			if id, ok := lookup(sourceID, name); ok && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	for _, rel := range pending {
+		idx, ok := nodeIndex[rel.sourceID]
+		if !ok {
+			continue
+		}
+		node := &update.Nodes[idx].Node
+		if ids := resolveList(rel.sourceID, rel.labelledBy); len(ids) > 0 {
+			node.SetLabelledBy(ids)
+		}
+		if ids := resolveList(rel.sourceID, rel.describedBy); len(ids) > 0 {
+			node.SetDescribedBy(ids)
+		}
+		if ids := resolveList(rel.sourceID, rel.controls); len(ids) > 0 {
+			node.SetControls(ids)
+		}
+		if errName, ok := rel.errorMessage.Get(); ok {
+			if targetID, ok := lookup(rel.sourceID, errName); ok {
+				node.SetErrorMessage(targetID)
+			}
+		}
+	}
+}
+
+func applyModalInertness(update *a11y.TreeUpdate) {
+	if len(update.Nodes) == 0 {
+		return
+	}
+	nodeIndex := make(map[a11y.NodeID]int, len(update.Nodes))
+	parentOf := make(map[a11y.NodeID]a11y.NodeID, len(update.Nodes))
+	hasModal := false
+	for i := range update.Nodes {
+		id := update.Nodes[i].ID
+		nodeIndex[id] = i
+		if update.Nodes[i].Node.IsModal() && !update.Nodes[i].Node.IsHidden() {
+			hasModal = true
+		}
+	}
+	if !hasModal {
+		return
+	}
+	for i := range update.Nodes {
+		parentID := update.Nodes[i].ID
+		for _, childID := range update.Nodes[i].Node.Children() {
+			parentOf[childID] = parentID
+		}
+	}
+
+	var activeModal a11y.NodeID
+	foundModal := false
+	visited := make(map[a11y.NodeID]struct{}, len(update.Nodes))
+	var findActiveModal func(id a11y.NodeID)
+	findActiveModal = func(id a11y.NodeID) {
+		if _, seen := visited[id]; seen {
+			return
+		}
+		visited[id] = struct{}{}
+		idx, ok := nodeIndex[id]
+		if !ok {
+			return
+		}
+		node := &update.Nodes[idx].Node
+		if node.IsHidden() {
+			return
+		}
+		if node.IsModal() {
+			activeModal = id
+			foundModal = true
+		}
+		for _, childID := range node.Children() {
+			findActiveModal(childID)
+		}
+	}
+	findActiveModal(rootNodeID)
+	if !foundModal {
+		return
+	}
+
+	kept := make(map[a11y.NodeID]struct{})
+	for cur := activeModal; ; {
+		kept[cur] = struct{}{}
+		parent, ok := parentOf[cur]
+		if !ok || parent == cur {
+			break
+		}
+		cur = parent
+	}
+	var markSubtree func(id a11y.NodeID)
+	markSubtree = func(id a11y.NodeID) {
+		if _, seen := kept[id]; seen && id != activeModal {
+			return
+		}
+		kept[id] = struct{}{}
+		idx, ok := nodeIndex[id]
+		if !ok {
+			return
+		}
+		for _, childID := range update.Nodes[idx].Node.Children() {
+			markSubtree(childID)
+		}
+	}
+	markSubtree(activeModal)
+
+	for i := range update.Nodes {
+		if _, ok := kept[update.Nodes[i].ID]; !ok {
+			update.Nodes[i].Node.SetHidden()
+		}
+	}
+	if _, ok := kept[update.Focus]; !ok {
+		update.Focus = activeModal
+	}
 }
 
 func repairTreeUpdate(update a11y.TreeUpdate, nodeIDs map[a11y.NodeID]struct{}) a11y.TreeUpdate {

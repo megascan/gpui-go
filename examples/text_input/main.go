@@ -12,10 +12,10 @@ import (
 var (
 	colorBg          = gpui.Rgb(0x1e2127)
 	colorField       = gpui.Rgb(0x282c34)
-	colorBorder      = gpui.Rgb(0x3e4451)
+	colorBorder      = gpui.Rgb(0x656e7d)
 	colorFocus       = gpui.Rgb(0x61afef)
 	colorText        = gpui.Rgb(0xdcdfe4)
-	colorMuted       = gpui.Rgb(0x7f848e)
+	colorMuted       = gpui.Rgb(0x949cab)
 	colorSelection   = gpui.NewRgba(0x61afef55)
 	colorButtonHover = gpui.Rgb(0x3e4451)
 )

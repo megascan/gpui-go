@@ -39,11 +39,13 @@ type CancelledEvent struct{}
 
 // State is the state passed to Style hooks.
 type State struct {
-	Focused  bool
-	Empty    bool
-	ReadOnly bool
-	Disabled bool
-	Masked   bool
+	Focused bool
+	// FocusVisible is true when Focused follows keyboard input.
+	FocusVisible bool
+	Empty        bool
+	ReadOnly     bool
+	Disabled     bool
+	Masked       bool
 }
 
 // Style controls how the input looks. The font, size and default text colour come from the
@@ -398,12 +400,14 @@ func (t *TextInput) edited(before string, window *gpui.Window, cx *gpui.Context[
 }
 
 func (t *TextInput) state(window *gpui.Window) State {
+	focused := !t.disabled && t.focus.IsFocused(window)
 	return State{
-		Focused:  !t.disabled && t.focus.IsFocused(window),
-		Empty:    t.model.Text() == "",
-		ReadOnly: t.readOnly,
-		Disabled: t.disabled,
-		Masked:   t.IsMasked(),
+		Focused:      focused,
+		FocusVisible: focused && window != nil && window.LastInputWasKeyboard(),
+		Empty:        t.model.Text() == "",
+		ReadOnly:     t.readOnly,
+		Disabled:     t.disabled,
+		Masked:       t.IsMasked(),
 	}
 }
 
@@ -446,7 +450,7 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	if t.multiline {
 		el = el.ItemsStretch()
 	} else {
-		el = el.ItemsCenter()
+		el = el.ItemsCenter().MinH(gpui.Px(24))
 	}
 	if t.readOnly {
 		el = el.AriaReadOnly(true)
@@ -454,8 +458,18 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	if t.disabled {
 		el = el.AriaDisabled(true)
 	} else {
+		ring := gpui.Rgb(0x7ab4f5)
+		if window != nil && (window.Appearance() == gpui.WindowAppearanceLight || window.Appearance() == gpui.WindowAppearanceVibrantLight) {
+			ring = gpui.Rgb(0x1b6ec2)
+		}
 		el = el.
 			TrackFocus(t.focus).
+			FocusVisible(func(s *gpui.StyleRefinement) *gpui.StyleRefinement {
+				s.BoxShadow = gpui.Some([]gpui.BoxShadow{
+					gpui.NewBoxShadow(0, 0, ring.ToHsla()).SpreadRadius(gpui.Px(2)).ClipOutside(),
+				})
+				return s
+			}).
 			Cursor(gpui.CursorStyleIBeam).
 			OnKeyDown(func(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gpui.App) { onKeyDown(weak, ev, window, cx) }).
 			OnMouseDown(gpui.MouseButtonLeft, cx.Listener((*TextInput).onMouseDown)).
@@ -744,7 +758,9 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 			if t.readOnly {
 				return true
 			}
-			t.paste(cx)
+			if !t.paste(cx) {
+				return false
+			}
 		default:
 			return false
 		}
@@ -766,7 +782,9 @@ func (t *TextInput) handleKey(ev *gpui.KeyDownEvent, window *gpui.Window, cx *gp
 			if t.readOnly {
 				return true
 			}
-			t.paste(cx)
+			if !t.paste(cx) {
+				return false
+			}
 		}
 	case "z":
 		if !secondary || m.Alt {
@@ -939,15 +957,17 @@ func (t *TextInput) cut(cx *gpui.Context[TextInput]) {
 	}
 }
 
-func (t *TextInput) paste(cx *gpui.Context[TextInput]) {
+func (t *TextInput) paste(cx *gpui.Context[TextInput]) bool {
 	if t.readOnly || t.disabled {
-		return
+		return true
 	}
 	if item, ok := cx.ReadFromClipboard(); ok {
 		if text, ok := item.Text(); ok {
 			t.model.Paste(text)
+			return true
 		}
 	}
+	return false
 }
 
 func (t *TextInput) indexForX(x gpui.Pixels) int {
@@ -1131,6 +1151,20 @@ func (t *TextInput) UnmarkText(window *gpui.Window, cx *gpui.Context[TextInput])
 	}
 	t.model.Unmark()
 	t.edited(t.model.Text(), window, cx)
+}
+
+// Paste implements gpui.EntityInputHandler.
+func (t *TextInput) Paste(item gpui.ClipboardItem, window *gpui.Window, cx *gpui.Context[TextInput]) {
+	if t.readOnly || t.disabled {
+		return
+	}
+	if text, ok := item.Text(); ok {
+		before := t.model.Text()
+		t.model.Paste(text)
+		t.targetX = gpui.None[gpui.Pixels]()
+		t.scrollToCaret = true
+		t.edited(before, window, cx)
+	}
 }
 
 // ReplaceTextInRange implements gpui.EntityInputHandler.
