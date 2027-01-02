@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"math/bits"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"unsafe"
 
 	xwin "golang.org/x/sys/windows"
@@ -25,6 +29,8 @@ var (
 	iidIToastNotificationManagerStatics = com.MustGUID("{50AC103F-D235-4598-BBEF-98FE4D1A3AD4}")
 	iidIToastActivatedEventArgs         = com.MustGUID("{E3BF92F3-C197-436F-8265-0625824F8DAC}")
 	iidToastActivatedHandler            = com.MustGUID("{AB54DE2D-97D9-5528-B6AD-105AFE156530}")
+	iidIPersistFile                     = com.MustGUID("{0000010B-0000-0000-C000-000000000046}")
+	pkeyAppUserModelID                  = propertyKey{fmtid: com.MustGUID("{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}"), pid: 5}
 )
 
 const (
@@ -399,6 +405,21 @@ func toastDocument(notification gpui.SystemNotification) (document *xmlDocument,
 	return document, nil
 }
 
+const vtLPWSTR com.VARTYPE = 31
+
+type iPersistFile struct{ com.IUnknown }
+
+func (f *iPersistFile) save(path string, remember bool) error {
+	p := wideZ(path)
+	var rem uintptr
+	if remember {
+		rem = 1
+	}
+	err := com.CallHR(f.Ptr(), com.IUnknownSlots+3, uintptr(unsafe.Pointer(p)), rem)
+	runtime.KeepAlive(p)
+	return err
+}
+
 func registerAppUserModelID(appIdentifier, appName string) {
 	key, _, err := registry.CreateKey(registry.CURRENT_USER, `Software\Classes\AppUserModelId\`+appIdentifier, registry.SET_VALUE)
 	if err == nil {
@@ -408,6 +429,124 @@ func registerAppUserModelID(appIdentifier, appName string) {
 	if err != nil {
 		slog.Warn(fmt.Sprintf("failed to register AppUserModelID; notifications may not display: %v", err))
 	}
+
+	programsDir, err := startMenuProgramsDir()
+	if err != nil {
+		slog.Warn(fmt.Sprintf("failed to locate Start Menu Programs directory for toast shortcut: %v", err))
+		return
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		slog.Warn(fmt.Sprintf("failed to resolve executable path for toast shortcut: %v", err))
+		return
+	}
+	if err := ensureStartMenuShortcut(programsDir, exePath, appIdentifier, appName); err != nil {
+		slog.Warn(fmt.Sprintf("failed to create Start Menu shortcut for AppUserModelID %q; toast banners may not display: %v", appIdentifier, err))
+	}
+}
+
+func startMenuProgramsDir() (string, error) {
+	appData, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(appData) == "" {
+		appData = os.Getenv("APPDATA")
+	}
+	if strings.TrimSpace(appData) == "" {
+		if err != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("APPDATA environment variable is empty")
+	}
+	return filepath.Join(appData, "Microsoft", "Windows", "Start Menu", "Programs"), nil
+}
+
+func sanitizeShortcutName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == '<' || r == '>' || r == ':' || r == '"' || r == '/' || r == '\\' || r == '|' || r == '?' || r == '*':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	cleaned := strings.Trim(b.String(), " .")
+	if cleaned == "" {
+		return "GPUI App"
+	}
+	upper := strings.ToUpper(cleaned)
+	switch upper {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		cleaned = "_" + cleaned
+	}
+	return cleaned
+}
+
+func startMenuShortcutPath(programsDir, appName, appIdentifier string) (string, error) {
+	base := strings.TrimSpace(appName)
+	if base == "" {
+		base = strings.TrimSpace(appIdentifier)
+	}
+	fileName := sanitizeShortcutName(base) + ".lnk"
+	cleanDir := filepath.Clean(programsDir)
+	shortcutPath := filepath.Join(cleanDir, fileName)
+	if filepath.Dir(shortcutPath) != cleanDir {
+		return "", fmt.Errorf("refusing to write shortcut outside %q", cleanDir)
+	}
+	return shortcutPath, nil
+}
+
+func ensureStartMenuShortcut(programsDir, exePath, appIdentifier, appName string) error {
+	shortcutPath, err := startMenuShortcutPath(programsDir, appName, appIdentifier)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(shortcutPath), 0o755); err != nil {
+		return err
+	}
+
+	link, err := com.CreateInstance[iShellLinkW](&clsidShellLink, com.CLSCTX_INPROC_SERVER, &iidIShellLinkW)
+	if err != nil {
+		return err
+	}
+	defer link.Release()
+
+	if err := link.setPath(exePath); err != nil {
+		return err
+	}
+	if workDir := filepath.Dir(exePath); workDir != "" {
+		if err := link.setString(6, workDir); err != nil {
+			return err
+		}
+	}
+
+	store, err := com.Cast[iPropertyStore](&link.IUnknown, &iidIPropertyStore)
+	if err != nil {
+		return err
+	}
+	defer store.Release()
+
+	aumidWide := wideZ(appIdentifier)
+	propVal := com.VARIANT{VT: vtLPWSTR}
+	propVal.Val[0] = uintptr(unsafe.Pointer(aumidWide))
+	err = store.setValue(&pkeyAppUserModelID, &propVal)
+	runtime.KeepAlive(aumidWide)
+	if err != nil {
+		return err
+	}
+	if err := store.commit(); err != nil {
+		return err
+	}
+
+	persist, err := com.Cast[iPersistFile](&link.IUnknown, &iidIPersistFile)
+	if err != nil {
+		return err
+	}
+	defer persist.Release()
+
+	return persist.save(shortcutPath, true)
 }
 
 type toastActivatedHandler struct {

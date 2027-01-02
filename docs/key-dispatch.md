@@ -51,12 +51,13 @@ func (m *Menu) Render(window *gpui.Window, cx *gpui.Context[Menu]) gpui.IntoElem
 }
 ```
 
-To bind keys to these actions, declare a _key context_ for part of the element tree with `KeyContext`:
+To bind keys to these actions, declare a _key context_ for part of the element tree with `KeyContext` and attach a focus handle with `TrackFocus`. Keyboard dispatch only delivers actions along the focused element's ancestor chain, so the element (or a descendant) must be focused for bindings to fire:
 
 ```go
 func (m *Menu) Render(window *gpui.Window, cx *gpui.Context[Menu]) gpui.IntoElement {
 	return gpui.NewDiv().
 		KeyContext("menu").
+		TrackFocus(m.focusHandle).
 		OnAction(func(action menu.MoveUp, window *gpui.Window, cx *gpui.App) {
 			// ...
 		}).
