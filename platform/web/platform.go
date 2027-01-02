@@ -289,7 +289,8 @@ func (p *WebPlatform) TextSystem() gpui.PlatformTextSystem {
 }
 
 // Run initializes browser graphics and calls onFinishLaunching once they are ready. It returns
-// at once; the program's main must keep running (e.g. with select {}) for the page to stay live.
+// immediately; Application.Run blocks on js/wasm, while Application.RunEmbedded callers must
+// keep main running (e.g. with select {}) for the page to stay live.
 func (p *WebPlatform) Run(onFinishLaunching func()) {
 	wgpuContext := p.wgpuContext
 	preparedWindow := p.preparedWindow

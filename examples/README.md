@@ -8,13 +8,17 @@ Run any desktop example from the repository root:
 go run ./examples/<name>
 ```
 
-Build the web example for WebAssembly:
+Build the web gallery for WebAssembly:
 
 ```sh
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./examples/web_hello_web
+GOOS=js GOARCH=wasm go build -o web/gpui-web-examples.wasm ./examples/web_hello_web
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/
+cp examples/web_hello_web/index.html examples/web_hello_web/gallery.js web/
 ```
 
-Four examples also include `go test` suites (`animation`, `input`, `testing`, and `view_example`):
+`web/gpui-web-examples.wasm` powers the `/prime-sieve` and `/dynamic-fonts` routes. See [Platforms](../docs/guide/platforms.md#web-goosjs) for building the remaining five gallery routes and serving path-based routes locally.
+
+Five examples also include `go test` suites (`animation`, `input`, `ownership_post`, `testing`, and `view_example`):
 
 ```sh
 go test ./examples/testing
@@ -35,7 +39,7 @@ go test ./examples/testing
 |---|---|---|---|---|
 | [`hello_world`](hello_world/) | Minimal window with a styled div and color swatches. | Upstream port | [Coming from Rust GPUI](../docs/guide/from-rust-gpui.md) | All desktop platforms |
 | [`counter`](counter/) | Interactive counter app built step by step in the tutorial. | Go-only | [Getting started](../docs/guide/getting-started.md) | All desktop platforms |
-| [`ownership_post`](ownership_post/) | Entity ownership, observers, and event emission without opening a window. | Upstream port | — | Headless (no window) |
+| [`ownership_post`](ownership_post/) | Entity ownership, observers, and event emission without opening a window. | Upstream port | [Ownership and data flow](../docs/ownership-and-data-flow.md) | Headless (no window); includes `go test` suite |
 | [`testing`](testing/) | Interactive counter plus `TestAppContext` and `VisualTestContext` test patterns in `main_test.go`. | Upstream port | [Testing](../docs/guide/testing.md) | All desktop platforms; includes `go test` suite |
 
 ## Layout, styling and visual effects

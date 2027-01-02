@@ -1,11 +1,58 @@
 package ui
 
 import (
+	"math"
 	"testing"
 
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/a11y"
 )
+
+func srgbToLinear(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func relativeLuminance(c gpui.Rgba) float64 {
+	return 0.2126*srgbToLinear(float64(c.R)) +
+		0.7152*srgbToLinear(float64(c.G)) +
+		0.0722*srgbToLinear(float64(c.B))
+}
+
+func wcagContrast(fg, bg gpui.Rgba) float64 {
+	if fg.A < 1 {
+		fg = bg.Blend(fg)
+	}
+	l1 := relativeLuminance(fg)
+	l2 := relativeLuminance(bg)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func divSolidBg(t *testing.T, el gpui.IntoElement) gpui.Rgba {
+	t.Helper()
+	div, ok := el.(*gpui.Div)
+	if !ok {
+		t.Fatalf("expected *gpui.Div, got %T", el)
+	}
+	fill, ok := div.Style().Background.Get()
+	if !ok {
+		t.Fatal("div has no background fill")
+	}
+	bg, ok := fill.Color()
+	if !ok {
+		t.Fatal("background fill has no color")
+	}
+	hsla, ok := bg.AsSolid()
+	if !ok {
+		t.Fatal("background is not a solid color")
+	}
+	return hsla.ToRgb()
+}
 
 func simulateKeyPress(cx *gpui.VisualTestContext, key string) {
 	ks := gpui.Keystroke{Key: key}
@@ -241,4 +288,334 @@ func TestButton_ClickKeyboardA11yAndDisabled(t *testing.T) {
 			t.Fatalf("disabled button fired on a11y ActionClick: %d", read().disabledClick)
 		}
 	})
+}
+
+var customFocusRingColor = gpui.Rgb(0xe11d48).ToHsla()
+
+func customFocusRing(style *gpui.StyleRefinement) *gpui.StyleRefinement {
+	var s gpui.Styled[*gpui.StyleRefinement]
+	gpui.BindStyled(&s, style)
+	return s.Shadow([]gpui.BoxShadow{
+		gpui.NewBoxShadow(gpui.Px(0), gpui.Px(0), customFocusRingColor).
+			SpreadRadius(gpui.Px(3)).
+			ClipOutside(),
+	})
+}
+
+func renderedShadows(cx *gpui.VisualTestContext) []gpui.Shadow {
+	var out []gpui.Shadow
+	cx.Update(func(window *gpui.Window, _ *gpui.App) {
+		shadows := window.RenderedScene().Shadows
+		out = append(out, shadows...)
+	})
+	return out
+}
+
+func assertDefaultFocusRing(t *testing.T, shadows []gpui.Shadow) {
+	t.Helper()
+	if len(shadows) != 2 {
+		t.Fatalf("expected 2 focus-ring shadows, got %d", len(shadows))
+	}
+	if shadows[0].Color != defaultFocusRingOuter {
+		t.Fatalf("outer shadow color = %+v, want %+v", shadows[0].Color, defaultFocusRingOuter)
+	}
+	if shadows[1].Color != defaultFocusRingInner {
+		t.Fatalf("inner shadow color = %+v, want %+v", shadows[1].Color, defaultFocusRingInner)
+	}
+	if shadows[0].ShapeBounds.Size.Width <= shadows[1].ShapeBounds.Size.Width ||
+		shadows[0].ShapeBounds.Size.Height <= shadows[1].ShapeBounds.Size.Height {
+		t.Fatalf("outer ring bounds (%+v) must enclose inner ring bounds (%+v)", shadows[0].ShapeBounds, shadows[1].ShapeBounds)
+	}
+}
+
+type buttonFocusRingHost struct {
+	disabled      bool
+	customRing    bool
+	disabledFocus gpui.FocusHandle
+	hasHandle     bool
+}
+
+func (h *buttonFocusRingHost) Drop(_ *gpui.App) {
+	if h.hasHandle {
+		h.disabledFocus.Release()
+	}
+}
+
+func (h *buttonFocusRingHost) Render(window *gpui.Window, cx *gpui.Context[buttonFocusRingHost]) gpui.IntoElement {
+	var handle *gpui.FocusHandle
+	if h.hasHandle {
+		handle = &h.disabledFocus
+	}
+	btn := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-ring"),
+		Label:       "Action",
+		FocusHandle: handle,
+		Disabled:    h.disabled,
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], _ ButtonState) *gpui.Stateful[*gpui.Div] {
+				el = el.W(gpui.Px(100)).H(gpui.Px(32)).Rounded(gpui.Px(4))
+				if h.customRing {
+					el = el.FocusVisible(customFocusRing)
+				}
+				return el
+			},
+		},
+	}, window, cx.App)
+	return gpui.NewDiv().SizeFull().P(gpui.Px(16)).Child(btn)
+}
+
+func TestButton_DefaultFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring before focus, got %d shadows", len(shadows))
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(40), gpui.Px(30)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring after pointer click, got %d shadows", len(shadows))
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.Blur(app)
+		})
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		assertDefaultFocusRing(t, renderedShadows(cx))
+	})
+}
+
+func TestButton_DisabledOmitsFocusVisibleRing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{
+				disabled:      true,
+				disabledFocus: cx.FocusHandle(),
+				hasHandle:     true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled button after tab, got %d shadows", len(shadows))
+		}
+
+		cx.Update(func(window *gpui.Window, app *gpui.App) {
+			window.Focus(view.Read(app).disabledFocus, app)
+		})
+		cx.RunUntilParked()
+		if shadows := renderedShadows(cx); len(shadows) != 0 {
+			t.Fatalf("expected no focus ring on disabled button, got %d shadows", len(shadows))
+		}
+	})
+}
+
+func TestButton_CustomFocusVisibleOverridesDefault(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[buttonFocusRingHost]) *buttonFocusRingHost {
+			return &buttonFocusRingHost{customRing: true}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		shadows := renderedShadows(cx)
+		if len(shadows) != 1 || shadows[0].Color != customFocusRingColor {
+			t.Fatalf("expected 1 custom focus shadow (%+v), got %d shadows (%+v)", customFocusRingColor, len(shadows), shadows)
+		}
+	})
+}
+
+type buttonFocusHost struct {
+	focus         gpui.FocusHandle
+	disabled      bool
+	tabIndex      gpui.Option[int]
+	autoDisabled  bool
+	autoMounted   bool
+	autoTabIndex  gpui.Option[int]
+	autoState     ButtonState
+	autoClicks    int
+	explicitState ButtonState
+}
+
+func (h *buttonFocusHost) Drop(_ *gpui.App) {
+	h.focus.Release()
+}
+
+func (h *buttonFocusHost) Render(window *gpui.Window, cx *gpui.Context[buttonFocusHost]) gpui.IntoElement {
+	weak := cx.WeakEntity()
+	explicit := Button(ButtonOptions{
+		ID:          gpui.ElementIDName("btn-explicit"),
+		Label:       "Explicit",
+		FocusHandle: &h.focus,
+		TabIndex:    h.tabIndex,
+		Disabled:    h.disabled,
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], st ButtonState) *gpui.Stateful[*gpui.Div] {
+				h.explicitState = st
+				return el.W(gpui.Px(100)).H(gpui.Px(32))
+			},
+		},
+	}, window, cx.App)
+
+	root := gpui.NewDiv().
+		SizeFull().
+		Flex().
+		FlexCol().
+		Gap(gpui.Px(8)).
+		Child(explicit)
+
+	if h.autoMounted {
+		auto := Button(ButtonOptions{
+			ID:       gpui.ElementIDName("btn-auto-focus"),
+			Label:    "AutoFocus",
+			TabIndex: h.autoTabIndex,
+			Disabled: h.autoDisabled,
+			OnClick: func(_ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.App) {
+				_ = weak.Update(cx, func(h *buttonFocusHost, cx *gpui.Context[buttonFocusHost]) {
+					h.autoClicks++
+					cx.Notify()
+				})
+			},
+			Style: ButtonStyle{
+				Container: func(el *gpui.Stateful[*gpui.Div], st ButtonState) *gpui.Stateful[*gpui.Div] {
+					h.autoState = st
+					return el.W(gpui.Px(100)).H(gpui.Px(32))
+				},
+			},
+		}, window, cx.App)
+		root = root.Child(auto)
+	}
+	return root
+}
+
+func TestButton_FocusHandleWritebackAndAutoFocusLifecycle(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[buttonFocusHost]) *buttonFocusHost {
+			return &buttonFocusHost{
+				focus:       cx.FocusHandle(),
+				tabIndex:    gpui.Some(3),
+				autoMounted: true,
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		read := func() *buttonFocusHost {
+			var h *buttonFocusHost
+			cx.Update(func(_ *gpui.Window, app *gpui.App) { h = view.Read(app) })
+			return h
+		}
+		update := func(fn func(*buttonFocusHost)) {
+			cx.Update(func(_ *gpui.Window, app *gpui.App) {
+				view.Update(app, func(h *buttonFocusHost, cx *gpui.Context[buttonFocusHost]) {
+					fn(h)
+					cx.Notify()
+				})
+			})
+			cx.RunUntilParked()
+		}
+
+		if !read().focus.TabStop || read().focus.TabIndex != 3 {
+			t.Errorf("initial handle = (TabStop=%v, TabIndex=%d), want (true, 3)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+
+		update(func(h *buttonFocusHost) {
+			h.disabled = true
+		})
+		if read().focus.TabStop {
+			t.Errorf("disabled handle TabStop = true, want false")
+			return
+		}
+
+		update(func(h *buttonFocusHost) {
+			h.disabled = false
+			h.tabIndex = gpui.Some(5)
+		})
+		if !read().focus.TabStop || read().focus.TabIndex != 5 {
+			t.Errorf("re-enabled handle = (TabStop=%v, TabIndex=%d), want (true, 5)", read().focus.TabStop, read().focus.TabIndex)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(56)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if !read().autoState.Focused || read().autoState.FocusVisible {
+			t.Errorf("auto button after mouse click = %+v, want Focused=true FocusVisible=false", read().autoState)
+			return
+		}
+		if read().autoClicks != 1 {
+			t.Errorf("autoClicks after click = %d, want 1", read().autoClicks)
+			return
+		}
+
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(16)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if read().autoState.Focused {
+			t.Errorf("auto button should blur when clicking explicit button, got %+v", read().autoState)
+			return
+		}
+
+		cx.SimulateKeystrokes("tab")
+		cx.RunUntilParked()
+		if !read().autoState.Focused || !read().autoState.FocusVisible {
+			t.Errorf("auto button after Tab = %+v, want Focused=true FocusVisible=true", read().autoState)
+			return
+		}
+
+		update(func(h *buttonFocusHost) {
+			h.autoDisabled = true
+		})
+		if read().autoState.Focused || read().autoState.FocusVisible || !read().autoState.Disabled {
+			t.Errorf("auto button when disabled = %+v, want Disabled=true Focused=false FocusVisible=false", read().autoState)
+			return
+		}
+
+		update(func(h *buttonFocusHost) {
+			h.autoDisabled = false
+			h.autoTabIndex = gpui.Some(2)
+		})
+		cx.SimulateClick(gpui.NewPoint(gpui.Px(20), gpui.Px(56)), gpui.Modifiers{})
+		cx.RunUntilParked()
+		if !read().autoState.Focused {
+			t.Errorf("re-enabled auto button after click = %+v, want Focused=true", read().autoState)
+			return
+		}
+
+		update(func(h *buttonFocusHost) {
+			h.autoTabIndex = gpui.None[int]()
+		})
+
+		update(func(h *buttonFocusHost) {
+			h.autoMounted = false
+		})
+	})
+
+	var fallbackState ButtonState
+	_ = Button(ButtonOptions{
+		ID:       gpui.ElementIDName("btn-nil-window"),
+		Label:    "NilWindow",
+		TabIndex: gpui.Some(2),
+		Style: ButtonStyle{
+			Container: func(el *gpui.Stateful[*gpui.Div], st ButtonState) *gpui.Stateful[*gpui.Div] {
+				fallbackState = st
+				return el
+			},
+		},
+	}, nil, nil)
+	if fallbackState.Focused || fallbackState.FocusVisible {
+		t.Fatalf("nil window/cx fallback = %+v, want Focused=false FocusVisible=false", fallbackState)
+	}
 }

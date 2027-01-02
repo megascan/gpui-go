@@ -3,10 +3,21 @@ package scheduler
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
+	"weak"
 )
+
+func defaultLeakSinkForScheduler(s Scheduler) weak.Pointer[LeakSink] {
+	if s != nil {
+		if ts := s.AsTest(); ts != nil {
+			return weak.Make(ts.LeakSink())
+		}
+	}
+	return weak.Pointer[LeakSink]{}
+}
 
 // LocalExecutor is pinned to one session. Its tasks run in order on whichever goroutine drains
 // the dispatch destination given at construction: usually the main thread, or a dedicated
@@ -15,18 +26,30 @@ type LocalExecutor struct {
 	sessionID SessionID
 	scheduler Scheduler
 	dispatch  func(*Runnable)
+	leakSink  weak.Pointer[LeakSink]
 }
 
 // NewLocalExecutor returns an executor that runs spawned tasks by passing their runnables to
 // dispatch. scheduler provides clocks and timers.
 func NewLocalExecutor(sessionID SessionID, scheduler Scheduler, dispatch func(*Runnable)) LocalExecutor {
-	return LocalExecutor{sessionID: sessionID, scheduler: scheduler, dispatch: dispatch}
+	return LocalExecutor{
+		sessionID: sessionID,
+		scheduler: scheduler,
+		dispatch:  dispatch,
+		leakSink:  defaultLeakSinkForScheduler(scheduler),
+	}
+}
+
+// WithLeakSink returns a copy of e that routes strict task leak reports to sink.
+func (e LocalExecutor) WithLeakSink(sink weak.Pointer[LeakSink]) LocalExecutor {
+	e.leakSink = sink
+	return e
 }
 
 // ToSend returns a handle that submits tasks from any goroutine to this executor's dispatch
 // destination.
 func (e LocalExecutor) ToSend() SendLocalExecutor {
-	return SendLocalExecutor{scheduler: e.scheduler, dispatch: e.dispatch}
+	return SendLocalExecutor{scheduler: e.scheduler, dispatch: e.dispatch, leakSink: e.leakSink}
 }
 
 // SessionID returns the executor's session.
@@ -55,13 +78,13 @@ func (e LocalExecutor) SpawnAt[T any](location Location, body func(s *Scope) (T,
 }
 
 func (e LocalExecutor) spawnAt[T any](location Location, body func(s *Scope) (T, error)) *Task[T] {
-	return spawnTask(newRunnableMeta(location), body, e.schedule())
+	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, body, e.schedule())
 }
 
 // SpawnWithDispatch is Spawn with the task's runnables routed through dispatch instead of the
 // executor's own destination. dispatch must deliver them to this executor's goroutine.
 func (e LocalExecutor) SpawnWithDispatch[T any](body func(s *Scope) (T, error), dispatch func(*Runnable)) *Task[T] {
-	return spawnTask(newRunnableMeta(CallerLocation(1)), body, dispatch)
+	return spawnTaskWithSink(newRunnableMeta(CallerLocation(1)), e.leakSink, body, dispatch)
 }
 
 // DispatchCallback enqueues fn to run directly on this executor's goroutine without an
@@ -126,7 +149,7 @@ func (e LocalExecutor) Now() Instant {
 // under a production scheduler, the test loop under TestScheduler. Canceling the returned task
 // cancels the dedicated work; detaching lets it run on its own.
 func (e LocalExecutor) SpawnDedicated[T any](f func(executor LocalExecutor, s *Scope) (T, error)) *Task[T] {
-	return TaskAnyDowncast[T](e.scheduler.SpawnDedicated(boxDedicated(f)))
+	return TaskAnyDowncast[T](e.scheduler.SpawnDedicated(boxDedicated(f))).withLeakSink(e.leakSink)
 }
 
 func (e LocalExecutor) schedule() func(*Runnable) {
@@ -139,6 +162,13 @@ func (e LocalExecutor) schedule() func(*Runnable) {
 type SendLocalExecutor struct {
 	scheduler Scheduler
 	dispatch  func(*Runnable)
+	leakSink  weak.Pointer[LeakSink]
+}
+
+// WithLeakSink returns a copy of e that routes strict task leak reports to sink.
+func (e SendLocalExecutor) WithLeakSink(sink weak.Pointer[LeakSink]) SendLocalExecutor {
+	e.leakSink = sink
+	return e
 }
 
 // Spawn runs body as a task whose polls happen on the original executor's goroutine.
@@ -149,7 +179,7 @@ func (e SendLocalExecutor) Spawn[T any](body func(s *Scope) (T, error)) *Task[T]
 // SpawnAt is Spawn with an explicit spawn location.
 func (e SendLocalExecutor) SpawnAt[T any](location Location, body func(s *Scope) (T, error)) *Task[T] {
 	dispatch := e.dispatch
-	return spawnTask(newRunnableMeta(location), body, func(runnable *Runnable) { dispatch(runnable) })
+	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, body, func(runnable *Runnable) { dispatch(runnable) })
 }
 
 // DispatchCallback enqueues fn to run directly on the original executor's goroutine without an
@@ -175,11 +205,22 @@ func boxDedicated[T any](f func(executor LocalExecutor, s *Scope) (T, error)) fu
 type BackgroundExecutor struct {
 	scheduler Scheduler
 	weak      weakScheduler
+	leakSink  weak.Pointer[LeakSink]
 }
 
 // NewBackgroundExecutor returns a background executor for scheduler.
 func NewBackgroundExecutor(scheduler Scheduler) BackgroundExecutor {
-	return BackgroundExecutor{scheduler: scheduler, weak: downgradeScheduler(scheduler)}
+	return BackgroundExecutor{
+		scheduler: scheduler,
+		weak:      downgradeScheduler(scheduler),
+		leakSink:  defaultLeakSinkForScheduler(scheduler),
+	}
+}
+
+// WithLeakSink returns a copy of e that routes strict task leak reports to sink.
+func (e BackgroundExecutor) WithLeakSink(sink weak.Pointer[LeakSink]) BackgroundExecutor {
+	e.leakSink = sink
+	return e
 }
 
 // Spawn runs body as a background task with DefaultPriority.
@@ -194,7 +235,7 @@ func (e BackgroundExecutor) SpawnWithPriority[T any](priority Priority, body fun
 
 // SpawnWithPriorityAt is SpawnWithPriority with an explicit spawn location.
 func (e BackgroundExecutor) SpawnWithPriorityAt[T any](location Location, priority Priority, body func(s *Scope) (T, error)) *Task[T] {
-	return spawnTask(newRunnableMeta(location), recoverBackgroundPanic(body), e.scheduleWithPriority(priority))
+	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, recoverBackgroundPanic(body), e.scheduleWithPriority(priority))
 }
 
 func recoverBackgroundPanic[T any](body func(s *Scope) (T, error)) func(s *Scope) (T, error) {
@@ -242,7 +283,7 @@ func (e BackgroundExecutor) SpawnRealtimeAt[T any](location Location, body func(
 			}
 		}
 	})
-	return spawnTask(newRunnableMeta(location), recoverBackgroundPanic(body), func(runnable *Runnable) {
+	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, recoverBackgroundPanic(body), func(runnable *Runnable) {
 		if tx.trySendIfOpen(runnable) != nil {
 			runnable.Close()
 		}
@@ -272,7 +313,7 @@ func (e BackgroundExecutor) IsTest() bool {
 // SpawnDedicated runs f on a fresh session pinned to its own LocalExecutor; see
 // LocalExecutor.SpawnDedicated.
 func (e BackgroundExecutor) SpawnDedicated[T any](f func(executor LocalExecutor, s *Scope) (T, error)) *Task[T] {
-	return TaskAnyDowncast[T](e.scheduler.SpawnDedicated(boxDedicated(f)))
+	return TaskAnyDowncast[T](e.scheduler.SpawnDedicated(boxDedicated(f))).withLeakSink(e.leakSink)
 }
 
 func (e BackgroundExecutor) scheduleWithPriority(priority Priority) func(*Runnable) {
@@ -290,8 +331,9 @@ func (e BackgroundExecutor) scheduleWithPriority(priority Priority) func(*Runnab
 // runs on that session's single goroutine. Close is its drop: it cancels the session, and
 // queued and later spawns resolve to canceled tasks.
 type DedicatedExecutor struct {
-	sender  *ChanSender[*Runnable]
-	session *Task[struct{}]
+	sender   *ChanSender[*Runnable]
+	session  *Task[struct{}]
+	leakSink weak.Pointer[LeakSink]
 }
 
 // NewDedicatedExecutor starts a dedicated session on executor. Under TestScheduler the session
@@ -318,7 +360,7 @@ func NewDedicatedExecutor(executor BackgroundExecutor) *DedicatedExecutor {
 		}
 		return struct{}{}, nil
 	})
-	return &DedicatedExecutor{sender: sender, session: session}
+	return &DedicatedExecutor{sender: sender, session: session, leakSink: executor.leakSink}
 }
 
 // Spawn runs body on the dedicated session's goroutine.
@@ -329,7 +371,7 @@ func (e *DedicatedExecutor) Spawn[T any](body func(s *Scope) (T, error)) *Task[T
 // SpawnAt is Spawn with an explicit spawn location.
 func (e *DedicatedExecutor) SpawnAt[T any](location Location, body func(s *Scope) (T, error)) *Task[T] {
 	sender := e.sender
-	return spawnTask(newRunnableMeta(location), recoverBackgroundPanic(body), func(runnable *Runnable) {
+	return spawnTaskWithSink(newRunnableMeta(location), e.leakSink, recoverBackgroundPanic(body), func(runnable *Runnable) {
 		if sender.trySendIfOpen(runnable) != nil {
 			runnable.Close()
 		}
@@ -343,13 +385,18 @@ func (e *DedicatedExecutor) Close() {
 }
 
 func spawnTask[T any](meta RunnableMeta, body func(s *Scope) (T, error), schedule func(*Runnable)) *Task[T] {
+	return spawnTaskWithSink(meta, weak.Pointer[LeakSink]{}, body, schedule)
+}
+
+func spawnTaskWithSink[T any](meta RunnableMeta, leakSink weak.Pointer[LeakSink], body func(s *Scope) (T, error), schedule func(*Runnable)) *Task[T] {
 	future := Async(func(s *Scope) Result[T] {
 		v, err := body(s)
 		return Result[T]{Value: v, Err: err}
 	})
 	runnable, task := SpawnAsyncTask(meta, future, schedule)
 	runnable.Schedule()
-	return TaskFromAsyncTask(task)
+	t := TaskFromAsyncTask(task)
+	return t.withLeakSink(leakSink)
 }
 
 type taskKind uint8
@@ -362,6 +409,28 @@ const (
 	taskKindRendezvous
 )
 
+type taskCancelable interface {
+	cancelFromCleanup()
+}
+
+func (t *AsyncTask[T]) cancelFromCleanup() {
+	t.Cancel()
+}
+
+func (t *Task[T]) cancelFromCleanup() {
+	t.Cancel()
+}
+
+func (r *rendezvousShared[T]) cancelFromCleanup() {
+	r.drop()
+}
+
+type taskCleanup struct {
+	target   taskCancelable
+	leakSink weak.Pointer[LeakSink]
+	location Location
+}
+
 // Task is the handle to work running on an executor. Await yields the body's output and error.
 // Cancel is the handle's drop: the work stops at its next park. Detach lets it run to completion.
 type Task[T any] struct {
@@ -371,6 +440,100 @@ type Task[T any] struct {
 	spawned    *AsyncTask[Result[T]]
 	inner      *Task[any]
 	rendezvous *rendezvousShared[T]
+	leakSink   weak.Pointer[LeakSink]
+	location   Location
+	cleanup    runtime.Cleanup
+}
+
+func (t *Task[T]) needsCleanup() bool {
+	switch t.kind {
+	case taskKindSpawned, taskKindDowncast, taskKindRendezvous:
+		return true
+	default:
+		return false
+	}
+}
+
+func (t *Task[T]) cleanupTarget() taskCancelable {
+	switch t.kind {
+	case taskKindSpawned:
+		if t.spawned != nil {
+			return t.spawned
+		}
+	case taskKindDowncast:
+		if t.inner != nil {
+			return t.inner
+		}
+	case taskKindRendezvous:
+		if t.rendezvous != nil {
+			return t.rendezvous
+		}
+	}
+	return nil
+}
+
+func (t *Task[T]) registerCleanup() {
+	t.mu.Lock()
+	t.registerCleanupLocked()
+	t.mu.Unlock()
+}
+
+func (t *Task[T]) registerCleanupLocked() {
+	t.cleanup.Stop()
+	t.cleanup = runtime.Cleanup{}
+	target := t.cleanupTarget()
+	if target == nil {
+		return
+	}
+	t.cleanup = runtime.AddCleanup(t, collectTask, taskCleanup{
+		target:   target,
+		leakSink: t.leakSink,
+		location: t.location,
+	})
+}
+
+func (t *Task[T]) stopCleanup() {
+	t.mu.Lock()
+	t.stopCleanupLocked()
+	t.mu.Unlock()
+}
+
+func (t *Task[T]) stopCleanupLocked() {
+	t.cleanup.Stop()
+	t.cleanup = runtime.Cleanup{}
+}
+
+func (t *Task[T]) withLeakSink(sink weak.Pointer[LeakSink]) *Task[T] {
+	if t == nil {
+		return nil
+	}
+	if sink != (weak.Pointer[LeakSink]{}) {
+		t.mu.Lock()
+		t.leakSink = sink
+		t.registerCleanupLocked()
+		t.mu.Unlock()
+	}
+	return t
+}
+
+func collectTask(c taskCleanup) {
+	gid := enterCleanupGoroutine()
+	defer leaveCleanupGoroutine(gid)
+	defer func() {
+		if r := recover(); r != nil {
+			RecordStrictLeak(c.leakSink, fmt.Sprintf("Task cleanup recovered panic: %v", r))
+		}
+	}()
+	if StrictLeakDetection() {
+		msg := "Task was collected without Await, Detach, or Cancel"
+		if file := c.location.File(); file != "" {
+			msg = fmt.Sprintf("%s (spawned at %s:%d)", msg, file, c.location.Line())
+		}
+		RecordStrictLeak(c.leakSink, msg)
+	}
+	if c.target != nil {
+		c.target.cancelFromCleanup()
+	}
 }
 
 // ReadyTask returns a task that is already complete with v.
@@ -385,13 +548,34 @@ func ReadyTaskErr[T any](err error) *Task[T] {
 
 // TaskFromAsyncTask wraps an AsyncTask whose output is a Result.
 func TaskFromAsyncTask[T any](task *AsyncTask[Result[T]]) *Task[T] {
-	return &Task[T]{kind: taskKindSpawned, spawned: task}
+	var loc Location
+	if task != nil && task.raw != nil {
+		loc = task.raw.meta.Location
+	}
+	t := &Task[T]{kind: taskKindSpawned, spawned: task, location: loc}
+	t.registerCleanup()
+	return t
 }
 
 // TaskAnyDowncast returns a typed view of a task whose output is boxed as any. Awaiting it
 // panics if the output is not a T.
 func TaskAnyDowncast[T any](task *Task[any]) *Task[T] {
-	return &Task[T]{kind: taskKindDowncast, inner: task}
+	var sink weak.Pointer[LeakSink]
+	var loc Location
+	var needsCleanup bool
+	if task != nil {
+		task.mu.Lock()
+		task.stopCleanupLocked()
+		sink = task.leakSink
+		loc = task.location
+		needsCleanup = task.needsCleanup()
+		task.mu.Unlock()
+	}
+	t := &Task[T]{kind: taskKindDowncast, inner: task, leakSink: sink, location: loc}
+	if needsCleanup {
+		t.registerCleanup()
+	}
+	return t
 }
 
 // IsReady reports whether awaiting the task would complete without parking.
@@ -425,6 +609,7 @@ func (t *Task[T]) Detach() {
 	inner := t.inner
 	rendezvous := t.rendezvous
 	t.kind = taskKindConsumed
+	t.stopCleanupLocked()
 	t.clearLocked()
 	t.mu.Unlock()
 	switch kind {
@@ -446,6 +631,7 @@ func (t *Task[T]) Cancel() {
 	inner := t.inner
 	rendezvous := t.rendezvous
 	t.kind = taskKindConsumed
+	t.stopCleanupLocked()
 	t.clearLocked()
 	t.mu.Unlock()
 	switch kind {
@@ -463,22 +649,28 @@ func (t *Task[T]) clearLocked() {
 	t.spawned = nil
 	t.inner = nil
 	t.rendezvous = nil
+	t.leakSink = weak.Pointer[LeakSink]{}
+	t.location = Location{}
 }
 
 // Fallible converts the task into one that reports cancellation as ErrCanceled instead of
 // panicking.
 func (t *Task[T]) Fallible() *FallibleTask[T] {
 	t.mu.Lock()
+	t.stopCleanupLocked()
 	moved := &Task[T]{
 		kind:       t.kind,
 		ready:      t.ready,
 		spawned:    t.spawned,
 		inner:      t.inner,
 		rendezvous: t.rendezvous,
+		leakSink:   t.leakSink,
+		location:   t.location,
 	}
 	t.kind = taskKindConsumed
 	t.clearLocked()
 	t.mu.Unlock()
+	moved.registerCleanup()
 	return &FallibleTask[T]{task: moved}
 }
 
@@ -501,6 +693,7 @@ func (t *Task[T]) poll(cx *Context) (r Result[T], some bool, ready bool) {
 		rendezvous := t.rendezvous
 		if kind == taskKindReady {
 			t.kind = taskKindConsumed
+			t.stopCleanupLocked()
 			t.clearLocked()
 			t.mu.Unlock()
 			return readyVal, true, true
@@ -514,6 +707,7 @@ func (t *Task[T]) poll(cx *Context) (r Result[T], some bool, ready bool) {
 				t.mu.Lock()
 				if t.kind == taskKindSpawned && t.spawned == spawned {
 					t.kind = taskKindConsumed
+					t.stopCleanupLocked()
 					t.clearLocked()
 				}
 				t.mu.Unlock()
@@ -527,6 +721,7 @@ func (t *Task[T]) poll(cx *Context) (r Result[T], some bool, ready bool) {
 			t.mu.Lock()
 			if t.kind == taskKindDowncast && t.inner == inner {
 				t.kind = taskKindConsumed
+				t.stopCleanupLocked()
 				t.clearLocked()
 			}
 			t.mu.Unlock()
@@ -544,25 +739,47 @@ func (t *Task[T]) poll(cx *Context) (r Result[T], some bool, ready bool) {
 				return r, false, false
 			}
 			if delivered == nil {
+				t.mu.Lock()
+				if t.kind == taskKindRendezvous && t.rendezvous == rendezvous {
+					t.kind = taskKindConsumed
+					t.stopCleanupLocked()
+					t.clearLocked()
+				}
+				t.mu.Unlock()
 				return r, false, true
 			}
 			delivered.mu.Lock()
+			delivered.stopCleanupLocked()
 			dkind := delivered.kind
 			dready := delivered.ready
 			dspawned := delivered.spawned
 			dinner := delivered.inner
 			drendezvous := delivered.rendezvous
+			dleakSink := delivered.leakSink
+			dlocation := delivered.location
 			delivered.kind = taskKindConsumed
 			delivered.clearLocked()
 			delivered.mu.Unlock()
 
 			t.mu.Lock()
 			if t.kind == taskKindRendezvous && t.rendezvous == rendezvous {
+				oldSink := t.leakSink
+				oldLoc := t.location
+				t.stopCleanupLocked()
 				t.kind = dkind
 				t.ready = dready
 				t.spawned = dspawned
 				t.inner = dinner
 				t.rendezvous = drendezvous
+				t.leakSink = dleakSink
+				if t.leakSink == (weak.Pointer[LeakSink]{}) {
+					t.leakSink = oldSink
+				}
+				t.location = dlocation
+				if t.location == (Location{}) {
+					t.location = oldLoc
+				}
+				t.registerCleanupLocked()
 				t.mu.Unlock()
 				continue
 			}
@@ -653,7 +870,9 @@ type rendezvousSender[T any] struct {
 
 func taskRendezvous[T any]() (*Task[T], *rendezvousSender[T]) {
 	shared := &rendezvousShared[T]{}
-	return &Task[T]{kind: taskKindRendezvous, rendezvous: shared}, &rendezvousSender[T]{shared: shared}
+	t := &Task[T]{kind: taskKindRendezvous, rendezvous: shared}
+	t.registerCleanup()
+	return t, &rendezvousSender[T]{shared: shared}
 }
 
 func (r *rendezvousShared[T]) pollTake(cx *Context) (*Task[T], bool) {
@@ -741,6 +960,7 @@ func (s *rendezvousSender[T]) deliver(task *Task[T]) {
 	prev := r.state
 	switch prev {
 	case rendezvousPending:
+		task.stopCleanup()
 		r.state = rendezvousDelivered
 		r.task = task
 		w := r.waker

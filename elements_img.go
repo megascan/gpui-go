@@ -311,14 +311,20 @@ func (i *Img) SourceLocation() *SourceLocation {
 
 // A11yRole returns the image's accessible role, defaulting to RoleImage when labeled.
 func (i *Img) A11yRole() (a11y.Role, bool) {
-	if role, ok := i.interactivity.overrideRole.Get(); ok {
+	ex := i.interactivity.extra
+	if ex == nil {
+		return 0, false
+	}
+	if role, ok := ex.overrideRole.Get(); ok {
 		if role == a11y.RoleGenericContainer {
 			return 0, false
 		}
 		return role, true
 	}
-	if label, ok := i.interactivity.aria.label.Get(); ok && label != "" {
-		return a11y.RoleImage, true
+	if ex.aria != nil {
+		if label, ok := ex.aria.label.Get(); ok && label != "" {
+			return a11y.RoleImage, true
+		}
 	}
 	return 0, false
 }

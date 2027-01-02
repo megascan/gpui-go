@@ -1,6 +1,6 @@
 # UI Primitives
 
-Package `ui` (`github.com/megascan/gpui-go/ui`) provides unstyled-by-default accessible form and chrome primitives built on `gpui` and `a11y`: `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, and `VirtualGrid`. Run the demo with `go run ./examples/ui_primitives`.
+Package `ui` (`github.com/megascan/gpui-go/ui`) provides unstyled-by-default accessible form and chrome primitives built on `gpui` and `a11y`: `Button`, `Checkbox`, `Switch`, `Scrollbar`, `Tooltip`, and `VirtualGrid`. The snippets below are in [snippets/ui](snippets/ui/), with tests in [ui_test.go](snippets/ui/ui_test.go). Run the demo with `go run ./examples/ui_primitives`.
 
 ## Pattern
 
@@ -97,6 +97,8 @@ btn := ui.WithTooltip(
 ## VirtualGrid
 
 `ui.VirtualGrid` renders a responsive multi-column virtualized grid backed by `gpui.List` and `gpui.ListState`. `OnSizeChanged` computes `columns = max(1, floor((width + gap) / (minColumnWidth + gap)))`, syncs the row count, and remeasures when the column count changes. Only visible rows are laid out and painted.
+
+The outer container emits `a11y.RoleGrid` with `AriaRowCount` and `AriaColumnCount`, holds a single `gpui.FocusHandle` (caller-provided or state-owned), and reports the active cell via `AriaActiveDescendant` on `a11y.RoleGridCell` children inside `a11y.RoleRow` rows. Arrow keys, `Home`/`End`, `Ctrl+Home`/`Ctrl+End`, and `PageUp`/`PageDown` move the active item and scroll it into view while preserving focus across virtualization and resize. Use `ui.VirtualGridWithOptions` to configure `AriaLabel`, `FocusHandle`, `TabIndex`, `OnActivate`, `OnActiveChange`, and container/cell `Style` hooks.
 
 Store `ui.VirtualGridState` on your view, call `WithEstimatedRowHeight` for accurate first-frame scrollbar sizing, pair `ui.ScrollableList(grid.ListState())` with `ui.Scrollbar`, and call `Release()` in `Drop`.
 
