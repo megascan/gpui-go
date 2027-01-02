@@ -1002,6 +1002,10 @@ func (w *Window) resolveResizeWaiter(waiter *resizeWaiter, cx *App) {
 		return
 	}
 	waiter.done = true
+	if waiter.timeout != nil {
+		waiter.timeout.Detach()
+		waiter.timeout = nil
+	}
 	w.resizeWaiters = slices.DeleteFunc(w.resizeWaiters, func(other *resizeWaiter) bool { return other == waiter })
 	waiter.applied(w.viewportSize, w, cx)
 }
@@ -1009,7 +1013,10 @@ func (w *Window) resolveResizeWaiter(waiter *resizeWaiter, cx *App) {
 func (w *Window) resolveResizeWaiters(cx *App) {
 	for _, waiter := range slices.Clone(w.resizeWaiters) {
 		if w.viewportSize != waiter.from {
-			waiter.timeout.Cancel()
+			if waiter.timeout != nil {
+				waiter.timeout.Cancel()
+				waiter.timeout = nil
+			}
 			w.resolveResizeWaiter(waiter, cx)
 		}
 	}
@@ -2815,9 +2822,7 @@ func (w *Window) PaintPath(path Path, color Background) {
 
 	scaleFactor := w.ScaleFactor()
 	path, contentMask := w.transformPath(path, w.ContentMask())
-	painted := NewPaintedPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()))
-	painted.paint.Aliased = w.elementAliased()
-	w.nextFrame.scene.insertPath(painted)
+	w.nextFrame.scene.paintPath(path, scaleFactor, contentMask, color.Opacity(w.elementOpacity()), w.elementAliased())
 }
 
 // PaintUnderline paints an underline into the scene for the next frame; call it only during

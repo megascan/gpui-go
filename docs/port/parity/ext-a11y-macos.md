@@ -182,7 +182,7 @@ Go target: `a11y/macos/`
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
 | `QueuedEvent` | enum | 22 |  | `queuedEvent` | done |
-| `QueuedEvent::live_region_announcement` | fn | 35 |  | `liveRegionAnnouncement` | done |
+| `QueuedEvent::live_region_announcement` | fn | 35 |  | `liveRegionAnnouncementDiff` | done |
 | `QueuedEvent::raise` | fn | 46 |  | `queuedEvent.raise` | done |
 | `QueuedEvents` | struct | 108 |  | `QueuedEvents` | done |
 | `QueuedEvents::new` | fn | 114 |  | `newQueuedEvents` | done |
@@ -191,11 +191,11 @@ Go target: `a11y/macos/`
 | `EventGenerator` | struct | 139 |  | `eventGenerator` | done |
 | `EventGenerator::new` | fn | 147 |  | `newEventGenerator` | done |
 | `EventGenerator::into_result` | fn | 156 |  | `eventGenerator.intoResult` | done |
-| `EventGenerator::remove_subtree` | fn | 160 |  | `eventGenerator.removeSubtree` | done |
-| `EventGenerator::insert_text_change_if_needed_parent` | fn | 173 |  | `eventGenerator.insertTextChangeIfNeededParent` | done |
-| `EventGenerator::insert_text_change_if_needed` | fn | 194 |  | `eventGenerator.insertTextChangeIfNeeded` | done |
-| `EventGenerator::enqueue_selected_rows_change_if_needed_parent` | fn | 203 |  | `eventGenerator.enqueueSelectedRowsChangeIfNeededParent` | done |
-| `EventGenerator::enqueue_selected_rows_change_if_needed` | fn | 215 |  | `eventGenerator.enqueueSelectedRowsChangeIfNeeded` | done |
+| `EventGenerator::remove_subtree` | fn | 160 |  | `eventDiffGenerator.removeSubtree` | done |
+| `EventGenerator::insert_text_change_if_needed_parent` | fn | 173 |  | `eventDiffGenerator.insertTextChangeIfNeededParent` | done |
+| `EventGenerator::insert_text_change_if_needed` | fn | 194 |  | `eventDiffGenerator.insertTextChangeIfNeeded` | done |
+| `EventGenerator::enqueue_selected_rows_change_if_needed_parent` | fn | 203 |  | `eventDiffGenerator.enqueueSelectedRowsChangeIfNeededParent` | done |
+| `EventGenerator::enqueue_selected_rows_change_if_needed` | fn | 215 |  | `eventDiffGenerator.enqueueSelectedRowsChangeIfNeeded` | done |
 | `TreeChangeHandler::node_added` | method | 227 |  | `eventGenerator.NodeAdded` | done |
 | `TreeChangeHandler::node_updated` | method | 241 |  | `eventGenerator.NodeUpdated` | done |
 | `TreeChangeHandler::focus_moved` | method | 308 |  | `eventGenerator.FocusMoved` | done |
