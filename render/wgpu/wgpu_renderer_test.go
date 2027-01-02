@@ -735,3 +735,73 @@ func TestWgpuHeadlessRenderer_InstanceBufferShrinkAfterSpike(t *testing.T) {
 		t.Fatalf("instanceDataCapacity did not shrink: got %d, want %d", renderer.core.instanceDataCapacity, initialTotalCap)
 	}
 }
+
+type textureWriteCountingQueue struct {
+	gpu.Queue
+	writes int
+}
+
+func (q *textureWriteCountingQueue) WriteTexture(target gpu.TexelCopyTextureInfo, data []byte, layout gpu.TexelCopyBufferLayout, size gpu.Extent3d) {
+	q.writes++
+	q.Queue.WriteTexture(target, data, layout, size)
+}
+
+func BenchmarkWgpuRenderer_TextureInstanceUpload1MiBRealQueue(b *testing.B) {
+	instance := createInstance(gpu.InstanceDescriptor{Backends: gpu.BackendsAll})
+	defer instance.Release()
+	adapter, err := instance.RequestAdapter(&gpu.RequestAdapterOptions{
+		PowerPreference: gpu.PowerPreferenceLowPower,
+	})
+	if err != nil || adapter == nil {
+		b.Skipf("no GPU adapter: %v", err)
+	}
+	defer adapter.Release()
+	device, queue, err := adapter.RequestDevice(&gpu.DeviceDescriptor{
+		Label:          "texture_instance_bench_device",
+		RequiredLimits: gpu.DownlevelDefaults().UsingResolution(adapter.Limits()).UsingAlignment(adapter.Limits()),
+	})
+	if err != nil {
+		b.Fatalf("RequestDevice failed: %v", err)
+	}
+	defer queue.Release()
+	defer device.Release()
+
+	cq := &textureWriteCountingQueue{Queue: queue}
+	maxDim := min(device.Limits().MaxTextureDimension2D, uint32(2048))
+	instData, capBytes := wgpuRendererCoreCreateInstanceTexture(device, initialTextureInstanceCapacity, maxDim)
+	defer instData.release()
+	layouts := wgpuRendererCoreCreateBindGroupLayouts(device, true)
+	defer layouts.release()
+
+	core := &wgpuRendererCore{
+		resources: wgpuResources{
+			device:           device,
+			queue:            cq,
+			bindGroupLayouts: layouts,
+			instanceData:     instData,
+		},
+		instanceDataCapacity:    capBytes,
+		maxInstanceDataSize:     min(uint64(maxDim)*uint64(maxDim)*instanceTextureTexelSize, maxInstanceBufferSize),
+		instanceDataAlignment:   instanceTextureTexelSize,
+		usesTextureInstanceData: true,
+	}
+
+	quadCount := (1024 * 1024) / int(unsafe.Sizeof(gpui.Quad{}))
+	scene := buildAllPrimitivesScene(quadCount)
+
+	var offset uint64
+	if _, err := core.writeInstances(&scene, &offset); err != nil {
+		b.Fatalf("warmup writeInstances failed: %v", err)
+	}
+
+	cq.writes = 0
+	b.ResetTimer()
+	for range b.N {
+		offset = 0
+		if _, err := core.writeInstances(&scene, &offset); err != nil {
+			b.Fatalf("writeInstances failed: %v", err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(cq.writes)/float64(b.N), "writes/op")
+}
