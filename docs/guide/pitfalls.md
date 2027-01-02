@@ -19,7 +19,7 @@ Fix: start from the defaults and change fields.
 
 These all hand you a counted handle that you must release: `cx.New`, `entity.Clone()`, `cx.Entity()`, `cx.FocusHandle()`, `focusHandle.Clone()`, `entity.FocusHandle(cx)`, `WindowHandle.Root(cx)`, `WindowHandle.Entity(cx)`, `window.Focused(cx)`, `weak.Upgrade()`, `window.UseState` and `window.UseKeyedState`.
 
-Fix: `defer h.Release()` for short-lived handles. For handles stored in an entity, release them in the entity's `Drop(cx *gpui.App)` method. Outside tests nothing reports the miss; the GC releases the handle at some later point. In tests, strict leak detection fails the test.
+Fix: `defer h.Release()` for short-lived handles. For handles stored in an entity, release them in the entity's `Drop(cx *gpui.App)` method. If a view owns a `gpui.ListState` populated with `SpliceFocusable`, call `state.Release()` in `Drop` too. Custom element state stored via `window.WithElementState` that owns handles should implement `gpui.ElementStateDropper` (`DropElementState()`), and custom elements that allocate per-frame resources during a draw can schedule end-of-frame cleanup with `window.DeferFrameDrop(f)` (call only while a draw is in progress). Outside tests nothing reports the miss; the GC releases the handle at some later point. In tests, strict leak detection fails the test.
 
 ### Giving a handle away by accident
 
@@ -59,7 +59,7 @@ Fix: use a weak processor, shown in [Lists and scrolling](lists-and-scrolling.md
 
 `gpui.NewDiv()` returns `*gpui.Div`. After `.ID(...)` the chain is `*gpui.Stateful[*gpui.Div]`. That has two effects:
 
-- `OnClick`, `Active`, `Tooltip`, `OnDrag`, `Focusable` and the `Overflow*Scroll` methods only exist after `ID`. A helper that returns `*gpui.Div` cannot be followed by `OnClick` until you call `ID`.
+- `OnClick`, `Active`, `Tooltip`, `OnDrag`, `Focusable`, `OnBoundsChanged`, `OnSizeChanged`, `FocusTrapOptions`, `AriaModal` (and the other `Aria*` setters), and the `Overflow*Scroll` methods only exist after `ID`. A helper that returns `*gpui.Div` cannot be followed by `OnClick` or `OnBoundsChanged` until you call `ID`.
 - Closures for `When`, `WhenSome` and `Map` take and return the current type. After `ID`, write `func(this *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div]`.
 
 See [Elements and styling](elements-and-styling.md#conditional-styling).

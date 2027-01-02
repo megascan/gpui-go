@@ -8,12 +8,13 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 |---|---|---|
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
-| GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
+| GO-DIRECTIVE | go.mod | `go 1.27.5` instead of `go 1.27` (security floor for Go 1.27.5 stdlib CVEs) |
 | CI-BILLING | .github | Hosted platform tests run and still report failures |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
 | STAGE-DEBT | all | per-stage debt folded below |
+| PENDING-REAL-OS-TESTS | macos, windows, ios | M4-ci-macos, M4-ci-windows and M4-exit pending; hosted macOS/Windows tests report failures and interactive macOS/iOS/web checks remain |
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
@@ -78,7 +79,7 @@ Go wasm is single-threaded; revisit if Go gains wasm threads.
 
 ## GO-DIRECTIVE
 
-github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line cannot be lower than that; go.mod says `go 1.27.3` rather than the planned `go 1.27`. CI's `1.27.x` satisfies it. Drop when the module moves to a newer Go anyway.
+go.mod declares `go 1.27.5` rather than the planned `go 1.27` as a security floor for seven standard library CVEs fixed in Go 1.27.5 (previously `go 1.27.3`, forced by github.com/xo/okage v0.20.1). CI's `^1.27.5` enforces it. Drop when the module moves to a newer Go anyway.
 
 ## CI-BILLING
 
@@ -833,7 +834,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-platform
 
-- `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
+- Resolved: `PromptForPaths` / `PromptForNewPath` now return `showDialog`'s `*scheduler.OneshotReceiver` directly without `forwardDialog`, using `OneshotSender.Cancellation()`.
 - `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
 - `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
 
@@ -845,7 +846,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-shell
 
-- `dialog.go`: `scheduler.OneshotSender` has no `cancellation()` future and `OneshotReceiver.Close` does not wake the sender, so `showDialog` returns a local `DialogReceiver[T]` whose `Close` fires a cancellation signal the dialog task selects on. Replace with `OneshotSender.Cancellation()` once `scheduler` has it.
+- Resolved: `dialog.go` now returns `*scheduler.OneshotReceiver[scheduler.Result[T]]` directly from `showDialog` and selects on `OneshotSender.Cancellation()` (removed `DialogReceiver` and `dialogResultState`).
 - `dialog.go`: `futures::lock::Mutex` is a local `dialogMutex` (`tryLock`, cancellable lock future, `whenIdle` future). Unlock wakes every waiter (they re-race) rather than futures' single waiter hand-off.
 - `dialog.go`: the `"windows-native-dialog"` thread is a native thread from `win32.CreateThread` with a `NewCallback` start routine (lint forbids `runtime.LockOSThread` outside package `platform`); the thread is unnamed. The thread-local `CANCELLATION` slot is a `sync.Map` keyed by `GetCurrentThreadId`.
 - `dialog.go`: `CancellationTimer`'s error uses `xwin.GetLastError()` after `win32.SetTimer`, which discards the call's own error value.
@@ -858,7 +859,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-window
 
-- `window.go` `Prompt`: `scheduler` has no `OneshotSender.Cancellation()` future, so the select against `done_tx.cancellation()` polls `doneTx.IsCanceled()` only when the dialog future wakes the task; dropping the receiver does not close an open task dialog until it returns.
+- Resolved: `window.go` `Prompt` now selects on `doneTx.Cancellation()` and calls `dialog.Close()` when the receiver is dropped, cancelling an open task dialog immediately.
 - `window.go`: `GWLP_USERDATA` holds an id into a package registry of `weak.Pointer[WindowsWindowInner]` (upstream stores a boxed `Weak`); `CreateWindowExW`'s `lpParam` is an id into a create-context map, so no Go pointer passes through native memory.
 - `window.go`: `TASKDIALOGCONFIG` / `TASKDIALOG_BUTTON` (`pack(1)`) are laid out by hand in byte slices with 64-bit offsets; amd64 and arm64 only.
 - `window.go`: `SetWindowCompositionAttribute` is resolved with a `LazySystemDLL` proc instead of `GetModuleHandleA` + `GetProcAddress`; `RtlGetVersion` comes from `x/sys` (no status to check).
@@ -876,7 +877,6 @@ SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windo
 - **zed-scap non-OSI licence (SEC-041 owner decision):** `NOTICE` now includes copyright and licence attributions for `taffy`, `lyon`, `accesskit`, `hdrhistogram`, `xkbcommon-rs` (noting `internal/linux/xkb/` mirrors its API shape over `libxkbcommon`), and the verbatim non-OSI `zed-scap` licence text (guarded by `notice_test.go`). Remaining owner decision: whether to keep or rewrite the `zed-scap` port (`platform_scap_screen_capture.go`, `platform/linux/internal/screencap/`, `internal/win/screencap/`) for pure OSI licensing.
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
-- **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.
 - **FV-5, OpenURL allowlist has no app-level opt-out:** `internal/urlcheck.ValidateOpenURL` supports `extraSchemes`, but platforms pass no extra schemes yet, so an app that must open its own custom scheme (`myapp://`, `zed://`) still needs an app-level allowlist setter or per-call option.
 - **Background panics are swallowed:** D-SEC-TASKPANIC turns a background panic into a `*PanicError` (stderr log only). A caller that drops the error, or waits on state the panicking task would have produced, now hangs or misbehaves where the process used to crash. Audit `Detach()`ed background tasks and consider a process-wide panic hook / counter for apps that prefer crash-on-panic.
 

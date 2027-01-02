@@ -31,7 +31,7 @@ Copy this checklist and tick items as you go:
 - [ ] 9. go vet ./... && go test ./... clean (strict leak detection on); run or screenshot the UI
 ```
 
-1. **Module.** Go 1.27.3+ is required, because the port uses generic methods. Linux needs cgo and a C toolchain, since wgpu-native is linked statically. No version tag is published yet, so consume a local checkout through a `replace` directive:
+1. **Module.** Go 1.27.5+ is required, because the port uses generic methods. Linux needs cgo and a C toolchain, since wgpu-native is linked statically. No version tag is published yet, so consume a local checkout through a `replace` directive:
    ```
    require github.com/megascan/gpui-go v0.0.0
    replace github.com/megascan/gpui-go => /path/to/gpui-go
