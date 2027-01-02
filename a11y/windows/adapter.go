@@ -183,7 +183,7 @@ func (h *adapterChangeHandler) NodeAdded(node *consumer.Node) {
 	if node.IsDialog() {
 		h.pushSimple(node.ID(), uiaWindowWindowOpenedEventID)
 	}
-	if wrapper.name().ok && node.Live() != a11y.LiveOff {
+	if _, ok := node.LiveRegionText(); ok && node.Live() != a11y.LiveOff {
 		h.pushSimple(node.ID(), uiaLiveRegionChangedEventID)
 	}
 	if wrapper.isSelectionItemPatternSupported() && wrapper.isSelected() {
@@ -226,9 +226,11 @@ func (h *adapterChangeHandler) NodeUpdated(oldNode, newNode *consumer.Node) {
 	defer newBuffer.release()
 	newWrapper := nodeWrapper{node: newNode, stringBuffer: &newBuffer.buf}
 	newWrapper.enqueuePropertyChanges(&h.queue, h.context, element, &oldWrapper)
-	newName := newWrapper.name()
-	if newName.ok && newNode.Live() != a11y.LiveOff &&
-		(newNode.Live() != oldNode.Live() || oldNodeWasFilteredOut || newName != oldWrapper.name()) {
+	newLiveText, newLiveTextOK := newNode.LiveRegionText()
+	oldLiveText, oldLiveTextOK := oldNode.LiveRegionText()
+	if newLiveTextOK && newNode.Live() != a11y.LiveOff &&
+		(newNode.Live() != oldNode.Live() || oldNodeWasFilteredOut ||
+			newLiveText != oldLiveText || newLiveTextOK != oldLiveTextOK) {
 		h.queue = append(h.queue, &queuedEventSimple{element: element, eventID: uiaLiveRegionChangedEventID})
 	} else {
 		element.Release()

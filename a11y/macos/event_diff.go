@@ -27,10 +27,10 @@ type diffEvent struct {
 	priority     int
 }
 
-func liveRegionAnnouncementDiff(node *consumer.Node) diffEvent {
-	text, ok := node.Value()
-	if !ok {
-		panic("called `Option::unwrap()` on a `None` value")
+func liveRegionAnnouncementDiff(node *consumer.Node) (diffEvent, bool) {
+	text, ok := node.LiveRegionText()
+	if !ok || text == "" {
+		return diffEvent{}, false
 	}
 	priority := announcementPriorityMedium
 	if node.Live() == a11y.LiveAssertive {
@@ -40,7 +40,7 @@ func liveRegionAnnouncementDiff(node *consumer.Node) diffEvent {
 		kind:     diffEventAnnouncement,
 		text:     text,
 		priority: priority,
-	}
+	}, true
 }
 
 func focusDiffEvent(nodeID consumer.NodeID) diffEvent {
@@ -123,8 +123,10 @@ func (g *eventDiffGenerator) NodeAdded(node *consumer.Node) {
 	if selected, ok := node.IsSelected(); ok && selected {
 		g.enqueueSelectedRowsChangeIfNeeded(node)
 	}
-	if _, ok := node.Value(); ok && node.Live() != a11y.LiveOff {
-		g.events = append(g.events, liveRegionAnnouncementDiff(node))
+	if node.Live() != a11y.LiveOff {
+		if event, ok := liveRegionAnnouncementDiff(node); ok {
+			g.events = append(g.events, event)
+		}
 	}
 }
 
@@ -190,13 +192,15 @@ func (g *eventDiffGenerator) NodeUpdated(oldNode, newNode *consumer.Node) {
 			g.events = append(g.events, diffEvent{kind: diffEventGeneric, nodeID: nodeID, notification: "NSAccessibilitySelectedTextChangedNotification"})
 		}
 	}
-	newNodeValue, newNodeValueOK := newNode.Value()
-	oldNodeValue, oldNodeValueOK := oldNode.Value()
-	if newNodeValueOK && newNode.Live() != a11y.LiveOff &&
-		(newNodeValue != oldNodeValue || newNodeValueOK != oldNodeValueOK ||
+	newLiveText, newLiveTextOK := newNode.LiveRegionText()
+	oldLiveText, oldLiveTextOK := oldNode.LiveRegionText()
+	if newLiveTextOK && newNode.Live() != a11y.LiveOff &&
+		(newLiveText != oldLiveText || newLiveTextOK != oldLiveTextOK ||
 			newNode.Live() != oldNode.Live() ||
 			oldFilterResult != consumer.FilterResultInclude) {
-		g.events = append(g.events, liveRegionAnnouncementDiff(newNode))
+		if event, ok := liveRegionAnnouncementDiff(newNode); ok {
+			g.events = append(g.events, event)
+		}
 	}
 	newSelected, newSelectedOK := selectedOpt(newNode)
 	oldSelected, oldSelectedOK := selectedOpt(oldNode)

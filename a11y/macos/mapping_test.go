@@ -314,3 +314,123 @@ func TestEventDiff_NonRowExpandableValueChanged(t *testing.T) {
 		t.Fatalf("simultaneous value and expanded change notifications = %v, want single value changed", got)
 	}
 }
+
+func TestEventDiff_LiveRegionAnnouncements(t *testing.T) {
+	type announcement struct {
+		text     string
+		priority int
+	}
+	collect := func(events []diffEvent) map[announcement]int {
+		out := map[announcement]int{}
+		for _, ev := range events {
+			if ev.kind == diffEventAnnouncement {
+				out[announcement{text: ev.text, priority: ev.priority}]++
+			}
+		}
+		return out
+	}
+
+	initialRoot := a11y.NewNode(a11y.RoleWindow)
+	tree := consumer.NewTree(a11y.TreeUpdate{
+		Nodes:  []a11y.NodeEntry{{ID: 0, Node: initialRoot}},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, false)
+
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetChildren([]a11y.NodeID{1, 2, 3, 4, 5, 6})
+
+	status := a11y.NewNode(a11y.RoleStatus)
+	status.SetLabel("Saved")
+
+	alert := a11y.NewNode(a11y.RoleAlert)
+	alert.SetValue("Invalid email")
+
+	logNode := a11y.NewNode(a11y.RoleLog)
+	logNode.SetLabel("Step 1")
+
+	emptyStatus := a11y.NewNode(a11y.RoleStatus)
+
+	offStatus := a11y.NewNode(a11y.RoleStatus)
+	offStatus.SetLive(a11y.LiveOff)
+	offStatus.SetLabel("Silent")
+
+	dedupStatus := a11y.NewNode(a11y.RoleStatus)
+	dedupStatus.SetLabel("Synced")
+	dedupStatus.SetChildren([]a11y.NodeID{7})
+	dedupChild := a11y.NewNode(a11y.RoleLabel)
+	dedupChild.SetValue("Synced")
+
+	addGen := newEventDiffGenerator()
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: root},
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 3, Node: logNode},
+			{ID: 4, Node: emptyStatus},
+			{ID: 5, Node: offStatus},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, addGen)
+
+	added := collect(addGen.events)
+	wantAdded := map[announcement]int{
+		{text: "Saved", priority: announcementPriorityMedium}:       1,
+		{text: "Invalid email", priority: announcementPriorityHigh}: 1,
+		{text: "Step 1", priority: announcementPriorityMedium}:      1,
+		{text: "Synced", priority: announcementPriorityMedium}:      1,
+	}
+	if len(added) != len(wantAdded) {
+		t.Fatalf("added announcements = %+v, want %+v", added, wantAdded)
+	}
+	for k, v := range wantAdded {
+		if added[k] != v {
+			t.Fatalf("added announcement %+v count = %d, want %d (all: %+v)", k, added[k], v, added)
+		}
+	}
+
+	emptyNode, ok := tree.State().NodeByTreeLocalID(4, a11y.TreeIDRoot())
+	if !ok {
+		t.Fatal("empty status node missing")
+	}
+	if _, ok := liveRegionAnnouncementDiff(&emptyNode); ok {
+		t.Fatal("liveRegionAnnouncementDiff should return false for empty node")
+	}
+
+	status.SetLabel("Exported")
+	alert.SetValue("Connection lost")
+	dedupStatus.SetLabel("Synced 2")
+	dedupChild.SetValue("Synced 2")
+
+	updGen := newEventDiffGenerator()
+	tree.UpdateAndProcessChanges(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 1, Node: status},
+			{ID: 2, Node: alert},
+			{ID: 6, Node: dedupStatus},
+			{ID: 7, Node: dedupChild},
+		},
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}, updGen)
+
+	updated := collect(updGen.events)
+	wantUpdated := map[announcement]int{
+		{text: "Exported", priority: announcementPriorityMedium}:      1,
+		{text: "Connection lost", priority: announcementPriorityHigh}: 1,
+		{text: "Synced 2", priority: announcementPriorityMedium}:      1,
+	}
+	if len(updated) != len(wantUpdated) {
+		t.Fatalf("updated announcements = %+v, want %+v", updated, wantUpdated)
+	}
+	for k, v := range wantUpdated {
+		if updated[k] != v {
+			t.Fatalf("updated announcement %+v count = %d, want %d (all: %+v)", k, updated[k], v, updated)
+		}
+	}
+}
