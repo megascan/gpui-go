@@ -23,11 +23,13 @@ There is no tagged release yet, and the API may still change.
 
 Requires Go 1.27.3 or newer.
 
-There are no version tags yet, so track the `dev` branch:
+There are no version tags yet, so track the `main` branch:
 
 ```sh
-go get github.com/megascan/gpui-go@dev
+go get github.com/megascan/gpui-go@main
 ```
+
+If you previously installed from `@dev`, re-run the command above to switch to `main`.
 
 To work against a local checkout instead, add a `replace` directive to your `go.mod` and run `go mod tidy`:
 
