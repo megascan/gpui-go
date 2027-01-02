@@ -876,11 +876,7 @@ func (p *WindowsPlatform) IsScreenCaptureSupported() bool {
 
 // ScreenCaptureSources lists capturable screens through the registered scap back end.
 func (p *WindowsPlatform) ScreenCaptureSources() *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]] {
-	return scapScreenSources(p.foregroundExecutor)
-}
-
-func scapScreenSources(executor gpui.ForegroundExecutor) *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]] {
-	return gpui.ScapScreenSources(executor)
+	return gpui.ScapScreenSources(p.foregroundExecutor)
 }
 
 // ActiveWindow returns the window that has activation, if gpui owns it.

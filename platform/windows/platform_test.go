@@ -241,6 +241,7 @@ type stubScapBackend struct {
 
 var (
 	registerTestScapBackendOnce sync.Once
+	testScapBackendRegistered   bool
 	testScapBackend             = &stubScapBackend{}
 )
 
@@ -261,6 +262,7 @@ func setTestScapBackend(t *testing.T, targets []gpui.ScapTarget, err error) {
 	t.Helper()
 	registerTestScapBackendOnce.Do(func() {
 		gpui.RegisterScapBackend(testScapBackend)
+		testScapBackendRegistered = true
 	})
 	testScapBackend.mu.Lock()
 	testScapBackend.targets = targets
@@ -291,14 +293,21 @@ func recvScapSources(executor gpui.ForegroundExecutor, rx *scheduler.OneshotRece
 }
 
 func TestPlatform_ScreenCaptureSources(t *testing.T) {
-	display := &gpui.ScapDisplay{ID: 7, Title: "Main", Width: 1920, Height: 1080}
-	window := &gpui.ScapWindow{ID: 3, Title: "Window"}
-	setTestScapBackend(t, []gpui.ScapTarget{window, display}, nil)
-
 	p := newTestScapPlatform()
 	if !p.IsScreenCaptureSupported() {
 		t.Fatal("IsScreenCaptureSupported() = false, want true")
 	}
+
+	if !testScapBackendRegistered {
+		_, err := recvScapSources(p.foregroundExecutor, p.ScreenCaptureSources())
+		if err == nil || err.Error() != "Screen capturing is not supported" {
+			t.Fatalf("unregistered ScreenCaptureSources() error = %v, want %q", err, "Screen capturing is not supported")
+		}
+	}
+
+	display := &gpui.ScapDisplay{ID: 7, Title: "Main", Width: 1920, Height: 1080}
+	window := &gpui.ScapWindow{ID: 3, Title: "Window"}
+	setTestScapBackend(t, []gpui.ScapTarget{window, display}, nil)
 
 	sources, err := recvScapSources(p.foregroundExecutor, p.ScreenCaptureSources())
 	if err != nil {

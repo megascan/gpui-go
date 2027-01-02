@@ -47,7 +47,7 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 		other = append(other, fmt.Sprintf("%+v", underline))
 	}
 	for _, path := range scene.Paths {
-		other = append(other, fmt.Sprintf("{order:%d bounds:%+v tiles:%+v paint:%+v}", path.order, path.bounds, *path.tiles, path.paint))
+		other = append(other, fmt.Sprintf("{order:%d bounds:%+v tiles:%+v paint:%+v}", path.order, path.bounds, path.tiles, path.paint))
 	}
 	for _, sprite := range scene.MonochromeSprites {
 		other = append(other, fmt.Sprintf("monochrome %d %+v %+v %+v %+v", sprite.Order, sprite.Bounds, sprite.ContentMask, sprite.Color, sprite.Transformation))
@@ -74,11 +74,10 @@ func randomizedSceneSnapshotFromWindow(window *Window) randomizedSceneSnapshot {
 	ids := map[uint64]struct{}{}
 	for _, b := range window.renderedFrame.elementStates.buckets {
 		for _, entry := range append([]elementStateEntry{b.first}, b.overflow...) {
-			path := entry.key.id.ids
-			if len(path) == 0 {
+			if entry.key.id.tail == nil {
 				continue
 			}
-			last := path[len(path)-1]
+			last := entry.key.id.tail.id
 			if last.kind == elementIDNamedInteger && last.name == "randomized-element" {
 				ids[last.num&(1<<randomizedIDGenerationShift-1)] = struct{}{}
 			}
