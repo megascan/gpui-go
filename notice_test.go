@@ -29,8 +29,8 @@ func TestNoticeAttributions(t *testing.T) {
 	}
 
 	crates := parseNoticePortedCrates(t, notice)
-	if len(crates) == 0 {
-		t.Fatal("NOTICE declared zero ported crates")
+	if len(crates) < 17 {
+		t.Fatalf("expected at least 17 ported crates in NOTICE, got %d (%v)", len(crates), crates)
 	}
 
 	entries := parseNoticeCopyrightEntries(notice)
@@ -42,6 +42,22 @@ func TestNoticeAttributions(t *testing.T) {
 		}
 		if !strings.Contains(text, "Copyright") {
 			t.Errorf("NOTICE entry for crate %q has no Copyright line: %q", crate, text)
+		}
+	}
+
+	for _, want := range []string{
+		"Dual-licensed MIT OR Apache-2.0",
+		"\nMIT:\n",
+		"\nBSD-3-Clause:\n",
+		"non-OSI",
+		"internal/taffy/",
+		"internal/linux/xkb/",
+		"hdrhistogram",
+		"MIT permission notice",
+		"BSD-3-Clause permission notice",
+	} {
+		if !strings.Contains(notice, want) {
+			t.Errorf("NOTICE missing required text %q", want)
 		}
 	}
 

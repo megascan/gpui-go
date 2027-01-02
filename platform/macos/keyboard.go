@@ -76,7 +76,6 @@ func NewMacKeyboardMapper(layoutID string) *MacKeyboardMapper {
 	return &MacKeyboardMapper{keyEquivalents: keyEquivalents}
 }
 
-// IOKit NX_KEYTYPE_* constants for NSEventTypeSystemDefined (subtype 8) media keys.
 const (
 	nxSubtypeAuxControlButtons int16 = 8
 	nxKeyStateDown                   = 0x0A
