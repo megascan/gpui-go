@@ -1625,6 +1625,10 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 	}
 	if len(ex.clickListeners) != 0 {
 		node.AddAction(a11y.ActionClick)
+		if ex.aria != nil && ex.aria.expanded.IsSome() {
+			node.AddAction(a11y.ActionExpand)
+			node.AddAction(a11y.ActionCollapse)
+		}
 	}
 	if ex.trackedFocusHandle.IsSome() || ex.focusable {
 		node.AddAction(a11y.ActionFocus)
