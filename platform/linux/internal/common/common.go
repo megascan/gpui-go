@@ -169,6 +169,9 @@ func (b *lazyBus) close() {
 	b.mu.Lock()
 	conn := b.conn
 	b.conn = nil
+	if b.err == nil {
+		b.err = errors.New("D-Bus connection closed")
+	}
 	b.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
@@ -186,7 +189,6 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 	textSystem := newTextSystem()
 	dispatcher := NewLinuxDispatcher(mainSender)
 	backgroundExecutor := gpui.NewBackgroundExecutor(dispatcher)
-	mainThread := gpui.NewMainThreadID(gpui.None[string]())
 	common := &LinuxCommon{
 		BackgroundExecutor: backgroundExecutor,
 		ForegroundExecutor: gpui.NewForegroundExecutor(dispatcher),
@@ -200,13 +202,8 @@ func NewLinuxCommon(signal LoopSignal) (*LinuxCommon, *PriorityQueueCalloopRecei
 		ConnectSessionBus:  func() (*godbus.Conn, error) { return godbus.ConnectSessionBus() },
 		ConnectSystemBus:   func() (*godbus.Conn, error) { return godbus.ConnectSystemBus() },
 		dispatcher:         dispatcher,
-		mainThread:         mainThread,
+		mainThread:         gpui.NewMainThreadID(gpui.None[string]()),
 	}
-	dispatcher.setMainPump(mainReceiver.receiver.Clone(), mainThread, func() {
-		if afterRunnable := common.AfterRunnable; afterRunnable != nil {
-			afterRunnable()
-		}
-	})
 	return common, mainReceiver, powerReceiver
 }
 

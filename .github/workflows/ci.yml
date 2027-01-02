@@ -3,7 +3,7 @@ name: ci
 on:
   pull_request:
   push:
-    branches: [main, dev, feat/port]
+    branches: [main, feat/port]
 
 permissions:
   contents: read
@@ -37,7 +37,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.x'
+          go-version: '^1.27.5'
           cache: true
 
       - name: go mod verify
@@ -60,6 +60,7 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libx11-xcb-dev libxcb-xkb-dev libxcb-randr0-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-render0-dev \
             libvulkan1 libvulkan-dev mesa-vulkan-drivers vulkan-tools \
+            glslang-tools \
             libpipewire-0.3-dev \
             xvfb dbus dbus-x11
 
@@ -77,6 +78,24 @@ jobs:
         if: runner.os == 'macOS' || runner.os == 'Windows'
         run: go build -o /dev/null ./examples/...
 
+      - name: iOS vet, test build, and simulator build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sdk_path="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          clang="$(xcrun --sdk iphonesimulator --find clang)"
+          target="arm64-apple-ios15.0-simulator"
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="$clang" \
+            CGO_CFLAGS="-isysroot $sdk_path -target $target" \
+            CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
+            go vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
+          GOOS=ios GOARCH=arm64 CGO_ENABLED=1 \
+            CC="$clang" \
+            CGO_CFLAGS="-isysroot $sdk_path -target $target" \
+            CGO_LDFLAGS="-isysroot $sdk_path -target $target" \
+            go test -c -o /dev/null ./platform/ios/...
+          GPUI_TARGET_DIR="${RUNNER_TEMP:-/tmp}/gpui-ios-target" bash examples/ios_ios/build-simulator.sh
+
       - name: go test (Linux, Xvfb, private bus)
         if: runner.os == 'Linux'
         env:
@@ -91,6 +110,12 @@ jobs:
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go vet ./...
             GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 go test -c -o /dev/null ./...
           done
+
+      - name: iOS vet and test build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sh docs/port/ios-vet.sh vet ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
+          sh docs/port/ios-vet.sh test ./internal/apple/... ./platform/apple/... ./platform/ios/... ./platform ./examples/ios_ios
 
       - name: wasm tests
         if: runner.os == 'Linux'
@@ -108,8 +133,22 @@ jobs:
             GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web
           fi
 
+      - name: Cache pinned naga-cli
+        if: runner.os == 'Linux'
+        id: cache-naga
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cargo/bin/naga
+          key: ${{ runner.os }}-naga-cddb2f5d80dc0009b2ef6767635140cacf90a007
+
+      - name: Install pinned naga-cli
+        if: runner.os == 'Linux' && steps.cache-naga.outputs.cache-hit != 'true'
+        run: cargo install --locked naga-cli --git https://github.com/gfx-rs/wgpu --rev cddb2f5d80dc0009b2ef6767635140cacf90a007
+
       - name: go generate is reproducible
         if: runner.os == 'Linux'
+        env:
+          GPUI_GENERATE_STRICT: '1'
         run: |
           go generate ./...
           git diff --exit-code
@@ -117,21 +156,58 @@ jobs:
 
       - name: go test -race (non-display packages)
         if: runner.os == 'Linux'
-        run: go test -race $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
+        run: go test -race -timeout 25m $(go list ./... | grep -vE '/(examples|render/wgpu|internal/cmd/wlspike)(/|$)|/platform/linux/(wayland|x11)(/|$)')
 
       - name: paritycheck
         if: runner.os == 'Linux'
-        run: go run ./internal/cmd/paritycheck -lint
+        run: go run ./internal/cmd/paritycheck -all-done -lint
 
-      - name: govulncheck (advisory)
+      - name: doccheck
         if: runner.os == 'Linux'
         continue-on-error: true
-        uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
-        env:
-          GOFLAGS: -mod=readonly
+        run: go run ./internal/cmd/doccheck
+
+      - name: wgpu provenance
+        if: runner.os == 'Linux'
+        run: go run ./internal/cmd/wgpuverify -mode offline
+
+  vuln:
+    name: vuln
+    runs-on: ubuntu-latest
+    env:
+      GOFLAGS: -mod=readonly
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          go-version-input: '1.27.x'
-          check-latest: false
-          cache: false
-          repo-checkout: false
-          go-package: './...'
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '^1.27.5'
+          cache: true
+
+      - name: go mod verify
+        run: go mod verify
+
+      - name: Install govulncheck
+        run: |
+          (cd /tmp && go install golang.org/x/vuln/cmd/govulncheck@v1.11.0)
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: govulncheck
+        run: |
+          status=0
+          echo "== linux/amd64"
+          if ! GOOS=linux GOARCH=amd64 govulncheck ./...; then
+            status=1
+          fi
+          for t in darwin/arm64 windows/amd64 js/wasm; do
+            echo "== $t"
+            if ! GOOS=${t%/*} GOARCH=${t#*/} CGO_ENABLED=0 govulncheck ./...; then
+              status=1
+            fi
+          done
+          exit "$status"

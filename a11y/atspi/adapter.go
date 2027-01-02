@@ -118,6 +118,7 @@ func (h *adapterChangeHandler) flush() {
 			h.adapter.windowDeactivatedByID(op.nodeID, op.windowName)
 		}
 	}
+	h.pending = nil
 }
 
 func insertID(set map[consumer.NodeID]struct{}, id consumer.NodeID) bool {
@@ -477,7 +478,6 @@ func addChildren(node consumer.Node, toAdd *[]objectToAdd) {
 
 func (a *Adapter) registerTree() {
 	var objectsToAdd []objectToAdd
-
 	toolkitName, toolkitVersion, rootID := func() (gpuiutil.Option[string], gpuiutil.Option[string], consumer.NodeID) {
 		tree, doneTree := a.context.readTree()
 		defer doneTree()
@@ -588,7 +588,6 @@ func (a *Adapter) windowDeactivatedByID(id consumer.NodeID, name string) {
 	a.callback.EmitEvent(a, EventWindow{Target: id, Name: name, Event: WindowEventDeactivated})
 	a.emitObjectEvent(id, ObjectEventStateChanged{State: StateActive, Value: false})
 }
-
 func (a *Adapter) windowDestroyed(window consumer.NodeID) {
 	a.emitRootObjectEvent(ObjectEventChildRemoved{Child: window})
 }

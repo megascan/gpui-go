@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -29,7 +30,7 @@ type testWindowState struct {
 	shouldCloseHandler              func() bool
 	closeCallback                   func()
 	hitTestWindowControlCallback    func() (WindowControlArea, bool)
-	attachedNativeViews             *int
+	attachedNativeViews             *atomic.Int64
 	focusedNativeView               Option[NativeViewID]
 	hitTestNativeViewCallback       func(position Point[Pixels]) (NativeViewID, bool)
 	nativeViewFocusedCallback       func(id NativeViewID)
@@ -88,7 +89,7 @@ func NewTestWindow(handle AnyWindowHandle, params WindowParams, platform weak.Po
 		spriteAtlas:         spriteAtlas,
 		renderer:            renderer,
 		visibility:          WindowVisibilityVisible,
-		attachedNativeViews: new(int),
+		attachedNativeViews: new(atomic.Int64),
 		frameWakeCount:      new(int),
 		scaleFactor:         2.0,
 		appearance:          WindowAppearanceLight,
@@ -266,7 +267,7 @@ func (w *TestWindow) SimulateScaleFactorChange(scaleFactor float32) {
 // AttachedNativeViewCount returns how many native views are attached to the window.
 func (w *TestWindow) AttachedNativeViewCount() int {
 	defer w.unlock()
-	return *w.lock().attachedNativeViews
+	return int(w.lock().attachedNativeViews.Load())
 }
 
 // FocusedNativeView returns the native view the window last gave keyboard input to.
@@ -760,16 +761,15 @@ func (w *TestWindow) OnHitTestWindowControl(callback func() (WindowControlArea, 
 }
 
 type testNativeViewAttachment struct {
-	count  *int
-	closed bool
+	count  *atomic.Int64
+	closed atomic.Bool
 }
 
 func (a *testNativeViewAttachment) Close() {
-	if a.closed {
+	if a.closed.Swap(true) {
 		return
 	}
-	a.closed = true
-	*a.count--
+	a.count.Add(-1)
 }
 
 // AttachNativeView counts the view as attached without ever reading view, so tests may pass
@@ -777,7 +777,7 @@ func (a *testNativeViewAttachment) Close() {
 func (w *TestWindow) AttachNativeView(id NativeViewID, view uintptr) NativeViewAttachment {
 	attachedNativeViews := w.lock().attachedNativeViews
 	w.unlock()
-	*attachedNativeViews++
+	attachedNativeViews.Add(1)
 	return &testNativeViewAttachment{count: attachedNativeViews}
 }
 
