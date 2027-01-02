@@ -493,3 +493,260 @@ func TestTransform_A11yZeroScaleProducesEmptyRectWithoutNaN(t *testing.T) {
 		}
 	})
 }
+
+type deferredTransformTestView struct {
+	outer   func(*Div) *Div
+	inner   func(*Stateful[*Div]) *Stateful[*Div]
+	clicks  int
+	maskOpt Option[ContentMask[Pixels]]
+}
+
+func (v *deferredTransformTestView) Render(_ *Window, cx *Context[deferredTransformTestView]) IntoElement {
+	target := NewDiv().
+		ID("deferred-target").
+		Role(a11y.RoleButton).
+		W(Px(100)).
+		H(Px(40)).
+		Bg(Red()).
+		OnClick(cx.Listener(func(this *deferredTransformTestView, _ *ClickEvent, _ *Window, _ *Context[deferredTransformTestView]) {
+			this.clicks++
+		}))
+	if v.inner != nil {
+		target = v.inner(target)
+	}
+	var child IntoElement
+	if v.maskOpt.IsSome() {
+		mask := v.maskOpt
+		child = NewCanvas(
+			func(bounds Bounds[Pixels], window *Window, cx *App) struct{} {
+				el := target.IntoAnyElement()
+				el.LayoutAsRoot(AvailableSpaceMinSize(), window, cx)
+				window.DeferDraw(el, bounds.Origin, 0, mask)
+				return struct{}{}
+			},
+			func(Bounds[Pixels], struct{}, *Window, *App) {},
+		).W(Px(100)).H(Px(40))
+	} else {
+		child = NewDeferred(target)
+	}
+	outer := NewDiv().Absolute().Left(Px(50)).Top(Px(60)).W(Px(100)).H(Px(40))
+	if v.outer != nil {
+		outer = v.outer(outer)
+	}
+	return NewDiv().SizeFull().Child(outer.Child(child))
+}
+
+func TestTransform_DeferredChildPaintsHitTestsAndReportsA11yBounds(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		viewVal := &deferredTransformTestView{
+			outer: func(d *Div) *Div {
+				return d.TransformOrigin(0, 0).Scale(2).Translate(Px(20), Px(10))
+			},
+		}
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[deferredTransformTestView]) *deferredTransformTestView {
+			return viewVal
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+
+		var redQuad Quad
+		var found bool
+		var scale float32
+		cx.Update(func(window *Window, _ *App) {
+			scale = window.ScaleFactor()
+			for _, q := range window.PaintedQuads() {
+				if q.Background.solid == Red() {
+					redQuad = q
+					found = true
+					break
+				}
+			}
+		})
+		if !found {
+			t.Fatal("missing deferred red quad")
+		}
+		expectBounds(t, "deferred target", redQuad.Bounds, scale, NewBounds(NewPoint(Px(70), Px(70)), NewSize(Px(200), Px(80))))
+
+		cx.SimulateClick(NewPoint(Px(55), Px(65)), Modifiers{})
+		if viewVal.clicks != 0 {
+			t.Fatalf("click at untransformed position hit deferred target: clicks = %d", viewVal.clicks)
+		}
+		cx.SimulateClick(NewPoint(Px(200), Px(120)), Modifiers{})
+		if viewVal.clicks != 1 {
+			t.Fatalf("click at transformed position missed deferred target: clicks = %d, want 1", viewVal.clicks)
+		}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		btnID, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("deferred button a11y node has no bounds")
+		}
+		expectA11yRectNear(t, "deferred a11y bounds", gotRect, quadToA11yRect(redQuad))
+
+		cx.SimulateA11yAction(a11y.ActionRequest{
+			Action:     a11y.ActionClick,
+			TargetNode: btnID,
+			TargetTree: a11y.TreeIDRoot(),
+		})
+		if viewVal.clicks != 2 {
+			t.Fatalf("a11y ActionClick on deferred button: clicks = %d, want 2", viewVal.clicks)
+		}
+	})
+}
+
+func TestTransform_DeferredChildEscapesOverflowHiddenWithoutViewportShrink(t *testing.T) {
+	cases := []struct {
+		name       string
+		outer      func(*Div) *Div
+		inner      func(*Stateful[*Div]) *Stateful[*Div]
+		wantBounds Bounds[Pixels]
+	}{
+		{
+			name: "ScaleDown",
+			outer: func(d *Div) *Div {
+				return d.OverflowHidden().TransformOrigin(0, 0).Scale(0.5).Translate(Px(10), Px(20))
+			},
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+				return d.W(Px(300)).H(Px(200))
+			},
+			wantBounds: NewBounds(NewPoint(Px(60), Px(80)), NewSize(Px(150), Px(100))),
+		},
+		{
+			name: "ScaleUp",
+			outer: func(d *Div) *Div {
+				return d.OverflowHidden().TransformOrigin(0, 0).Scale(2)
+			},
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+				return d.W(Px(150)).H(Px(80))
+			},
+			wantBounds: NewBounds(NewPoint(Px(50), Px(60)), NewSize(Px(300), Px(160))),
+		},
+	}
+
+	for _, tcCase := range cases {
+		t.Run(tcCase.name, func(t *testing.T) {
+			RunTest(t, func(tc *TestRun) {
+				view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[deferredTransformTestView]) *deferredTransformTestView {
+					return &deferredTransformTestView{
+						outer: tcCase.outer,
+						inner: tcCase.inner,
+					}
+				})
+				defer view.Release()
+
+				var redQuad Quad
+				var found bool
+				var scale float32
+				var viewport Size[Pixels]
+				cx.Update(func(window *Window, _ *App) {
+					scale = window.ScaleFactor()
+					viewport = window.ViewportSize()
+					for _, q := range window.PaintedQuads() {
+						if q.Background.solid == Red() {
+							redQuad = q
+							found = true
+							break
+						}
+					}
+				})
+				if !found {
+					t.Fatal("missing deferred red quad")
+				}
+				expectBounds(t, tcCase.name+" bounds", redQuad.Bounds, scale, tcCase.wantBounds)
+				expectBounds(t, tcCase.name+" mask", redQuad.ContentMask.Bounds, scale, NewBounds(Point[Pixels]{}, viewport))
+			})
+		})
+	}
+}
+
+func TestTransform_DeferDrawExplicitContentMaskClipsTransformedChild(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		explicitMask := ContentMask[Pixels]{Bounds: NewBounds(NewPoint(Px(60), Px(70)), NewSize(Px(100), Px(50)))}
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[deferredTransformTestView]) *deferredTransformTestView {
+			return &deferredTransformTestView{
+				outer: func(d *Div) *Div {
+					return d.TransformOrigin(0, 0).Scale(2)
+				},
+				maskOpt: Some(explicitMask),
+			}
+		})
+		defer view.Release()
+
+		var redQuad Quad
+		var found bool
+		var scale float32
+		cx.Update(func(window *Window, _ *App) {
+			scale = window.ScaleFactor()
+			for _, q := range window.PaintedQuads() {
+				if q.Background.solid == Red() {
+					redQuad = q
+					found = true
+					break
+				}
+			}
+		})
+		if !found {
+			t.Fatal("missing explicitly masked deferred red quad")
+		}
+		expectBounds(t, "explicitly masked deferred bounds", redQuad.Bounds, scale, NewBounds(NewPoint(Px(50), Px(60)), NewSize(Px(200), Px(80))))
+		expectBounds(t, "explicitly masked deferred mask", redQuad.ContentMask.Bounds, scale, explicitMask.Bounds)
+	})
+}
+
+func TestTransform_DeferredChildZeroScaleProducesFiniteBounds(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[deferredTransformTestView]) *deferredTransformTestView {
+			return &deferredTransformTestView{
+				outer: func(d *Div) *Div {
+					return d.Scale(0)
+				},
+			}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+
+		var scale float32
+		cx.Update(func(window *Window, _ *App) {
+			scale = window.ScaleFactor()
+			for _, q := range window.PaintedQuads() {
+				for _, v := range []float64{
+					float64(q.Bounds.Origin.X),
+					float64(q.Bounds.Origin.Y),
+					float64(q.Bounds.Size.Width),
+					float64(q.Bounds.Size.Height),
+					float64(q.ContentMask.Bounds.Origin.X),
+					float64(q.ContentMask.Bounds.Origin.Y),
+					float64(q.ContentMask.Bounds.Size.Width),
+					float64(q.ContentMask.Bounds.Size.Height),
+				} {
+					if math.IsNaN(v) || math.IsInf(v, 0) {
+						t.Fatalf("zero-scale deferred quad has non-finite coordinate: %+v", q)
+					}
+				}
+			}
+		})
+		wantX := float64(float32(Px(100)) * scale)
+		wantY := float64(float32(Px(80)) * scale)
+		wantRect := a11y.Rect{X0: wantX, Y0: wantY, X1: wantX, Y1: wantY}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+		_, btnNode := findA11yNodeByRole(t, update, a11y.RoleButton)
+		gotRect, ok := btnNode.Bounds()
+		if !ok {
+			t.Fatal("zero-scale deferred button a11y node has no bounds")
+		}
+		for _, v := range []float64{gotRect.X0, gotRect.Y0, gotRect.X1, gotRect.Y1} {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("zero-scale deferred a11y bounds contain non-finite value: %+v", gotRect)
+			}
+		}
+		expectA11yRectNear(t, "zero-scale deferred a11y", gotRect, wantRect)
+	})
+}

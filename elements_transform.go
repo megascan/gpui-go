@@ -254,6 +254,23 @@ func (w *Window) withElementTransform[R any](transform Option[ElementTransform],
 	return f(w)
 }
 
+func (w *Window) withCapturedTransform[R any](transform Option[affine2], f func(window *Window) R) R {
+	a, ok := transform.Get()
+	if !ok || a.isIdentity() {
+		return f(w)
+	}
+	outerMask := w.ContentMask()
+	w.transformStack = append(w.transformStack, windowTransform{affine: a, clip: outerMask.Bounds})
+	w.contentMaskStack = append(w.contentMaskStack, ContentMask[Pixels]{Bounds: affineBounds(a.inverse(), outerMask.Bounds)})
+	w.syncSceneTransform()
+	defer func() {
+		w.contentMaskStack = w.contentMaskStack[:len(w.contentMaskStack)-1]
+		w.transformStack = w.transformStack[:len(w.transformStack)-1]
+		w.syncSceneTransform()
+	}()
+	return f(w)
+}
+
 func (w *Window) transformHitbox(bounds Bounds[Pixels], mask ContentMask[Pixels]) (Bounds[Pixels], ContentMask[Pixels]) {
 	t, ok := w.currentTransform()
 	if !ok {

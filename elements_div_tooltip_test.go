@@ -1,6 +1,7 @@
 package gpui
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -395,5 +396,254 @@ func TestTooltip_EscapeDismissalIsO1AcrossManyElements(t *testing.T) {
 	})
 	if hasTooltip {
 		t.Fatal("pending hover tooltip appeared after escape canceled it")
+	}
+}
+
+type transformedTooltipView struct {
+	focus   FocusHandle
+	outer   func(*Div) *Div
+	inner   func(*Stateful[*Div]) *Stateful[*Div]
+	options TooltipOptions
+}
+
+func (v *transformedTooltipView) Render(_ *Window, _ *Context[transformedTooltipView]) IntoElement {
+	target := NewDiv().
+		ID("transformed-tooltip-target").
+		TrackFocus(v.focus).
+		W(Px(40)).
+		H(Px(20)).
+		Tooltip(func(_ *Window, cx *App) AnyView {
+			return AnyViewFromEntity(cx.New(func(*Context[testTooltipView]) *testTooltipView { return &testTooltipView{} }))
+		}).
+		TooltipOptions(v.options)
+	if v.inner != nil {
+		target = v.inner(target)
+	}
+	outer := NewDiv().Absolute().Left(Px(100)).Top(Px(100)).W(Px(40)).H(Px(20))
+	if v.outer != nil {
+		outer = v.outer(outer)
+	}
+	return NewDiv().SizeFull().Child(outer.Child(target))
+}
+
+func (v *transformedTooltipView) Drop(*App) {
+	v.focus.Release()
+}
+
+func TestTooltip_AnchoredFollowsOwnTransformOnHoverAndFocus(t *testing.T) {
+	cx := TestAppContextSingle()
+	defer cx.Close()
+
+	var focus FocusHandle
+	window := cx.OpenWindow(NewSize(Px(400), Px(300)), func(_ *Window, cx *Context[transformedTooltipView]) *transformedTooltipView {
+		focus = cx.FocusHandle()
+		return &transformedTooltipView{
+			focus:   focus,
+			options: AnchoredTooltipOptions(),
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+				return d.TransformOrigin(0, 0).Scale(2).Translate(Px(30), Px(20))
+			},
+		}
+	})
+	win := window.AnyWindowHandle
+	divTestDraw(cx, win)
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.DispatchEvent(MouseMoveEvent{Position: NewPoint(Px(150), Px(130))}.ToPlatformInput(), cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	cx.dispatcher.AdvanceClock(defaultTooltipShowDelay)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+
+	var bounds Bounds[Pixels]
+	var ok bool
+	divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+		var b tooltipBounds
+		b, ok = window.tooltipBounds.Get()
+		bounds = b.bounds
+	})
+	if !ok {
+		t.Fatal("hover tooltip not shown on transformed element")
+	}
+	if want := NewPoint(Px(160), Px(166)); bounds.Origin != want {
+		t.Fatalf("hover tooltip origin = %v, want %v", bounds.Origin, want)
+	}
+	if want := NewSize(Px(20), Px(20)); bounds.Size != want {
+		t.Fatalf("hover tooltip size = %v, want %v", bounds.Size, want)
+	}
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.DispatchEvent(MouseMoveEvent{Position: NewPoint(Px(10), Px(10))}.ToPlatformInput(), cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.lastInputModality = inputModalityKeyboard
+		window.Focus(focus, cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+
+	divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+		var b tooltipBounds
+		b, ok = window.tooltipBounds.Get()
+		bounds = b.bounds
+	})
+	if !ok {
+		t.Fatal("focus tooltip not shown on transformed element")
+	}
+	if want := NewPoint(Px(160), Px(166)); bounds.Origin != want {
+		t.Fatalf("focus tooltip origin = %v, want %v", bounds.Origin, want)
+	}
+}
+
+func TestTooltip_AnchoredFollowsAncestorTransformAndViewportFlip(t *testing.T) {
+	t.Run("AncestorAndOwnTransform", func(t *testing.T) {
+		cx := TestAppContextSingle()
+		defer cx.Close()
+
+		var focus FocusHandle
+		window := cx.OpenWindow(NewSize(Px(400), Px(300)), func(_ *Window, cx *Context[transformedTooltipView]) *transformedTooltipView {
+			focus = cx.FocusHandle()
+			return &transformedTooltipView{
+				focus:   focus,
+				options: AnchoredTooltipOptions(),
+				outer: func(d *Div) *Div {
+					return d.Left(Px(50)).Top(Px(50)).W(Px(100)).H(Px(100)).TransformOrigin(0, 0).Scale(2).Translate(Px(10), Px(10))
+				},
+				inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+					return d.TransformOrigin(0, 0).Translate(Px(5), Px(10))
+				},
+			}
+		})
+		win := window.AnyWindowHandle
+		divTestDraw(cx, win)
+
+		divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+			window.lastInputModality = inputModalityKeyboard
+			window.Focus(focus, cx)
+		})
+		cx.RunUntilParked()
+		divTestDraw(cx, win)
+		cx.RunUntilParked()
+		divTestDraw(cx, win)
+
+		var bounds Bounds[Pixels]
+		var ok bool
+		divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+			var b tooltipBounds
+			b, ok = window.tooltipBounds.Get()
+			bounds = b.bounds
+		})
+		if !ok {
+			t.Fatal("tooltip not shown for element with transformed ancestor")
+		}
+		if want := NewPoint(Px(100), Px(126)); bounds.Origin != want {
+			t.Fatalf("tooltip origin = %v, want %v", bounds.Origin, want)
+		}
+	})
+
+	t.Run("ViewportFlipAfterTranslate", func(t *testing.T) {
+		cx := TestAppContextSingle()
+		defer cx.Close()
+
+		var focus FocusHandle
+		window := cx.OpenWindow(NewSize(Px(300), Px(200)), func(_ *Window, cx *Context[transformedTooltipView]) *transformedTooltipView {
+			focus = cx.FocusHandle()
+			return &transformedTooltipView{
+				focus:   focus,
+				options: AnchoredTooltipOptions(),
+				outer: func(d *Div) *Div {
+					return d.Left(Px(100)).Top(Px(50)).W(Px(40)).H(Px(20))
+				},
+				inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+					return d.Translate(Px(0), Px(120))
+				},
+			}
+		})
+		win := window.AnyWindowHandle
+		divTestDraw(cx, win)
+
+		divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+			window.lastInputModality = inputModalityKeyboard
+			window.Focus(focus, cx)
+		})
+		cx.RunUntilParked()
+		divTestDraw(cx, win)
+		cx.RunUntilParked()
+		divTestDraw(cx, win)
+
+		var bounds Bounds[Pixels]
+		var ok bool
+		divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+			var b tooltipBounds
+			b, ok = window.tooltipBounds.Get()
+			bounds = b.bounds
+		})
+		if !ok {
+			t.Fatal("tooltip not shown for translated element near bottom edge")
+		}
+		if want := NewPoint(Px(110), Px(144)); bounds.Origin != want {
+			t.Fatalf("flipped tooltip origin = %v, want %v", bounds.Origin, want)
+		}
+	})
+}
+
+func TestTooltip_AnchoredZeroScaleProducesFiniteBounds(t *testing.T) {
+	cx := TestAppContextSingle()
+	defer cx.Close()
+
+	var focus FocusHandle
+	window := cx.OpenWindow(NewSize(Px(400), Px(300)), func(_ *Window, cx *Context[transformedTooltipView]) *transformedTooltipView {
+		focus = cx.FocusHandle()
+		return &transformedTooltipView{
+			focus:   focus,
+			options: AnchoredTooltipOptions(),
+			inner: func(d *Stateful[*Div]) *Stateful[*Div] {
+				return d.Scale(0)
+			},
+		}
+	})
+	win := window.AnyWindowHandle
+	divTestDraw(cx, win)
+
+	divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+		window.lastInputModality = inputModalityKeyboard
+		window.Focus(focus, cx)
+	})
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+	cx.RunUntilParked()
+	divTestDraw(cx, win)
+
+	var bounds Bounds[Pixels]
+	var ok bool
+	divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+		var b tooltipBounds
+		b, ok = window.tooltipBounds.Get()
+		bounds = b.bounds
+	})
+	if !ok {
+		t.Fatal("tooltip not shown on zero-scale element")
+	}
+	for _, v := range []float64{
+		float64(bounds.Origin.X),
+		float64(bounds.Origin.Y),
+		float64(bounds.Size.Width),
+		float64(bounds.Size.Height),
+	} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			t.Fatalf("zero-scale tooltip bounds contain non-finite value: %+v", bounds)
+		}
+	}
+	if want := NewPoint(Px(110), Px(116)); bounds.Origin != want {
+		t.Fatalf("zero-scale tooltip origin = %v, want %v", bounds.Origin, want)
 	}
 }
