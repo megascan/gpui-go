@@ -120,24 +120,25 @@ type TextInput struct {
 	readOnly      bool
 	disabled      bool
 
-	line          gpui.ShapedLine
-	wrappedLines  []gpui.WrappedLine
-	visLines      []visualLine
-	dmap          displayMap
-	displayText   string
-	displayMask   rune
-	lineText      string
-	hasLayout     bool
-	textBounds    gpui.Bounds[gpui.Pixels]
-	lineHeight    gpui.Pixels
-	scroll        gpui.Pixels
-	scrollY       gpui.Pixels
-	contentW      gpui.Pixels
-	contentH      gpui.Pixels
-	scrollToCaret bool
-	targetX       gpui.Option[gpui.Pixels]
-	a11yRuns      []a11yRunEntry
-	a11yCache     *a11yRunCache
+	line           gpui.ShapedLine
+	wrappedLines   []gpui.WrappedLine
+	visLines       []visualLine
+	dmap           displayMap
+	displayText    string
+	displayMask    rune
+	lineText       string
+	hasLayout      bool
+	textBounds     gpui.Bounds[gpui.Pixels]
+	lineHeight     gpui.Pixels
+	scroll         gpui.Pixels
+	scrollY        gpui.Pixels
+	contentW       gpui.Pixels
+	contentH       gpui.Pixels
+	scrollToCaret  bool
+	targetX        gpui.Option[gpui.Pixels]
+	a11yRuns       []a11yRunEntry
+	a11yCache      *a11yRunCache
+	multilineCache *multilineLayoutCache
 
 	selecting   bool
 	selectMode  selectMode
@@ -176,22 +177,23 @@ func New(cx *gpui.Context[TextInput], opts Options) *TextInput {
 		mask = defaultMask
 	}
 	t := &TextInput{
-		model:         model,
-		focus:         focus,
-		id:            id,
-		placeholder:   opts.Placeholder,
-		label:         opts.AriaLabel,
-		style:         opts.Style,
-		noTabStop:     opts.NoTabStop,
-		multiline:     opts.Multiline,
-		noSoftWrap:    opts.NoSoftWrap,
-		mask:          mask,
-		preferredMask: mask,
-		readOnly:      opts.ReadOnly,
-		disabled:      opts.Disabled,
-		scrollToCaret: true,
-		caretOn:       true,
-		blinkTask:     scheduler.ReadyTask(struct{}{}),
+		model:          model,
+		focus:          focus,
+		id:             id,
+		placeholder:    opts.Placeholder,
+		label:          opts.AriaLabel,
+		style:          opts.Style,
+		noTabStop:      opts.NoTabStop,
+		multiline:      opts.Multiline,
+		noSoftWrap:     opts.NoSoftWrap,
+		mask:           mask,
+		preferredMask:  mask,
+		readOnly:       opts.ReadOnly,
+		disabled:       opts.Disabled,
+		scrollToCaret:  true,
+		caretOn:        true,
+		blinkTask:      scheduler.ReadyTask(struct{}{}),
+		multilineCache: &multilineLayoutCache{},
 	}
 	gpui.BindEntityInputHandlerDefaults(&t.EntityInputHandlerDefaults, t)
 	return t
@@ -509,6 +511,9 @@ func (t *TextInput) Render(window *gpui.Window, cx *gpui.Context[TextInput]) gpu
 	}
 	if t.a11yCache == nil {
 		t.a11yCache = &a11yRunCache{}
+	}
+	if t.multilineCache == nil {
+		t.multilineCache = &multilineLayoutCache{}
 	}
 	a11yCache := t.a11yCache
 	el = el.A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {
