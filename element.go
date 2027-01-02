@@ -283,6 +283,7 @@ type elementDrawPhaseKind uint8
 
 const (
 	elementDrawPhaseStart elementDrawPhaseKind = iota
+	elementDrawPhaseInProgress
 	elementDrawPhaseRequestLayout
 	elementDrawPhaseLayoutComputed
 	elementDrawPhasePrepaint
@@ -314,17 +315,11 @@ func newDrawable[RL, PP any](element Element[RL, PP]) *Drawable[RL, PP] {
 	}
 }
 
-func (d *Drawable[RL, PP]) takePhase() elementDrawPhase[RL, PP] {
-	phase := d.phase
-	d.phase = elementDrawPhase[RL, PP]{}
-	return phase
-}
-
 func (d *Drawable[RL, PP]) requestLayout(window *Window, cx *App) LayoutID {
-	phase := d.takePhase()
-	if phase.kind != elementDrawPhaseStart {
+	if d.phase.kind != elementDrawPhaseStart {
 		panic("must call request_layout only once")
 	}
+	d.phase.kind = elementDrawPhaseInProgress
 
 	var globalID *GlobalElementID
 	if elementID, ok := d.Element.ElementID(); ok {
@@ -342,19 +337,15 @@ func (d *Drawable[RL, PP]) requestLayout(window *Window, cx *App) LayoutID {
 		}
 	}
 
-	layoutID, requestLayout := d.Element.RequestLayout(globalID, inspectorID, window, cx)
+	d.phase.layoutID, d.phase.requestLayout = d.Element.RequestLayout(globalID, inspectorID, window, cx)
 
 	if globalID != nil {
 		window.elementIDStack.pop()
 	}
 
-	d.phase = elementDrawPhase[RL, PP]{
-		kind:          elementDrawPhaseRequestLayout,
-		layoutID:      layoutID,
-		inspectorID:   inspectorID,
-		requestLayout: requestLayout,
-	}
-	return layoutID
+	d.phase.inspectorID = inspectorID
+	d.phase.kind = elementDrawPhaseRequestLayout
+	return d.phase.layoutID
 }
 
 func debugAssertIDStack(globalID *GlobalElementID, window *Window) {
@@ -370,14 +361,13 @@ func debugAssertIDStack(globalID *GlobalElementID, window *Window) {
 }
 
 func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
-	phase := d.takePhase()
-	if phase.kind != elementDrawPhaseRequestLayout && phase.kind != elementDrawPhaseLayoutComputed {
+	if d.phase.kind != elementDrawPhaseRequestLayout && d.phase.kind != elementDrawPhaseLayoutComputed {
 		panic("must call request_layout before prepaint")
 	}
-	layoutID := phase.layoutID
+	d.phase.kind = elementDrawPhaseInProgress
+	layoutID := d.phase.layoutID
 	globalID := d.globalIDPtr()
-	inspectorID := phase.inspectorID
-	requestLayout := phase.requestLayout
+	inspectorID := d.phase.inspectorID
 
 	if elementID, ok := d.Element.ElementID(); ok {
 		if globalID == nil {
@@ -444,7 +434,7 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 	}
 
 	nodeID := window.nextFrame.dispatchTree.pushNode()
-	prepaint := d.Element.Prepaint(globalID, inspectorID, bounds, &requestLayout, window, cx)
+	d.phase.prepaint = d.Element.Prepaint(globalID, inspectorID, bounds, &d.phase.requestLayout, window, cx)
 	window.nextFrame.dispatchTree.popNode()
 
 	if pushedA11yNode {
@@ -461,7 +451,7 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 				})
 			}
 			if synthetic, ok := any(d.Element).(ElementA11ySyntheticChildren[PP]); ok {
-				synthetic.ElementA11ySyntheticChildren(&prepaint, &builder)
+				synthetic.ElementA11ySyntheticChildren(&d.phase.prepaint, &builder)
 			}
 		}
 		window.a11y.nodes.pop()
@@ -474,14 +464,11 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 		window.elementIDStack.pop()
 	}
 
-	d.phase = elementDrawPhase[RL, PP]{
-		kind:          elementDrawPhasePrepaint,
-		nodeID:        nodeID,
-		inspectorID:   inspectorID,
-		bounds:        bounds,
-		requestLayout: requestLayout,
-		prepaint:      prepaint,
-	}
+	d.phase.layoutID = LayoutID{}
+	d.phase.availableSpace = SizeOf[AvailableSpace]{}
+	d.phase.nodeID = nodeID
+	d.phase.bounds = bounds
+	d.phase.kind = elementDrawPhasePrepaint
 }
 
 func a11yViewTypeName(window *Window) Option[string] {
@@ -498,14 +485,12 @@ func lastElementIDDebug(globalID *GlobalElementID) Option[string] {
 	return Some(fmt.Sprintf("%#v", globalID.tail.id))
 }
 
-func (d *Drawable[RL, PP]) paint(window *Window, cx *App) (RL, PP) {
-	phase := d.takePhase()
-	if phase.kind != elementDrawPhasePrepaint {
+func (d *Drawable[RL, PP]) paintState(window *Window, cx *App) {
+	if d.phase.kind != elementDrawPhasePrepaint {
 		panic("must call prepaint before paint")
 	}
+	d.phase.kind = elementDrawPhaseInProgress
 	globalID := d.globalIDPtr()
-	requestLayout := phase.requestLayout
-	prepaint := phase.prepaint
 
 	if elementID, ok := d.Element.ElementID(); ok {
 		if globalID == nil {
@@ -522,15 +507,25 @@ func (d *Drawable[RL, PP]) paint(window *Window, cx *App) (RL, PP) {
 		debugAssertIDStack(globalID, window)
 	}
 
-	window.nextFrame.dispatchTree.setActiveNode(phase.nodeID)
-	d.Element.Paint(globalID, phase.inspectorID, phase.bounds, &requestLayout, &prepaint, window, cx)
+	window.nextFrame.dispatchTree.setActiveNode(d.phase.nodeID)
+	d.Element.Paint(globalID, d.phase.inspectorID, d.phase.bounds, &d.phase.requestLayout, &d.phase.prepaint, window, cx)
 
 	if globalID != nil {
 		window.elementIDStack.pop()
 	}
+}
 
+func (d *Drawable[RL, PP]) paint(window *Window, cx *App) (RL, PP) {
+	d.paintState(window, cx)
+	requestLayout := d.phase.requestLayout
+	prepaint := d.phase.prepaint
 	d.phase = elementDrawPhase[RL, PP]{kind: elementDrawPhasePainted}
 	return requestLayout, prepaint
+}
+
+func (d *Drawable[RL, PP]) paintInPlace(window *Window, cx *App) {
+	d.paintState(window, cx)
+	d.phase = elementDrawPhase[RL, PP]{kind: elementDrawPhasePainted}
 }
 
 func (d *Drawable[RL, PP]) layoutAsRoot(availableSpace SizeOf[AvailableSpace], window *Window, cx *App) Size[Pixels] {
@@ -538,27 +533,23 @@ func (d *Drawable[RL, PP]) layoutAsRoot(availableSpace SizeOf[AvailableSpace], w
 		d.requestLayout(window, cx)
 	}
 
-	phase := d.takePhase()
 	var layoutID LayoutID
-	switch phase.kind {
+	switch d.phase.kind {
 	case elementDrawPhaseRequestLayout:
-		layoutID = phase.layoutID
+		d.phase.kind = elementDrawPhaseInProgress
+		layoutID = d.phase.layoutID
 		window.ComputeLayout(layoutID, availableSpace, cx)
 	case elementDrawPhaseLayoutComputed:
-		layoutID = phase.layoutID
-		if availableSpace != phase.availableSpace {
+		d.phase.kind = elementDrawPhaseInProgress
+		layoutID = d.phase.layoutID
+		if availableSpace != d.phase.availableSpace {
 			window.ComputeLayout(layoutID, availableSpace, cx)
 		}
 	default:
 		panic("cannot measure after painting")
 	}
-	d.phase = elementDrawPhase[RL, PP]{
-		kind:           elementDrawPhaseLayoutComputed,
-		layoutID:       layoutID,
-		inspectorID:    phase.inspectorID,
-		availableSpace: availableSpace,
-		requestLayout:  phase.requestLayout,
-	}
+	d.phase.availableSpace = availableSpace
+	d.phase.kind = elementDrawPhaseLayoutComputed
 
 	return window.LayoutBounds(layoutID).Size
 }
@@ -572,7 +563,7 @@ func (d drawableObject[RL, PP]) innerElement() any {
 }
 
 func (d drawableObject[RL, PP]) paint(window *Window, cx *App) {
-	d.Drawable.paint(window, cx)
+	d.Drawable.paintInPlace(window, cx)
 }
 
 // AnyElement is a dynamically typed element that can be used to store any element type. Copying
