@@ -128,6 +128,10 @@ jobs:
         continue-on-error: true
         run: go run ./internal/cmd/doccheck
 
+      - name: wgpu provenance
+        if: runner.os == 'Linux'
+        run: go run ./internal/cmd/wgpuverify -mode offline
+
       - name: govulncheck (advisory)
         if: runner.os == 'Linux'
         continue-on-error: true
