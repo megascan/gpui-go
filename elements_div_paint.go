@@ -25,7 +25,7 @@ func (d *Div) SourceLocation() *SourceLocation {
 // A11yRole returns the div's accessible role; GenericContainer is never reported.
 func (d *Div) A11yRole() (a11y.Role, bool) {
 	ex := d.interactivity.extra
-	if ex == nil {
+	if ex == nil || ex.hidden {
 		return 0, false
 	}
 	role, ok := ex.overrideRole.Get()
@@ -294,6 +294,9 @@ func (i *Interactivity) RequestLayout(globalID *GlobalElementID, inspectorID *In
 		}
 
 		style := i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
+		if ex != nil {
+			ex.hidden = style.Display == DisplayNone || style.Visibility == VisibilityHidden
+		}
 		layoutID := f(style, window, cx)
 		return layoutID, elementState
 	})
@@ -320,40 +323,6 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 	}
 
 	ex := i.extra
-	if ex != nil {
-		if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsInert() && !window.IsPresentationOnly() {
-			window.SetFocusHandle(focusHandle, cx)
-
-			if window.a11y.isActive() {
-				if globalID != nil {
-					nodeID := globalID.accesskitNodeID()
-					window.a11y.setFocusable(nodeID, focusHandle.id)
-					if focusHandle.IsFocused(window) {
-						window.a11y.setFocus(nodeID)
-					}
-				} else if focusHandle.IsFocused(window) {
-					window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
-				}
-			}
-		}
-
-		if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsPresentationOnly() && len(window.revealScrollers) != 0 {
-			window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
-				id:        focusHandle.id,
-				bounds:    bounds,
-				scrollers: slices.Clone(window.revealScrollers),
-			})
-		}
-
-		if ex.reportActiveDescendantFocus && window.a11y.isActive() && !window.IsPresentationOnly() {
-			if globalID != nil {
-				window.a11y.setActiveDescendant(globalID.accesskitNodeID())
-			}
-		}
-		if window.a11y.isActive() && window.a11y.activeElement.hasNode && ex.aria != nil && ex.aria.hasRelations() {
-			window.a11y.nodes.recordPendingRelations(ex.aria.pendingRelations(window.a11y.activeElement.nodeID))
-		}
-	}
 	return window.WithOptionalElementState(globalID, func(state Option[Option[InteractiveElementState]], window *Window) (R, Option[InteractiveElementState]) {
 		elementState := interactiveElementStateOrDefault(state)
 		style := cachedStyle
@@ -362,6 +331,45 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 			defer window.releaseStyleScratch(scratch)
 			*scratch = i.computeStyleInternal(nil, interactiveElementStateRef(&elementState), window, cx)
 			style = scratch
+		}
+
+		hidden := style.Display == DisplayNone || style.Visibility == VisibilityHidden
+		interactive := !window.IsInert() && !hidden
+
+		if interactive && !window.IsPresentationOnly() && ex != nil {
+			if focusHandle, ok := ex.trackedFocusHandle.Get(); ok {
+				window.SetFocusHandle(focusHandle, cx)
+
+				if window.a11y.isActive() {
+					if globalID != nil {
+						nodeID := globalID.accesskitNodeID()
+						window.a11y.setFocusable(nodeID, focusHandle.id)
+						if focusHandle.IsFocused(window) {
+							window.a11y.setFocus(nodeID)
+						}
+					} else if focusHandle.IsFocused(window) {
+						window.a11y.noteFocusWithoutNode(focusHandle.id, "it has no element id")
+					}
+				}
+
+				if len(window.revealScrollers) != 0 {
+					window.nextFrame.focusTargets = append(window.nextFrame.focusTargets, focusTarget{
+						id:        focusHandle.id,
+						bounds:    bounds,
+						scrollers: slices.Clone(window.revealScrollers),
+					})
+				}
+			}
+
+			if ex.reportActiveDescendantFocus && window.a11y.isActive() {
+				if globalID != nil {
+					window.a11y.setActiveDescendant(globalID.accesskitNodeID())
+				}
+			}
+
+			if window.a11y.isActive() && window.a11y.activeElement.hasNode && ex.aria != nil && ex.aria.hasRelations() {
+				window.a11y.nodes.recordPendingRelations(ex.aria.pendingRelations(window.a11y.activeElement.nodeID))
+			}
 		}
 
 		if elementState.IsSome() {
@@ -390,7 +398,7 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 			return window.withElementTransform(style.Transform, bounds, func(window *Window) R {
 				return window.WithContentMask(optionalOverflowMask(style, bounds, window.RemSize()), func(window *Window) R {
 					hitbox := None[Hitbox]()
-					if !window.IsInert() && i.shouldInsertHitbox(style, window, cx) {
+					if interactive && i.shouldInsertHitbox(style, window, cx) {
 						hitboxBehavior := HitboxBehaviorNormal
 						if ex != nil {
 							hitboxBehavior = ex.hitboxBehavior
@@ -412,7 +420,9 @@ func (i *Interactivity) prepaintWithStyle[R any](globalID *GlobalElementID, insp
 					}
 					return window.withElementOpacity(style.Opacity, func(window *Window) R {
 						return window.withElementAntialias(style.Antialias, func(window *Window) R {
-							return f(style, scrollOffset, hitbox, window, cx)
+							return window.withInert(hidden, func(window *Window) R {
+								return f(style, scrollOffset, hitbox, window, cx)
+							})
 						})
 					})
 				})
@@ -581,7 +591,7 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 			if ex != nil {
 				cfg, hasCfg = ex.focusTrapOptions.Get()
 			}
-			optsActive := hasCfg && cfg.active && !window.IsInert() && !window.IsPresentationOnly() && style.Visibility != VisibilityHidden
+			optsActive := hasCfg && cfg.active && !window.IsInert() && !window.IsPresentationOnly() && style.Visibility != VisibilityHidden && style.Display != DisplayNone
 			if optsActive {
 				if es.focusTrap == nil || !es.focusTrap.active {
 					if es.focusTrap == nil {
@@ -619,7 +629,7 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 			}
 		}
 
-		if style.Visibility == VisibilityHidden {
+		if style.Visibility == VisibilityHidden || style.Display == DisplayNone {
 			return struct{}{}, elementState
 		}
 
@@ -1593,6 +1603,24 @@ func (i *Interactivity) writeA11yInfo(node *a11y.Node) {
 		}
 		if count, ok := aria.columnCount.Get(); ok {
 			node.SetColumnCount(count)
+		}
+		if required, ok := aria.required.Get(); ok && required {
+			node.SetRequired()
+		}
+		if invalid, ok := aria.invalid.Get(); ok {
+			node.SetInvalid(invalid)
+		}
+		if current, ok := aria.current.Get(); ok {
+			node.SetAriaCurrent(current)
+		}
+		if busy, ok := aria.busy.Get(); ok && busy {
+			node.SetBusy()
+		}
+		if liveAtomic, ok := aria.liveAtomic.Get(); ok && liveAtomic {
+			node.SetLiveAtomic()
+		}
+		if sort, ok := aria.sortDirection.Get(); ok {
+			node.SetSortDirection(sort)
 		}
 	}
 	if len(ex.clickListeners) != 0 {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/megascan/gpui-go/a11y"
+	"github.com/megascan/gpui-go/a11y/consumer"
 	"github.com/megascan/gpui-go/gpuiutil"
 )
 
@@ -243,6 +244,139 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 	}
 	if _, ok := a.debugTreeJSON(); !ok {
 		t.Fatal("no debug tree captured")
+	}
+}
+
+type a11yHiddenDivView struct {
+	hiddenMode      string
+	parentFocus     FocusHandle
+	childFocus      FocusHandle
+	syntheticCalled int
+	siblingBounds   Bounds[Pixels]
+}
+
+func (v *a11yHiddenDivView) Drop(*App) {
+	v.parentFocus.Release()
+	v.childFocus.Release()
+}
+
+func (v *a11yHiddenDivView) Render(_ *Window, _ *Context[a11yHiddenDivView]) IntoElement {
+	hiddenDiv := NewDiv().
+		ID("hidden-parent").
+		H(Px(50)).
+		Role(a11y.RoleGroup).
+		AriaLabel("hidden-parent").
+		TrackFocus(v.parentFocus).
+		OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}).
+		A11ySyntheticChildren(func(builder *A11ySubtreeBuilder) {
+			v.syntheticCalled++
+			node := a11y.NewNode(a11y.RoleLabel)
+			node.SetLabel("synthetic-hidden")
+			builder.PushChild(builder.SyntheticNodeID("syn"), node)
+		}).
+		Child(
+			NewDiv().
+				ID("hidden-child").
+				H(Px(20)).
+				Role(a11y.RoleButton).
+				AriaLabel("hidden-child").
+				TrackFocus(v.childFocus).
+				OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}),
+		).
+		Child(
+			NewDeferred(
+				NewDiv().
+					ID("hidden-deferred").
+					H(Px(20)).
+					Role(a11y.RoleButton).
+					AriaLabel("hidden-deferred"),
+			),
+		).
+		ChildText("hidden-text")
+
+	switch v.hiddenMode {
+	case "display_none":
+		hiddenDiv = hiddenDiv.Hidden()
+	case "visibility_hidden":
+		hiddenDiv = hiddenDiv.Invisible()
+	}
+
+	sibling := NewDiv().
+		ID("visible-sibling").
+		H(Px(20)).
+		Role(a11y.RoleButton).
+		AriaLabel("visible-sibling").
+		OnBoundsChanged(func(bounds Bounds[Pixels], _ *Window, _ *App) {
+			v.siblingBounds = bounds
+		})
+
+	return NewDiv().Flex().FlexCol().SizeFull().Child(hiddenDiv).Child(sibling)
+}
+
+func TestA11y_HiddenAndInvisibleDivsExcludedFromTreeAndFocus(t *testing.T) {
+	for _, mode := range []string{"display_none", "visibility_hidden"} {
+		t.Run(mode, func(t *testing.T) {
+			cx := TestAppContextSingle()
+			defer cx.Close()
+
+			var view *a11yHiddenDivView
+			winHandle := cx.AddWindow(func(_ *Window, cx *Context[a11yHiddenDivView]) *a11yHiddenDivView {
+				view = &a11yHiddenDivView{
+					hiddenMode:  mode,
+					parentFocus: cx.FocusHandle().WithTabStop(true),
+					childFocus:  cx.FocusHandle().WithTabStop(true),
+				}
+				return view
+			})
+			win := winHandle.AnyWindowHandle
+
+			var tw *TestWindow
+			divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+				tw = window.platformWindow.(*TestWindow)
+				tw.ActivateA11y()
+				window.Focus(view.parentFocus, cx)
+			})
+			divTestDraw(cx, win)
+
+			update, ok := tw.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatal("expected a11y tree update")
+			}
+
+			var labels []string
+			for _, entry := range update.Nodes {
+				if entry.ID == rootNodeID {
+					continue
+				}
+				if label, ok := entry.Node.Label(); ok {
+					labels = append(labels, label)
+				} else {
+					labels = append(labels, entry.Node.Role().String())
+				}
+			}
+			if len(labels) != 1 || labels[0] != "visible-sibling" {
+				t.Fatalf("mode=%s: a11y nodes = %v, want only [visible-sibling]", mode, labels)
+			}
+			if view.syntheticCalled != 0 {
+				t.Fatalf("mode=%s: synthetic children called %d times for hidden div, want 0", mode, view.syntheticCalled)
+			}
+
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				if len(window.a11y.focusIDs) != 0 {
+					t.Fatalf("mode=%s: focusIDs = %v, want empty", mode, window.a11y.focusIDs)
+				}
+				if len(window.a11y.actionListeners) != 0 {
+					t.Fatalf("mode=%s: actionListeners = %v, want empty", mode, window.a11y.actionListeners)
+				}
+			})
+
+			if mode == "visibility_hidden" && view.siblingBounds.Origin.Y < Px(50) {
+				t.Fatalf("visibility_hidden did not preserve layout space: sibling Y = %v, want >= 50", view.siblingBounds.Origin.Y)
+			}
+			if mode == "display_none" && view.siblingBounds.Origin.Y != Px(0) {
+				t.Fatalf("display_none occupied layout space: sibling Y = %v, want 0", view.siblingBounds.Origin.Y)
+			}
+		})
 	}
 }
 
@@ -638,7 +772,6 @@ func TestA11y_ConcurrentCallbacksAndTeardown(t *testing.T) {
 		cx.RunUntilParked()
 	})
 }
-
 func a11yTestFindNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
 	for _, entry := range update.Nodes {
 		if got, ok := entry.Node.Label(); ok && got == label {
@@ -1132,4 +1265,301 @@ func TestA11y_RepairTreeUpdateStripsDanglingRelationIDs(t *testing.T) {
 	if errID, ok := got.ErrorMessage(); ok {
 		t.Fatalf("ErrorMessage = (%v, true), want cleared", errID)
 	}
+}
+
+type a11yTestRenderView struct {
+	render func(window *Window, cx *Context[a11yTestRenderView]) IntoElement
+}
+
+func (v *a11yTestRenderView) Render(window *Window, cx *Context[a11yTestRenderView]) IntoElement {
+	return v.render(window, cx)
+}
+
+func a11yTestFindByAuthorID(t *testing.T, update a11y.TreeUpdate, authorID string) (a11y.NodeID, a11y.Node) {
+	t.Helper()
+	for _, entry := range update.Nodes {
+		if id, ok := entry.Node.AuthorID(); ok && id == authorID {
+			return entry.ID, entry.Node
+		}
+	}
+	t.Fatalf("a11y node with author id %q not found in tree update", authorID)
+	return 0, a11y.Node{}
+}
+
+func TestA11y_DivAriaStatesAndEnums(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("all-on").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("all-on").
+								AriaRequired(true).
+								AriaInvalid(a11y.InvalidTrue).
+								AriaCurrent(a11y.AriaCurrentPage).
+								AriaBusy(true).
+								AriaLiveAtomic(true).
+								AriaSort(a11y.SortDirectionAscending),
+						).
+						Child(
+							NewDiv().
+								ID("all-off").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("all-off").
+								AriaRequired(false).
+								AriaBusy(false).
+								AriaLiveAtomic(false),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		_, onNode := a11yTestFindByAuthorID(t, update, "all-on")
+		if !onNode.IsRequired() {
+			t.Fatal("expected IsRequired() == true")
+		}
+		if invalid, ok := onNode.Invalid(); !ok || invalid != a11y.InvalidTrue {
+			t.Fatalf("Invalid() = %v (%v), want InvalidTrue", invalid, ok)
+		}
+		if current, ok := onNode.AriaCurrent(); !ok || current != a11y.AriaCurrentPage {
+			t.Fatalf("AriaCurrent() = %v (%v), want AriaCurrentPage", current, ok)
+		}
+		if !onNode.IsBusy() {
+			t.Fatal("expected IsBusy() == true")
+		}
+		if !onNode.IsLiveAtomic() {
+			t.Fatal("expected IsLiveAtomic() == true")
+		}
+		if sort, ok := onNode.SortDirection(); !ok || sort != a11y.SortDirectionAscending {
+			t.Fatalf("SortDirection() = %v (%v), want SortDirectionAscending", sort, ok)
+		}
+
+		_, offNode := a11yTestFindByAuthorID(t, update, "all-off")
+		if offNode.IsRequired() {
+			t.Fatal("AriaRequired(false) should not set Required flag")
+		}
+		if offNode.IsBusy() {
+			t.Fatal("AriaBusy(false) should not set Busy flag")
+		}
+		if offNode.IsLiveAtomic() {
+			t.Fatal("AriaLiveAtomic(false) should not set LiveAtomic flag")
+		}
+	})
+}
+
+func TestA11y_DivAriaRelationshipsForwardAndBackward(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("label-before").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-label").
+								AriaValue("Email address"),
+						).
+						Child(
+							NewDiv().
+								ID("hint-before").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-hint").
+								AriaValue("Use your work email"),
+						).
+						Child(
+							NewDiv().
+								ID("email-input").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("email-input").
+								AriaRequired(true).
+								AriaInvalid(a11y.InvalidTrue).
+								AriaLabelledBy("email-label", "email-suffix").
+								AriaDescribedBy("email-hint", "email-more-hint").
+								AriaControls("email-suggestions", "email-preview").
+								AriaErrorMessage("email-error"),
+						).
+						Child(
+							NewDiv().
+								ID("label-after").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-suffix").
+								AriaValue("(required)"),
+						).
+						Child(
+							NewDiv().
+								ID("hint-after").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-more-hint").
+								AriaValue("Example: ada@example.com"),
+						).
+						Child(
+							NewDiv().
+								ID("panel-after-1").
+								Role(a11y.RoleListBox).
+								AccessibilityID("email-suggestions"),
+						).
+						Child(
+							NewDiv().
+								ID("panel-after-2").
+								Role(a11y.RoleGroup).
+								AccessibilityID("email-preview"),
+						).
+						Child(
+							NewDiv().
+								ID("error-after").
+								Role(a11y.RoleAlert).
+								AccessibilityID("email-error").
+								AriaLabel("Enter a valid email address"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		labelBeforeID, _ := a11yTestFindByAuthorID(t, update, "email-label")
+		labelAfterID, _ := a11yTestFindByAuthorID(t, update, "email-suffix")
+		hintBeforeID, _ := a11yTestFindByAuthorID(t, update, "email-hint")
+		hintAfterID, _ := a11yTestFindByAuthorID(t, update, "email-more-hint")
+		panel1ID, _ := a11yTestFindByAuthorID(t, update, "email-suggestions")
+		panel2ID, _ := a11yTestFindByAuthorID(t, update, "email-preview")
+		errorID, _ := a11yTestFindByAuthorID(t, update, "email-error")
+		inputID, inputNode := a11yTestFindByAuthorID(t, update, "email-input")
+
+		wantLabelledBy := []a11y.NodeID{labelBeforeID, labelAfterID}
+		if got := inputNode.LabelledBy(); !slices.Equal(got, wantLabelledBy) {
+			t.Fatalf("LabelledBy() = %v, want %v", got, wantLabelledBy)
+		}
+		wantDescribedBy := []a11y.NodeID{hintBeforeID, hintAfterID}
+		if got := inputNode.DescribedBy(); !slices.Equal(got, wantDescribedBy) {
+			t.Fatalf("DescribedBy() = %v, want %v", got, wantDescribedBy)
+		}
+		wantControls := []a11y.NodeID{panel1ID, panel2ID}
+		if got := inputNode.Controls(); !slices.Equal(got, wantControls) {
+			t.Fatalf("Controls() = %v, want %v", got, wantControls)
+		}
+		if got, ok := inputNode.ErrorMessage(); !ok || got != errorID {
+			t.Fatalf("ErrorMessage() = %v (%v), want %v", got, ok, errorID)
+		}
+
+		tree := consumer.NewTree(update, true)
+		consumerNode, ok := tree.State().NodeByTreeLocalID(inputID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("input node missing from consumer tree")
+		}
+		if label, ok := consumerNode.Label(); !ok || label != "Email address (required)" {
+			t.Fatalf("consumer Label() = %q (%v), want %q", label, ok, "Email address (required)")
+		}
+	})
+}
+
+func TestA11y_DivAriaUnresolvedRelationshipsAndConsumer(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("known-label").
+								Role(a11y.RoleLabel).
+								AccessibilityID("known-label").
+								AriaValue("Username"),
+						).
+						Child(
+							NewDiv().
+								ID("field").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("field").
+								AriaLabelledBy("known-label", "missing-label").
+								AriaDescribedBy("missing-desc").
+								AriaControls("missing-panel").
+								AriaErrorMessage("missing-error"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		knownLabelID, _ := a11yTestFindByAuthorID(t, update, "known-label")
+		fieldID, fieldNode := a11yTestFindByAuthorID(t, update, "field")
+
+		if got := fieldNode.LabelledBy(); !slices.Equal(got, []a11y.NodeID{knownLabelID}) {
+			t.Fatalf("LabelledBy() = %v, want [%v]", got, knownLabelID)
+		}
+		if got := fieldNode.DescribedBy(); len(got) != 0 {
+			t.Fatalf("DescribedBy() = %v, want empty", got)
+		}
+		if got := fieldNode.Controls(); len(got) != 0 {
+			t.Fatalf("Controls() = %v, want empty", got)
+		}
+		if got, ok := fieldNode.ErrorMessage(); ok {
+			t.Fatalf("ErrorMessage() = %v, want absent", got)
+		}
+
+		tree := consumer.NewTree(update, true)
+		consumerNode, ok := tree.State().NodeByTreeLocalID(fieldID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("field node missing from consumer tree")
+		}
+		if label, ok := consumerNode.Label(); !ok || label != "Username" {
+			t.Fatalf("consumer Label() = %q (%v), want %q", label, ok, "Username")
+		}
+	})
+}
+
+func TestA11y_InactiveSkipsRelationResolution(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("dup-1").
+								Role(a11y.RoleLabel).
+								AccessibilityID("same-id"),
+						).
+						Child(
+							NewDiv().
+								ID("dup-2").
+								Role(a11y.RoleLabel).
+								AccessibilityID("same-id").
+								AriaLabelledBy("same-id"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if _, ok := cx.LastA11yTreeUpdate(); ok {
+			t.Fatal("expected no a11y tree update while inactive")
+		}
+	})
 }
