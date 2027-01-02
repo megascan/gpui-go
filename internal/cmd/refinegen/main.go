@@ -71,6 +71,12 @@ type options struct {
 	debug     bool
 	partialEq bool
 	serialize bool
+	defaultFn string
+}
+
+type defaultFunc struct {
+	name       string
+	typeParams int
 }
 
 type field struct {
@@ -86,6 +92,7 @@ type gen struct {
 	file     *ast.File
 	imports  map[string]string
 	used     map[string]bool
+	defaults map[string]defaultFunc
 	optQual  string
 	b        bytes.Buffer
 	needsRef bool
@@ -98,7 +105,13 @@ func Generate(filename string, src []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &gen{fset: fset, file: file, imports: map[string]string{}, used: map[string]bool{}}
+	g := &gen{
+		fset:     fset,
+		file:     file,
+		imports:  map[string]string{},
+		used:     map[string]bool{},
+		defaults: collectDefaults(file),
+	}
 	for _, imp := range file.Imports {
 		p, _ := strconv.Unquote(imp.Path.Value)
 		name := p[strings.LastIndexByte(p, '/')+1:]
@@ -164,6 +177,10 @@ func findDirective(cg *ast.CommentGroup) ([]string, bool) {
 func parseOptions(args []string) options {
 	var o options
 	for _, a := range args {
+		if fn, ok := strings.CutPrefix(a, "Default="); ok && fn != "" {
+			o.defaultFn = fn
+			continue
+		}
 		switch a {
 		case "Debug":
 			o.debug = true
@@ -174,6 +191,48 @@ func parseOptions(args []string) options {
 		}
 	}
 	return o
+}
+
+func collectDefaults(file *ast.File) map[string]defaultFunc {
+	defaults := map[string]defaultFunc{}
+	for _, decl := range file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Recv != nil {
+			continue
+		}
+		typeName, ok := strings.CutPrefix(fd.Name.Name, "Default")
+		if !ok || typeName == "" {
+			continue
+		}
+		if fd.Type.Params != nil && len(fd.Type.Params.List) > 0 {
+			continue
+		}
+		if fd.Type.Results == nil || len(fd.Type.Results.List) != 1 || len(fd.Type.Results.List[0].Names) > 1 {
+			continue
+		}
+		base, args := splitGeneric(fd.Type.Results.List[0].Type)
+		id, ok := base.(*ast.Ident)
+		if !ok || id.Name != typeName {
+			continue
+		}
+		tparams := typeParamCount(fd.Type.TypeParams)
+		if len(args) != tparams {
+			continue
+		}
+		defaults[typeName] = defaultFunc{name: fd.Name.Name, typeParams: tparams}
+	}
+	return defaults
+}
+
+func typeParamCount(fl *ast.FieldList) int {
+	if fl == nil {
+		return 0
+	}
+	n := 0
+	for _, f := range fl.List {
+		n += len(f.Names)
+	}
+	return n
 }
 
 func (g *gen) expr(e ast.Expr) string {
@@ -468,28 +527,43 @@ func (g *gen) emitStruct(ts *ast.TypeSpec, st *ast.StructType, opt options) erro
 	}
 	g.p("\treturn %s\n}\n", strings.Join(conds, " &&\n\t\t"))
 
-	g.p("// %sFromRefinement converts a refinement into %s, using zero values for unset fields.", ident, ident)
-	g.p("func %sFromRefinement%s(value %s) %s {", ident, tparams, ref, self)
-	g.p("\treturn %s{", self)
-	for _, f := range fields {
-		switch {
-		case f.refineable:
-			if base, _ := splitGeneric(f.typ); strings.HasSuffix(baseIdent(base), "Refinement") {
-				g.p("\t\t%s: value.%s,", f.name, f.name)
-			} else {
-				fn, err := g.nestedName(base, "FromRefinement", false)
-				if err != nil {
-					return err
-				}
-				g.p("\t\t%s: %s(value.%s),", f.name, fn, f.name)
-			}
-		case f.optional:
-			g.p("\t\t%s: value.%s,", f.name, f.name)
-		default:
-			g.p("\t\t%s: value.%s.UnwrapOrDefault(),", f.name, f.name)
+	defaultFn := opt.defaultFn
+	if defaultFn == "" {
+		if df, ok := g.defaults[ident]; ok && df.typeParams == typeParamCount(ts.TypeParams) {
+			defaultFn = df.name
 		}
+	} else if pkg, _, ok := strings.Cut(defaultFn, "."); ok {
+		g.used[pkg] = true
 	}
-	g.p("\t}\n}\n")
+	if defaultFn != "" {
+		g.p("// %sFromRefinement converts a refinement into %s, using %s() for unset fields.", ident, ident, defaultFn)
+		g.p("func %sFromRefinement%s(value %s) %s {", ident, tparams, ref, self)
+		g.p("\treturn %s%s().Refined(value)", defaultFn, targs)
+		g.p("}\n")
+	} else {
+		g.p("// %sFromRefinement converts a refinement into %s, using zero values for unset fields.", ident, ident)
+		g.p("func %sFromRefinement%s(value %s) %s {", ident, tparams, ref, self)
+		g.p("\treturn %s{", self)
+		for _, f := range fields {
+			switch {
+			case f.refineable:
+				if base, _ := splitGeneric(f.typ); strings.HasSuffix(baseIdent(base), "Refinement") {
+					g.p("\t\t%s: value.%s,", f.name, f.name)
+				} else {
+					fn, err := g.nestedName(base, "FromRefinement", false)
+					if err != nil {
+						return err
+					}
+					g.p("\t\t%s: %s(value.%s),", f.name, fn, f.name)
+				}
+			case f.optional:
+				g.p("\t\t%s: value.%s,", f.name, f.name)
+			default:
+				g.p("\t\t%s: value.%s.UnwrapOrDefault(),", f.name, f.name)
+			}
+		}
+		g.p("\t}\n}\n")
+	}
 
 	g.p("// IsSome reports whether any field of r is set.")
 	g.p("func (r %s) IsSome() bool {", ref)
