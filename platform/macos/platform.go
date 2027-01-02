@@ -124,6 +124,7 @@ type macPlatformState struct {
 	willOpenMenu                   func()
 	menuActions                    []gpui.Action
 	openURLs                       func(urls []string)
+	allowedURLSchemes              []string
 	finishLaunching                func()
 	dockMenu                       *objc.Retained
 	menus                          gpuiutil.Option[[]gpui.OwnedMenu]
@@ -690,7 +691,7 @@ func (p *MacPlatform) SetWindowAppearance(appearance gpui.Option[gpui.WindowAppe
 
 // OpenURL opens url with the default application.
 func (p *MacPlatform) OpenURL(url string) {
-	validated, err := urlcheck.ValidateOpenURL(url)
+	validated, err := urlcheck.ValidateOpenURL(url, p.state.allowedURLSchemes...)
 	if err != nil {
 		slog.Error(fmt.Errorf("OpenURL: %w", err).Error())
 		return
@@ -703,6 +704,11 @@ func (p *MacPlatform) OpenURL(url string) {
 		return
 	}
 	_ = objc.Send[bool](sharedWorkspace(), objc.Sel("openURL:"), nsURL)
+}
+
+// SetAllowedURLSchemes replaces the custom URL schemes allowed by OpenURL.
+func (p *MacPlatform) SetAllowedURLSchemes(schemes []string) {
+	p.state.allowedURLSchemes = urlcheck.NormalizeAllowedSchemes(schemes)
 }
 
 func sharedWorkspace() objc.ID {

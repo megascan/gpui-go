@@ -74,6 +74,70 @@ func TestValidateOpenURL_Rejected(t *testing.T) {
 	}
 }
 
+func TestNormalizeAllowedSchemes(t *testing.T) {
+	input := []string{
+		" ZED ",
+		"\tMy-App.1+dev\n",
+		"zed",
+		"slack",
+		"",
+		"   ",
+		"1invalid",
+		"+leading",
+		"-leading",
+		".leading",
+		"has space",
+		"zed:",
+		"zed://",
+		"bad\x00scheme",
+		"file",
+		"FILE",
+		" javascript ",
+		"Data",
+		"VBScript",
+		"SMB",
+		"non-ascii-\u00e9",
+	}
+	got := NormalizeAllowedSchemes(input)
+	want := []string{"zed", "my-app.1+dev", "slack"}
+	if len(got) != len(want) {
+		t.Fatalf("NormalizeAllowedSchemes = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("NormalizeAllowedSchemes[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	input[0] = "mutated"
+	if got[0] != "zed" {
+		t.Fatalf("NormalizeAllowedSchemes aliased input slice: got[0] = %q", got[0])
+	}
+
+	if empty := NormalizeAllowedSchemes([]string{"", "file", "javascript", "1bad"}); empty != nil {
+		t.Fatalf("NormalizeAllowedSchemes(all invalid) = %q, want nil", empty)
+	}
+}
+
+func TestValidateOpenURL_ExtraSchemesRejectsReservedAndInvalid(t *testing.T) {
+	extra := []string{"file", "FILE", "javascript", "data", "vbscript", "smb", "1bad", "zed:", " ZED "}
+	for _, raw := range []string{
+		"file:///etc/passwd",
+		"javascript:alert(1)",
+		"data:text/html,<script>alert(1)</script>",
+		"vbscript:msgbox(1)",
+		"smb://127.0.0.1/share",
+	} {
+		if got, err := ValidateOpenURL(raw, extra...); err == nil {
+			t.Errorf("ValidateOpenURL(%q, %v) = %q, want error", raw, extra, got)
+		}
+	}
+	got, err := ValidateOpenURL("zed://file/tmp/a", extra...)
+	if err != nil || got != "zed://file/tmp/a" {
+		t.Fatalf("ValidateOpenURL(zed://file/tmp/a) = %q, %v; want zed://file/tmp/a", got, err)
+	}
+}
+
 func TestFilterMailtoQuery(t *testing.T) {
 	got := FilterMailtoQuery("to=a@example.com&attach=%2Fetc%2Fshadow&Subject=hi&ATTACHMENT=x&%61ttach=y&%ZZ=bad&body=b&cc=c&bcc=d&in-reply-to=z")
 	want := "to=a@example.com&Subject=hi&body=b&cc=c&bcc=d"

@@ -13,6 +13,7 @@ import (
 
 var (
 	defaultOpenURLSchemes = []string{"http", "https", "mailto"}
+	reservedUnsafeSchemes = []string{"file", "javascript", "data", "vbscript", "smb"}
 	mailtoAllowedFields   = []string{"to", "cc", "bcc", "subject", "body"}
 )
 
@@ -26,12 +27,55 @@ func hasControlByte(s string) bool {
 	return false
 }
 
+func isValidScheme(scheme string) bool {
+	if scheme == "" {
+		return false
+	}
+	if scheme[0] < 'a' || scheme[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(scheme); i++ {
+		b := scheme[i]
+		if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func normalizeScheme(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if !isValidScheme(s) || slices.Contains(reservedUnsafeSchemes, s) {
+		return "", false
+	}
+	return s, true
+}
+
+// NormalizeAllowedSchemes trims whitespace, lowercases scheme names, validates RFC 3986 scheme
+// syntax, rejects reserved unsafe schemes (file, javascript, data, vbscript, smb), deduplicates
+// entries, and returns a defensive copy.
+func NormalizeAllowedSchemes(schemes []string) []string {
+	var normalized []string
+	for _, raw := range schemes {
+		s, ok := normalizeScheme(raw)
+		if !ok || slices.Contains(normalized, s) {
+			continue
+		}
+		normalized = append(normalized, s)
+	}
+	return normalized
+}
+
 func isAllowedScheme(scheme string, extraSchemes []string) bool {
 	if slices.Contains(defaultOpenURLSchemes, scheme) {
 		return true
 	}
+	if slices.Contains(reservedUnsafeSchemes, scheme) {
+		return false
+	}
 	for _, extra := range extraSchemes {
-		if extra != "" && strings.ToLower(extra) == scheme {
+		if normalized, ok := normalizeScheme(extra); ok && normalized == scheme {
 			return true
 		}
 	}
