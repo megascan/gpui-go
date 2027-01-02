@@ -15,6 +15,8 @@ GPUI's accessibility tree follows [AccessKit]'s model. Contributors working on a
 - `a11y/atspi`: Linux AT-SPI D-Bus adapter (`a11y/atspi/bus`).
 - `a11y/macos`: macOS NSAccessibility adapter.
 - `a11y/windows`: Windows UI Automation adapter.
+- `a11y/ios`: iOS UIAccessibility adapter (`UIAccessibilityElement` proxies).
+- `platform/web/a11y.go`: browser semantic DOM / ARIA overlay bridge built on `a11y/consumer`.
 
 Platform adapter status:
 
@@ -24,8 +26,8 @@ Platform adapter status:
 | Linux (Wayland) | AT-SPI (`a11y/atspi`) | `platform/linux/wayland/a11y.go` |
 | macOS | NSAccessibility (`a11y/macos`) | `platform/macos/a11y.go` |
 | Windows | UI Automation (`a11y/windows`) | `platform/windows/a11y.go` |
-| Web (`platform/web/`) | None yet | — |
-| iOS (`platform/ios/`) | None yet | — |
+| Web (`GOOS=js`) | Semantic DOM / ARIA overlay (`a11y/consumer`) | `platform/web/a11y.go` |
+| iOS | UIAccessibility (`a11y/ios`) | `platform/ios/a11y.go` |
 
 See [the platforms guide](guide/platforms.md) for OS setup and build details. The rest of this guide calls programmatic accessibility simply "accessibility".
 
