@@ -140,12 +140,17 @@ func (r *Runnable) Run() bool {
 	h := r.take()
 	h.mu.Lock()
 	if h.state&stateClosed != 0 {
-		h.state &^= stateScheduled
+		h.state = h.state&^stateScheduled | stateRunning
 		h.schedule = nil
-		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			h.state &^= stateRunning
+			aw := h.takeAwaiterLocked()
+			h.mu.Unlock()
+			wakeAwaiter(aw)
+		}()
 		h.impl.dropFuture()
-		wakeAwaiter(aw)
 		return false
 	}
 	h.state = h.state&^stateScheduled | stateRunning
@@ -157,12 +162,17 @@ func (r *Runnable) Run() bool {
 			return
 		}
 		h.mu.Lock()
-		h.state = h.state&^(stateRunning|stateScheduled) | stateClosed
+		h.state = h.state&^stateScheduled | stateClosed
 		h.schedule = nil
-		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			h.state &^= stateRunning
+			aw := h.takeAwaiterLocked()
+			h.mu.Unlock()
+			wakeAwaiter(aw)
+		}()
 		h.impl.dropFuture()
-		wakeAwaiter(aw)
 	}()
 	ready := h.impl.poll(h.cx)
 	panicking = false
@@ -184,12 +194,17 @@ func (r *Runnable) Run() bool {
 		return false
 	}
 	if h.state&stateClosed != 0 {
-		h.state &^= stateRunning | stateScheduled
+		h.state &^= stateScheduled
 		h.schedule = nil
-		aw := h.takeAwaiterLocked()
 		h.mu.Unlock()
+		defer func() {
+			h.mu.Lock()
+			h.state &^= stateRunning
+			aw := h.takeAwaiterLocked()
+			h.mu.Unlock()
+			wakeAwaiter(aw)
+		}()
 		h.impl.dropFuture()
-		wakeAwaiter(aw)
 		return false
 	}
 	if h.state&stateScheduled != 0 {

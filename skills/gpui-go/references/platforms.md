@@ -18,7 +18,7 @@
 
 ## Toolchain and module
 
-- Go 1.27.3 or newer, because the port relies on generic methods on concrete types.
+- Go 1.27.5 or newer, because the port relies on generic methods on concrete types.
 - No version tags are published. Use `require github.com/megascan/gpui-go v0.0.0` plus a `replace` pointing at a checkout. Copy the checkout's `go.sum` and `require` blocks (including the indirect ones such as `oliverbestmann/webgpu/libs-linux`), or run `go mod tidy` in your own module.
 - `examples/internal/support` and everything under `internal/` can't be imported from another module. The exception is `go run github.com/megascan/gpui-go/internal/cmd/actiongen`, which works from an external module.
 - Build checks for other OSes, run from Linux:

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 	"weak"
 
 	"github.com/megascan/gpui-go/a11y"
@@ -714,16 +715,114 @@ func TestDiv_AccessibilityIDBuilderWritesAuthorID(t *testing.T) {
 	}
 }
 
+type ariaDescribedByHost struct {
+	showSecond bool
+}
+
+func (h *ariaDescribedByHost) Render(_ *Window, _ *Context[ariaDescribedByHost]) IntoElement {
+	root := NewDiv().
+		SizeFull().
+		Child(
+			NewDiv().
+				ID("trigger").
+				Role(a11y.RoleButton).
+				AccessibilityID("trigger-id").
+				AriaLabel("Action").
+				AriaDescribedBy("desc-1", "desc-2", "missing-id", "desc-1", "trigger-id"),
+		).
+		Child(
+			NewDiv().
+				ID("desc-one").
+				Role(a11y.RoleLabel).
+				AccessibilityID("desc-1").
+				AriaLabel("First description"),
+		)
+	if h.showSecond {
+		root = root.Child(
+			NewDiv().
+				ID("desc-two").
+				Role(a11y.RoleLabel).
+				AccessibilityID("desc-2").
+				AriaLabel("Second description"),
+		)
+	}
+	return root
+}
+
+func TestDiv_AriaDescribedByResolution(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[ariaDescribedByHost]) *ariaDescribedByHost {
+			return &ariaDescribedByHost{showSecond: true}
+		})
+		defer view.Release()
+		cx.ActivateA11y()
+		cx.RunUntilParked()
+
+		findByAuthorID := func(update a11y.TreeUpdate, authorID string) (a11y.NodeID, a11y.Node, bool) {
+			for _, entry := range update.Nodes {
+				if got, ok := entry.Node.AuthorID(); ok && got == authorID {
+					return entry.ID, entry.Node, true
+				}
+			}
+			return 0, a11y.Node{}, false
+		}
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		_, triggerNode, ok := findByAuthorID(update, "trigger-id")
+		if !ok {
+			t.Fatal("missing trigger node")
+		}
+		desc1ID, _, ok := findByAuthorID(update, "desc-1")
+		if !ok {
+			t.Fatal("missing desc-1 node")
+		}
+		desc2ID, _, ok := findByAuthorID(update, "desc-2")
+		if !ok {
+			t.Fatal("missing desc-2 node")
+		}
+		want := []a11y.NodeID{desc1ID, desc2ID}
+		if got := triggerNode.DescribedBy(); !slices.Equal(got, want) {
+			t.Fatalf("DescribedBy = %v, want %v", got, want)
+		}
+
+		cx.Update(func(_ *Window, cx *App) {
+			view.Update(cx, func(h *ariaDescribedByHost, cx *Context[ariaDescribedByHost]) {
+				h.showSecond = false
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		update, _ = cx.LastA11yTreeUpdate()
+		_, triggerNode, ok = findByAuthorID(update, "trigger-id")
+		if !ok {
+			t.Fatal("missing trigger node after hiding desc-2")
+		}
+		desc1ID, _, ok = findByAuthorID(update, "desc-1")
+		if !ok {
+			t.Fatal("missing desc-1 node after hiding desc-2")
+		}
+		want = []a11y.NodeID{desc1ID}
+		if got := triggerNode.DescribedBy(); !slices.Equal(got, want) {
+			t.Fatalf("DescribedBy after hiding desc-2 = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestDiv_WriteA11yInfoStringAndNumericProperties(t *testing.T) {
 	var interactivity Interactivity
-	interactivity.aria.authorID = Some(SharedString("settings.buffer-font-size"))
-	interactivity.aria.label = Some(SharedString("Buffer Font Size"))
-	interactivity.aria.value = Some(SharedString("15"))
-	interactivity.aria.placeholder = Some(SharedString("Search"))
-	interactivity.aria.numericValue = Some(15.0)
-	interactivity.aria.minNumericValue = Some(6.0)
-	interactivity.aria.maxNumericValue = Some(72.0)
-	interactivity.aria.numericValueStep = Some(1.0)
+	aria := interactivity.ensureAria()
+	aria.authorID = Some(SharedString("settings.buffer-font-size"))
+	aria.label = Some(SharedString("Buffer Font Size"))
+	aria.value = Some(SharedString("15"))
+	aria.placeholder = Some(SharedString("Search"))
+	aria.numericValue = Some(15.0)
+	aria.minNumericValue = Some(6.0)
+	aria.maxNumericValue = Some(72.0)
+	aria.numericValueStep = Some(1.0)
 
 	node := a11y.NewNode(a11y.RoleSpinButton)
 	interactivity.writeA11yInfo(&node)
@@ -1206,5 +1305,35 @@ func TestKeystroke_ShiftF10AndMenuParse(t *testing.T) {
 		if source == "menu" && k.Key != "menu" {
 			t.Fatalf("menu = %+v", k)
 		}
+	}
+}
+
+func TestDiv_InteractivityStructSizeAndLazyExtra(t *testing.T) {
+	divSize := unsafe.Sizeof(Div{})
+	interactivitySize := unsafe.Sizeof(Interactivity{})
+	t.Logf("unsafe.Sizeof(Div{}) = %d, unsafe.Sizeof(Interactivity{}) = %d", divSize, interactivitySize)
+	if divSize >= 1350 {
+		t.Fatalf("unsafe.Sizeof(Div{}) = %d, want < 1350", divSize)
+	}
+	if interactivitySize >= 1250 {
+		t.Fatalf("unsafe.Sizeof(Interactivity{}) = %d, want < 1250", interactivitySize)
+	}
+
+	plain := NewDiv().Flex().Bg(Red())
+	if plain.interactivity.extra != nil {
+		t.Fatal("non-interactive Div allocated interactivity extra")
+	}
+
+	plain.OnMouseDown(MouseButtonLeft, func(*MouseDownEvent, *Window, *App) {})
+	if plain.interactivity.extra == nil {
+		t.Fatal("interactive setter did not allocate interactivity extra")
+	}
+	if plain.interactivity.extra.aria != nil {
+		t.Fatal("non-aria setter allocated ariaProperties")
+	}
+
+	withAria := NewDiv().ID("aria-test").AriaLabel("label")
+	if withAria.Interactivity().extra == nil || withAria.Interactivity().extra.aria == nil {
+		t.Fatal("AriaLabel did not allocate extra.aria")
 	}
 }

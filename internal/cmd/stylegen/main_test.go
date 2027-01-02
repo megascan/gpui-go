@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -112,6 +113,9 @@ func TestStylegen_MethodsMatchTSV(t *testing.T) {
 }
 
 func TestStylegen_TypeChecksAgainstContract(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skipf("skipping: go toolchain not found on PATH: %v", err)
+	}
 	src, err := Generate("gpui", nil)
 	if err != nil {
 		t.Fatal(err)
