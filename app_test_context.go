@@ -255,12 +255,14 @@ func testAppContextBuildWithPlatform(dispatcher *TestDispatcher, fnName Option[s
 	app := newApp(platform, assetSource, httpClient)
 	lock := app.BorrowMut()
 	lock.mode = gpuiModeTest()
+	bgExecutor := lock.bgExecutor
+	fgExecutor := lock.foregroundExecutor
 	lock.Release()
 
 	return &TestAppContext{
 		app:          app,
-		bgExecutor:   backgroundExecutor,
-		fgExecutor:   foregroundExecutor,
+		bgExecutor:   bgExecutor,
+		fgExecutor:   fgExecutor,
 		dispatcher:   dispatcher,
 		testPlatform: platform,
 		textSystem:   textSystem,

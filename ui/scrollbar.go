@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	defaultScrollbarMinThumb  = gpui.Pixels(24)
-	defaultScrollbarThickness = gpui.Pixels(10)
+	defaultScrollbarMinThumb     = gpui.Pixels(24)
+	defaultScrollbarThickness    = gpui.Pixels(10)
+	defaultScrollbarMinHitTarget = gpui.Pixels(24)
 )
 
 // Scrollable abstracts a scrollable container driven by a Scrollbar.
@@ -193,7 +194,8 @@ type ScrollbarState struct {
 
 // ScrollbarStyle configures how Scrollbar draws its container, track, and thumb.
 type ScrollbarStyle struct {
-	// Thickness is the cross-axis size (width for vertical, height for horizontal); defaults to 10px.
+	// Thickness is the visual cross-axis size (width for vertical, height for horizontal);
+	// defaults to 10px and is centered inside a minimum 24px interactive hit target.
 	Thickness gpui.Pixels
 	// Container styles the scrollbar root element after its interaction and ARIA setup.
 	Container func(*gpui.Stateful[*gpui.Div], ScrollbarState) *gpui.Stateful[*gpui.Div]
@@ -229,6 +231,8 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 	if thickness <= 0 {
 		thickness = defaultScrollbarThickness
 	}
+	hitThickness := max(thickness, defaultScrollbarMinHitTarget)
+	crossInset := (hitThickness - thickness) / 2
 	autoHide := opts.AutoHide.UnwrapOr(true)
 	axis := opts.Axis
 
@@ -266,9 +270,9 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		Relative().
 		FlexNone()
 	if axis == gpui.AxisVertical {
-		root = root.W(thickness).HFull()
+		root = root.W(hitThickness).HFull()
 	} else {
-		root = root.H(thickness).WFull()
+		root = root.H(hitThickness).WFull()
 	}
 	if opts.AriaLabel != "" {
 		root = root.AriaLabel(gpui.SharedString(opts.AriaLabel))
@@ -378,7 +382,13 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 			trackEl = defaultScrollbarTrack(thickness)
 		}
 		if trackEl != nil {
-			root = root.Child(gpui.NewDiv().Absolute().Inset0().Child(trackEl))
+			var trackBox *gpui.Div
+			if axis == gpui.AxisVertical {
+				trackBox = gpui.NewDiv().Absolute().Top(gpui.Px(0)).Bottom(gpui.Px(0)).Left(crossInset).W(thickness)
+			} else {
+				trackBox = gpui.NewDiv().Absolute().Left(gpui.Px(0)).Right(gpui.Px(0)).Top(crossInset).H(thickness)
+			}
+			root = root.Child(trackBox.Child(trackEl))
 		}
 	}
 
@@ -392,9 +402,9 @@ func Scrollbar(h ScrollbarHandle, opts ScrollbarOptions, _ *gpui.Window, _ *gpui
 		if thumbEl != nil {
 			var box *gpui.Div
 			if axis == gpui.AxisVertical {
-				box = gpui.NewDiv().Absolute().Left(gpui.Px(0)).Right(gpui.Px(0)).Top(thumbStart).H(thumbLen)
+				box = gpui.NewDiv().Absolute().Left(crossInset).W(thickness).Top(thumbStart).H(thumbLen)
 			} else {
-				box = gpui.NewDiv().Absolute().Top(gpui.Px(0)).Bottom(gpui.Px(0)).Left(thumbStart).W(thumbLen)
+				box = gpui.NewDiv().Absolute().Top(crossInset).H(thickness).Left(thumbStart).W(thumbLen)
 			}
 			root = root.Child(box.Child(thumbEl))
 		}
@@ -459,9 +469,9 @@ func defaultScrollbarTrack(thickness gpui.Pixels) gpui.IntoElement {
 }
 
 func defaultScrollbarThumb(state ScrollbarState, thickness gpui.Pixels) gpui.IntoElement {
-	a := float32(0.32)
+	bg := gpui.Rgb(0x767e8c)
 	if state.Dragging {
-		a = 0.56
+		bg = gpui.Rgb(0x8891a0)
 	}
-	return gpui.NewDiv().SizeFull().Rounded(thickness / 2).Bg(gpui.Rgba{R: 0.85, G: 0.88, B: 0.94, A: a})
+	return gpui.NewDiv().SizeFull().Rounded(thickness / 2).Bg(bg)
 }

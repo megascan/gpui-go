@@ -118,7 +118,7 @@ Fix: check the weak handle's error and stop. The table in [Async work and tasks]
 
 ### The web build needs two extra steps
 
-`Run` returns on `GOOS=js`, so end `main` with `select {}`. The browser has no system fonts: load fonts with `cx.TextSystem().AddFonts(...)` before rendering text. See [Platforms](platforms.md#web-goosjs).
+`Application.Run` blocks on `GOOS=js`; if you use `Application.RunEmbedded` instead, it returns immediately so end `main` with `select {}`. The browser has no system fonts: load fonts with `cx.TextSystem().AddFonts(...)` before rendering text. See [Platforms](platforms.md#web-goosjs).
 
 ### SVGs and asset images render nothing
 

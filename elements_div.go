@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"reflect"
+	"slices"
 	"strconv"
 	"time"
 
@@ -530,6 +531,41 @@ func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.aria.readOnly = Some(readOnly)
 }
 
+// HasAriaDescription reports whether an accessible description has been set.
+func (i *Interactivity) HasAriaDescription() bool {
+	return i.aria.description.IsSome()
+}
+
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
+	i.aria.describedBy = slices.Clone(ids)
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (i *Interactivity) AriaLabelledBy(ids ...SharedString) {
+	i.aria.labelledBy = slices.Clone(ids)
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (i *Interactivity) AriaControls(ids ...SharedString) {
+	i.aria.controls = slices.Clone(ids)
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (i *Interactivity) AriaOwns(ids ...SharedString) {
+	i.aria.owns = slices.Clone(ids)
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (i *Interactivity) AriaErrorMessage(id SharedString) {
+	i.aria.errorMessage = Some(id)
+}
+
+// HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
+func (i *Interactivity) HasAriaKeyshortcuts() bool {
+	return i.aria.keyshortcuts.IsSome()
+}
+
 func (i *Interactivity) hasPinchListeners() bool {
 	return len(i.pinchListeners) != 0
 }
@@ -563,8 +599,13 @@ func newStateful[E any](element E) *Stateful[E] {
 // TrackFocus tracks handle's focus state for the element and makes it focusable.
 func (m *Interactive[S]) TrackFocus(handle FocusHandle) S {
 	i := m.self.Interactivity()
+	if prev, ok := i.trackedFocusHandle.Get(); ok {
+		prev.Release()
+	}
+	cloned := handle.Clone()
 	i.focusable = true
-	i.trackedFocusHandle = Some(handle.Clone())
+	i.trackedFocusHandle = Some(cloned)
+	i.trackedFocusDropRegistered = deferCurrentArenaDrop(cloned.Release)
 	return m.self
 }
 
@@ -1076,6 +1117,72 @@ func (m *StatefulInteractive[S]) AriaColumnCount(count int) S {
 	return m.self
 }
 
+// AriaRequired sets whether the element is required.
+func (m *StatefulInteractive[S]) AriaRequired(required bool) S {
+	m.self.Interactivity().aria.required = Some(required)
+	return m.self
+}
+
+// AriaInvalid sets the accessible invalid state.
+func (m *StatefulInteractive[S]) AriaInvalid(invalid a11y.Invalid) S {
+	m.self.Interactivity().aria.invalid = Some(invalid)
+	return m.self
+}
+
+// AriaCurrent sets the accessible current state.
+func (m *StatefulInteractive[S]) AriaCurrent(current a11y.AriaCurrent) S {
+	m.self.Interactivity().aria.current = Some(current)
+	return m.self
+}
+
+// AriaBusy sets whether the element is busy.
+func (m *StatefulInteractive[S]) AriaBusy(busy bool) S {
+	m.self.Interactivity().aria.busy = Some(busy)
+	return m.self
+}
+
+// AriaLiveAtomic sets whether live-region updates are announced atomically.
+func (m *StatefulInteractive[S]) AriaLiveAtomic(atomic bool) S {
+	m.self.Interactivity().aria.liveAtomic = Some(atomic)
+	return m.self
+}
+
+// AriaSort sets the accessible sort direction.
+func (m *StatefulInteractive[S]) AriaSort(sort a11y.SortDirection) S {
+	m.self.Interactivity().aria.sortDirection = Some(sort)
+	return m.self
+}
+
+// AriaDescribedBy sets the author accessibility ids of elements that describe this element.
+func (m *StatefulInteractive[S]) AriaDescribedBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaDescribedBy(ids...)
+	return m.self
+}
+
+// AriaLabelledBy sets the author accessibility ids of elements that label this element.
+func (m *StatefulInteractive[S]) AriaLabelledBy(ids ...SharedString) S {
+	m.self.Interactivity().AriaLabelledBy(ids...)
+	return m.self
+}
+
+// AriaControls sets the author accessibility ids of elements controlled by this element.
+func (m *StatefulInteractive[S]) AriaControls(ids ...SharedString) S {
+	m.self.Interactivity().AriaControls(ids...)
+	return m.self
+}
+
+// AriaOwns sets the author accessibility ids of elements owned by this element.
+func (m *StatefulInteractive[S]) AriaOwns(ids ...SharedString) S {
+	m.self.Interactivity().AriaOwns(ids...)
+	return m.self
+}
+
+// AriaErrorMessage sets the author accessibility id of the element providing an error message for this element.
+func (m *StatefulInteractive[S]) AriaErrorMessage(id SharedString) S {
+	m.self.Interactivity().AriaErrorMessage(id)
+	return m.self
+}
+
 // OnA11yAction binds listener to an accessibility action on the element; data is nil when the
 // action carries none.
 func (m *StatefulInteractive[S]) OnA11yAction(action a11y.Action, listener func(data a11y.ActionData, window *Window, cx *App)) S {
@@ -1410,6 +1517,36 @@ type ariaProperties struct {
 	columnIndex      Option[int]
 	rowCount         Option[int]
 	columnCount      Option[int]
+	required         Option[bool]
+	invalid          Option[a11y.Invalid]
+	current          Option[a11y.AriaCurrent]
+	busy             Option[bool]
+	liveAtomic       Option[bool]
+	sortDirection    Option[a11y.SortDirection]
+	describedBy      []SharedString
+	labelledBy       []SharedString
+	controls         []SharedString
+	owns             []SharedString
+	errorMessage     Option[SharedString]
+}
+
+func (a *ariaProperties) hasRelations() bool {
+	return len(a.describedBy) > 0 ||
+		len(a.labelledBy) > 0 ||
+		len(a.controls) > 0 ||
+		len(a.owns) > 0 ||
+		a.errorMessage.IsSome()
+}
+
+func (a *ariaProperties) pendingRelations(nodeID a11y.NodeID) a11yPendingRelations {
+	return a11yPendingRelations{
+		nodeID:       nodeID,
+		describedBy:  a.describedBy,
+		labelledBy:   a.labelledBy,
+		controls:     a.controls,
+		owns:         a.owns,
+		errorMessage: a.errorMessage,
+	}
 }
 
 // Interactivity powers the general-purpose interactivity of the Div element.
@@ -1419,17 +1556,18 @@ type Interactivity struct {
 	// Active is whether the element was clicked; present only after layout.
 	Active Option[bool]
 	// Hovered is whether the element was hovered; present only after paint if a hitbox was created.
-	Hovered             Option[bool]
-	tooltipID           Option[TooltipID]
-	contentSize         Size[Pixels]
-	keyContext          Option[KeyContext]
-	focusable           bool
-	trackedFocusHandle  Option[FocusHandle]
-	trackedScrollHandle Option[ScrollHandle]
-	scrollAnchor        Option[ScrollAnchor]
-	scrollOffset        *Point[Pixels]
-	ongoingScroll       *OngoingScroll
-	group               Option[SharedString]
+	Hovered                    Option[bool]
+	tooltipID                  Option[TooltipID]
+	contentSize                Size[Pixels]
+	keyContext                 Option[KeyContext]
+	focusable                  bool
+	trackedFocusHandle         Option[FocusHandle]
+	trackedFocusDropRegistered bool
+	trackedScrollHandle        Option[ScrollHandle]
+	scrollAnchor               Option[ScrollAnchor]
+	scrollOffset               *Point[Pixels]
+	ongoingScroll              *OngoingScroll
+	group                      Option[SharedString]
 	// BaseStyle is the element's style before focus, active and other modifications.
 	BaseStyle                   StyleRefinement
 	focusStyle                  *StyleRefinement
@@ -1479,6 +1617,7 @@ type Interactivity struct {
 	a11yActionListeners         []a11yActionEntry
 	a11ySyntheticChildren       func(builder *A11ySubtreeBuilder)
 	reportActiveDescendantFocus bool
+	hidden                      bool
 	overrideRole                Option[a11y.Role]
 	aria                        ariaProperties
 	sourceLocation              *SourceLocation

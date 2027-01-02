@@ -3,6 +3,7 @@ package gpui
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -311,7 +312,7 @@ func entityMapDropCloneUnreleased(handle Entity[entityMapTestEntity]) {
 func TestEntityMap_CollectedHandleIsReleasedAndReported(t *testing.T) {
 	entityMap := newEntityMap()
 	handle := entityMap.insert(entityMap.reserve[entityMapTestEntity](), &entityMapTestEntity{i: 1})
-	takeStrictLeakReports()
+	entityMap.takeStrictLeakReports()
 	entityMapDropCloneUnreleased(handle)
 	handle.Release()
 
@@ -323,7 +324,7 @@ func TestEntityMap_CollectedHandleIsReleasedAndReported(t *testing.T) {
 		t.Fatal("the collected clone was never released")
 	}
 	if currentLeakDetectionMode() == leakDetectionStrict {
-		reports := takeStrictLeakReports()
+		reports := entityMap.takeStrictLeakReports()
 		if len(reports) != 1 || !strings.Contains(reports[0], "was collected without Release") {
 			t.Fatalf("strict reports = %q", reports)
 		}
@@ -344,12 +345,12 @@ func TestEntityMap_LeaseWithoutEndLeaseIsReported(t *testing.T) {
 	entityMap := newEntityMap()
 	handle := entityMap.insert(entityMap.reserve[entityMapTestEntity](), &entityMapTestEntity{i: 1})
 	defer handle.Release()
-	takeStrictLeakReports()
+	entityMap.takeStrictLeakReports()
 	entityMapAbandonLease(entityMap, handle)
 
 	var reports []string
 	if !entityMapWaitFor(func() bool {
-		reports = append(reports, takeStrictLeakReports()...)
+		reports = append(reports, entityMap.takeStrictLeakReports()...)
 		return len(reports) > 0
 	}) {
 		t.Fatal("the abandoned lease was never reported")
@@ -397,6 +398,64 @@ func TestEntityMap_LeakBacktraceFormat(t *testing.T) {
 	}
 	if strings.Contains(out, "testing.tRunner") {
 		t.Fatalf("backtrace keeps frames from testing.tRunner on:\n%s", out)
+	}
+}
+
+func TestEntityMap_RelativeLeakFile(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cwd  string
+		file string
+		want string
+	}{
+		{
+			name: "unix native",
+			cwd:  "/home/dev/gpui-go",
+			file: "/home/dev/gpui-go/app_entity_map_test.go",
+			want: "app_entity_map_test.go",
+		},
+		{
+			name: "linux to wine cross-build",
+			cwd:  `Z:\home\dev\gpui-go`,
+			file: "/home/dev/gpui-go/app_entity_map_test.go",
+			want: "app_entity_map_test.go",
+		},
+		{
+			name: "linux to wine subdirectory",
+			cwd:  `Z:\app\gpui-go`,
+			file: "/app/gpui-go/platform/windows/window.go",
+			want: filepath.FromSlash("platform/windows/window.go"),
+		},
+		{
+			name: "windows native mixed slashes",
+			cwd:  `C:\Users\dev\gpui-go`,
+			file: "C:/Users/dev/gpui-go/app_entity_map_test.go",
+			want: "app_entity_map_test.go",
+		},
+		{
+			name: "outside cwd stays absolute",
+			cwd:  `Z:\home\dev\gpui-go`,
+			file: "/other/repo/file.go",
+			want: "/other/repo/file.go",
+		},
+		{
+			name: "similar directory prefix not stripped",
+			cwd:  `Z:\home\dev\gpui`,
+			file: "/home/dev/gpui-go/app_entity_map_test.go",
+			want: "/home/dev/gpui-go/app_entity_map_test.go",
+		},
+		{
+			name: "different windows drives not stripped",
+			cwd:  `C:\work\gpui-go`,
+			file: `D:\work\gpui-go\app_entity_map_test.go`,
+			want: `D:\work\gpui-go\app_entity_map_test.go`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := relativeLeakFile(tc.cwd, tc.file); got != tc.want {
+				t.Errorf("relativeLeakFile(%q, %q) = %q, want %q", tc.cwd, tc.file, got, tc.want)
+			}
+		})
 	}
 }
 
