@@ -31,8 +31,6 @@ func (s *PlatformScheduler) ForegroundExecutor() scheduler.LocalExecutor {
 	return scheduler.NewLocalExecutor(sessionID, s, func(runnable *scheduler.Runnable) {
 		if strong := weakScheduler.Value(); strong != nil {
 			strong.ScheduleLocal(sessionID, runnable)
-		} else {
-			runnable.Close()
 		}
 	})
 }
@@ -42,7 +40,7 @@ func (s *PlatformScheduler) newSessionID() scheduler.SessionID {
 }
 
 // Block polls future on the calling goroutine, parking between wake-ups, until it completes or
-// timeout elapses. On the main thread it cooperatively pumps ready main-thread runnables.
+// timeout elapses.
 func (s *PlatformScheduler) Block(sessionID *scheduler.SessionID, future scheduler.Future[struct{}], timeout *time.Duration) bool {
 	var deadline scheduler.Instant
 	hasDeadline := timeout != nil
@@ -50,38 +48,21 @@ func (s *PlatformScheduler) Block(sessionID *scheduler.SessionID, future schedul
 		deadline = scheduler.InstantNow().Add(*timeout)
 	}
 	unparked := make(chan struct{}, 1)
-	wake := func() {
+	waker := scheduler.WakerFn(func() {
 		select {
 		case unparked <- struct{}{}:
 		default:
 		}
-	}
-	waker := scheduler.WakerFn(wake)
+	})
 	cx := scheduler.NewContext(waker)
 	if _, ok := future.Poll(cx); ok {
 		return true
-	}
-
-	isMain := s.dispatcher.IsMainThread()
-	if isMain {
-		if notifier, ok := s.dispatcher.(mainThreadNotifier); ok {
-			unregister := notifier.registerMainThreadWake(wake)
-			defer unregister()
-		}
 	}
 
 	parkDeadline := func(deadline scheduler.Instant) bool {
 		timerGuard := s.dispatcher.IncreaseTimerResolution()
 		defer timerGuard.Run()
 		wait := deadline.SaturatingDurationSince(scheduler.InstantNow())
-		if wait == 0 {
-			select {
-			case <-unparked:
-				return true
-			default:
-				return false
-			}
-		}
 		timer := time.NewTimer(wait)
 		defer timer.Stop()
 		select {
@@ -93,22 +74,9 @@ func (s *PlatformScheduler) Block(sessionID *scheduler.SessionID, future schedul
 	}
 
 	for {
-		if isMain {
-			if hasDeadline && !scheduler.InstantNow().Before(deadline) {
-				_, ok := future.Poll(cx)
-				return ok
-			}
-			if s.dispatcher.PumpMainThread() {
-				if _, ok := future.Poll(cx); ok {
-					return true
-				}
-				continue
-			}
-		}
 		if hasDeadline {
 			if !parkDeadline(deadline) && !scheduler.InstantNow().Before(deadline) {
-				_, ok := future.Poll(cx)
-				return ok
+				return false
 			}
 		} else {
 			<-unparked
@@ -125,9 +93,6 @@ func (s *PlatformScheduler) ScheduleLocal(sessionID scheduler.SessionID, runnabl
 		currentForegroundRunnableCounter().queued()
 	}
 	s.dispatcher.DispatchOnMainThread(runnable, scheduler.DefaultPriority())
-	if notifier, ok := s.dispatcher.(mainThreadNotifier); ok {
-		notifier.NotifyMainThreadWakers()
-	}
 }
 
 // ScheduleBackgroundWithPriority dispatches runnable to a background thread.

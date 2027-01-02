@@ -587,3 +587,245 @@ func TestAdapter_ConcurrentLifecycleAndQueries(t *testing.T) {
 
 	wg.Wait()
 }
+
+func namedWindowTree(windowName, buttonName string) a11y.TreeUpdate {
+	window := withChildren(a11y.RoleWindow, []a11y.NodeID{1})
+	window.SetLabel(windowName)
+	button := a11y.NewNode(a11y.RoleButton)
+	button.SetLabel(buttonName)
+	return a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: 0, Node: window},
+			{ID: 1, Node: button},
+		},
+		Tree:   gpuiutil.Some(a11y.NewTree(0)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  0,
+	}
+}
+
+func TestAdapter_OutOfOrderRegistrationAndRelease(t *testing.T) {
+	appContext := NewAppContext(gpuiutil.Some("multi"))
+	a30 := NewAdapterWithID(30, appContext, &eventLog{}, namedWindowTree("W30", "B30"), false, WindowBounds{}, noOpActionHandler{})
+	a10 := NewAdapterWithID(10, appContext, &eventLog{}, namedWindowTree("W10", "B10"), false, WindowBounds{}, noOpActionHandler{})
+	a20 := NewAdapterWithID(20, appContext, &eventLog{}, namedWindowTree("W20", "B20"), false, WindowBounds{}, noOpActionHandler{})
+
+	root := NewPlatformRoot(appContext)
+	if n, err := root.ChildCount(); err != nil || n != 3 {
+		t.Fatalf("child count = %d, %v", n, err)
+	}
+
+	gotIDs, err := root.MapChildIDs(func(r AdapterRoot) int { return r.AdapterID })
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := []int{10, 20, 30}
+	if len(gotIDs) != len(wantIDs) || gotIDs[0] != 10 || gotIDs[1] != 20 || gotIDs[2] != 30 {
+		t.Fatalf("adapter IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	for wantIdx, adapter := range []*Adapter{a10, a20, a30} {
+		node := adapter.PlatformNode(adapter.RootID())
+		if idx, err := node.IndexInParent(); err != nil || idx != int32(wantIdx) {
+			t.Fatalf("adapter %d IndexInParent = %d, %v, want %d", adapter.ID(), idx, err, wantIdx)
+		}
+		cache, err := node.CacheNode()
+		if err != nil || cache.IndexInParent != int32(wantIdx) {
+			t.Fatalf("adapter %d CacheNode = %+v, %v, want IndexInParent=%d", adapter.ID(), cache, err, wantIdx)
+		}
+	}
+
+	a10.Release()
+	if n, err := root.ChildCount(); err != nil || n != 2 {
+		t.Fatalf("child count after releasing 10 = %d, %v", n, err)
+	}
+	if idx, err := a20.PlatformNode(a20.RootID()).IndexInParent(); err != nil || idx != 0 {
+		t.Fatalf("adapter 20 IndexInParent = %d, %v", idx, err)
+	}
+	if idx, err := a30.PlatformNode(a30.RootID()).IndexInParent(); err != nil || idx != 1 {
+		t.Fatalf("adapter 30 IndexInParent = %d, %v", idx, err)
+	}
+
+	a30.Release()
+	if n, err := root.ChildCount(); err != nil || n != 1 {
+		t.Fatalf("child count after releasing 30 = %d, %v", n, err)
+	}
+
+	a20.Release()
+	if n, err := root.ChildCount(); err != nil || n != 0 {
+		t.Fatalf("child count after releasing 20 = %d, %v", n, err)
+	}
+	if _, err := a10.PlatformNode(a10.RootID()).IndexInParent(); err != ErrorDefunct {
+		t.Fatalf("released adapter 10 err = %v", err)
+	}
+}
+
+func TestAdapter_DuplicateIDOverwritesEntry(t *testing.T) {
+	appContext := NewAppContext(gpuiutil.Some("dup"))
+	first := NewAdapterWithID(42, appContext, &eventLog{}, namedWindowTree("First", "B1"), false, WindowBounds{}, noOpActionHandler{})
+	second := NewAdapterWithID(42, appContext, &eventLog{}, namedWindowTree("Second", "B2"), false, WindowBounds{}, noOpActionHandler{})
+	defer second.Release()
+	_ = first
+
+	root := NewPlatformRoot(appContext)
+	if n, err := root.ChildCount(); err != nil || n != 1 {
+		t.Fatalf("child count = %d, %v", n, err)
+	}
+	child, ok, err := root.ChildAtIndex(0)
+	if err != nil || !ok {
+		t.Fatalf("child = %+v, %v, %v", child, ok, err)
+	}
+	if name, err := child.Name(); err != nil || name != "Second" {
+		t.Fatalf("child name = %q, %v", name, err)
+	}
+}
+
+type reentrantProbeCallback struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (c *reentrantProbeCallback) probe(adapter *Adapter) {
+	rootID := adapter.RootID()
+	node := adapter.PlatformNode(rootID)
+	_, errName := node.Name()
+	_, errIdx := node.IndexInParent()
+	_, errCache := node.CacheNode()
+	_, errCount := adapter.PlatformRoot().ChildCount()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.calls++
+	if c.err == nil {
+		for _, err := range []error{errName, errIdx, errCache, errCount} {
+			if err != nil {
+				c.err = err
+				break
+			}
+		}
+	}
+}
+
+func (c *reentrantProbeCallback) RegisterInterfaces(adapter *Adapter, _ consumer.NodeID, _ InterfaceSet) {
+	c.probe(adapter)
+}
+
+func (c *reentrantProbeCallback) UnregisterInterfaces(adapter *Adapter, _ consumer.NodeID, _ InterfaceSet) {
+	c.probe(adapter)
+}
+
+func (c *reentrantProbeCallback) EmitEvent(adapter *Adapter, _ Event) {
+	c.probe(adapter)
+}
+
+func TestAdapter_ReentrantCallback(t *testing.T) {
+	cb := &reentrantProbeCallback{}
+	appContext := NewAppContext(gpuiutil.Some("reentrant"))
+	adapter := NewAdapter(appContext, cb, namedWindowTree("Main", "Initial"), false, WindowBounds{}, noOpActionHandler{})
+	defer adapter.Release()
+
+	button := a11y.NewNode(a11y.RoleButton)
+	button.SetLabel("Updated")
+	button.SetDisabled()
+	adapter.Update(update([]a11y.NodeEntry{
+		{ID: 0, Node: withChildren(a11y.RoleWindow, []a11y.NodeID{1, 2})},
+		{ID: 1, Node: button},
+		{ID: 2, Node: a11y.NewNode(a11y.RoleCheckBox)},
+	}))
+	adapter.UpdateWindowFocusState(true)
+	adapter.UpdateWindowFocusState(false)
+
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.calls == 0 {
+		t.Fatal("expected callback invocations")
+	}
+	if cb.err != nil {
+		t.Fatalf("re-entrant probe failed: %v", cb.err)
+	}
+}
+
+type noopCallback struct{}
+
+func (noopCallback) RegisterInterfaces(*Adapter, consumer.NodeID, InterfaceSet)   {}
+func (noopCallback) UnregisterInterfaces(*Adapter, consumer.NodeID, InterfaceSet) {}
+func (noopCallback) EmitEvent(*Adapter, Event)                                    {}
+
+func TestAdapter_ConcurrentUpdateAndTraversal(t *testing.T) {
+	appContext := NewAppContext(gpuiutil.Some("concurrent"))
+	a1 := NewAdapterWithID(20, appContext, noopCallback{}, namedWindowTree("W20", "B20"), false, WindowBounds{}, noOpActionHandler{})
+	a2 := NewAdapterWithID(10, appContext, noopCallback{}, namedWindowTree("W10", "B10"), true, WindowBounds{}, noOpActionHandler{})
+	defer a1.Release()
+	defer a2.Release()
+
+	root := NewPlatformRoot(appContext)
+	rootNode1 := a1.PlatformNode(a1.RootID())
+	rootNode2 := a2.PlatformNode(a2.RootID())
+
+	const iterations = 80
+	var wg sync.WaitGroup
+	wg.Add(5)
+
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			btn := a11y.NewNode(a11y.RoleButton)
+			if i%2 == 0 {
+				btn.SetLabel("Even")
+				btn.SetDisabled()
+			} else {
+				btn.SetLabel("Odd")
+			}
+			a1.Update(update([]a11y.NodeEntry{{ID: 1, Node: btn}}))
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			a1.UpdateWindowFocusState(i%2 == 0)
+			a2.UpdateWindowFocusState(i%2 == 1)
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for range iterations {
+			_, _ = rootNode1.IndexInParent()
+			_, _ = rootNode1.CacheNode()
+			_, _ = rootNode2.IndexInParent()
+			_, _ = rootNode2.CacheNode()
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for range iterations {
+			_, _, _ = root.ChildAtIndex(0)
+			_, _, _ = root.ChildIDAtIndex(0)
+			_, _ = root.MapChildren(func(n PlatformNode) string {
+				name, _ := n.Name()
+				return name
+			})
+			_, _ = root.MapChildIDs(func(r AdapterRoot) int { return r.AdapterID })
+			_, _ = root.MapDescendants(func(n PlatformNode, indexInParent, childCount int) int {
+				_, _ = n.Name()
+				return indexInParent + childCount
+			})
+			_, _ = root.MapDescendantCacheNodes(func(c CacheNode) CacheNode { return c })
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			id := 100 + (iterations - i)
+			tmp := NewAdapterWithID(id, appContext, noopCallback{}, namedWindowTree("Tmp", "TmpBtn"), false, WindowBounds{}, noOpActionHandler{})
+			tmp.UpdateWindowFocusState(true)
+			tmp.Release()
+		}
+	}()
+
+	wg.Wait()
+}

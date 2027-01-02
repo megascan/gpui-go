@@ -876,11 +876,7 @@ func (p *WindowsPlatform) IsScreenCaptureSupported() bool {
 
 // ScreenCaptureSources lists capturable screens through the registered scap back end.
 func (p *WindowsPlatform) ScreenCaptureSources() *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]] {
-	return scapScreenSources(p.foregroundExecutor)
-}
-
-func scapScreenSources(executor gpui.ForegroundExecutor) *scheduler.OneshotReceiver[scheduler.Result[[]gpui.ScreenCaptureSource]] {
-	return gpui.ScapScreenSources(executor)
+	return gpui.ScapScreenSources(p.foregroundExecutor)
 }
 
 // ActiveWindow returns the window that has activation, if gpui owns it.
@@ -959,49 +955,20 @@ func (p *WindowsPlatform) activeDialogOwner() *DialogOwner {
 	return window.dialogOwner
 }
 
-func forwardDialog[T any](executor gpui.ForegroundExecutor, dialog *DialogReceiver[T]) *scheduler.OneshotReceiver[scheduler.Result[T]] {
-	doneTx, doneRx := scheduler.Oneshot[scheduler.Result[T]]()
-	executor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		defer doneTx.Close()
-		var result scheduler.Result[T]
-		won := scheduler.Select(s,
-			scheduler.Case[scheduler.Result[scheduler.Result[T]]](dialog, func(r scheduler.Result[scheduler.Result[T]]) {
-				if r.Err != nil {
-					result = scheduler.Result[T]{Err: r.Err}
-					return
-				}
-				result = r.Value
-			}),
-			scheduler.Case(scheduler.PollFn(func(*scheduler.Context) (struct{}, bool) {
-				return struct{}{}, doneTx.IsCanceled()
-			}), nil),
-		)
-		if won != 0 {
-			dialog.Close()
-			return struct{}{}, nil
-		}
-		_ = doneTx.Send(result)
-		return struct{}{}, nil
-	}).Detach()
-	return doneRx
-}
-
 // PromptForPaths shows the open dialog.
 func (p *WindowsPlatform) PromptForPaths(options gpui.PathPromptOptions) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[[]string]]] {
 	owner := p.activeDialogOwner()
-	dialog := showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[[]string], error) {
+	return showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[[]string], error) {
 		return fileOpenDialog(options, window)
 	})
-	return forwardDialog(p.foregroundExecutor, dialog)
 }
 
 // PromptForNewPath shows the save dialog.
 func (p *WindowsPlatform) PromptForNewPath(directory string, suggestedName gpui.Option[string]) *scheduler.OneshotReceiver[scheduler.Result[gpui.Option[string]]] {
 	owner := p.activeDialogOwner()
-	dialog := showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[string], error) {
+	return showDialog(owner, p.foregroundExecutor, func(window HWND) (gpui.Option[string], error) {
 		return fileSaveDialog(directory, suggestedName, window)
 	})
-	return forwardDialog(p.foregroundExecutor, dialog)
 }
 
 // CanSelectMixedFilesAndDirs reports false: FOS_PICKFOLDERS switches between files and folders.
@@ -2175,7 +2142,6 @@ func platformWindowProcedure(hwnd HWND, msg uint32, wparam win32.WPARAM, lparam 
 			creationContext.innerSet = true
 			return 0
 		}
-		creationContext.dispatcher.setMainReceiver(inner.mainReceiver.Clone())
 		platformRegistryMu.Lock()
 		nextPlatformRegistry++
 		id := nextPlatformRegistry

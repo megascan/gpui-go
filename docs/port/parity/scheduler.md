@@ -11,11 +11,11 @@ Go target: `scheduler/clock.go` (package `scheduler`)
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
 | `Clock` | trait | 7 |  | `Clock` | done |
-| `Clock::utc_now` | trait-method | 8 |  | `Clock.UTCNow` | dev:S-NAME |
+| `Clock::utc_now` | trait-method | 8 |  | `Clock.UTCNow` | dev:D-S-NAME |
 | `Clock::now` | trait-method | 9 |  | `Clock.Now` | done |
 | `TestClock` | struct | 12 |  | `TestClock` | done |
 | `TestClock::new` | assoc-fn | 20 |  | `NewTestClock` | done |
-| `TestClock::set_utc_now` | method | 29 |  | `(TestClock).SetUTCNow` | dev:S-NAME |
+| `TestClock::set_utc_now` | method | 29 |  | `(TestClock).SetUTCNow` | dev:D-S-NAME |
 | `TestClock::advance` | method | 34 |  | `(TestClock).Advance` | done |
 
 ## scheduler/src/executor.rs
@@ -53,12 +53,12 @@ Go target: `scheduler/executor.go` (package `scheduler`)
 | `DedicatedExecutor::new` | assoc-fn | 395 |  | `NewDedicatedExecutor` | done |
 | `DedicatedExecutor::spawn` | method | 414 |  | `(DedicatedExecutor).Spawn` | done |
 | `Task` | struct | 440 |  | `Task` | done |
-| `Task::ready` | assoc-fn | 577 |  | `ReadyTask` | dev:S-NAME |
+| `Task::ready` | assoc-fn | 577 |  | `ReadyTask` | dev:D-S-NAME |
 | `Task::from_async_task` | assoc-fn | 596 |  | `TaskFromAsyncTask` | done |
 | `Task::is_ready` | method | 600 |  | `(Task).IsReady` | done |
 | `Task::detach` | method | 610 |  | `(Task).Detach` | done |
 | `Task::fallible` | method | 620 |  | `(Task).Fallible` | done |
-| `Task::downcast` | method | 642 |  | `TaskAnyDowncast` | dev:S-NAME |
+| `Task::downcast` | method | 642 |  | `TaskAnyDowncast` | dev:D-S-NAME |
 | `FallibleTask` | struct | 665 |  | `FallibleTask` | done |
 | `FallibleTask::ready` | assoc-fn | 686 |  | `FallibleTaskReady` | done |
 | `FallibleTask::detach` | method | 691 |  | `(FallibleTask).Detach` | done |
@@ -97,14 +97,14 @@ Go target: `scheduler/test_scheduler.go` (package `scheduler`)
 
 | Upstream item | Kind | Line | Cfg | Go symbol | Status |
 |---|---|---|---|---|---|
-| `TestScheduler` | struct | 34 |  | `TestScheduler` | dev:S-GOID |
+| `TestScheduler` | struct | 34 |  | `TestScheduler` | dev:D-S-GOID |
 | `TestScheduler::once` | assoc-fn | 43 |  | `TestSchedulerOnce` | done |
 | `TestScheduler::many` | assoc-fn | 48 |  | `TestSchedulerMany` | done |
 | `TestScheduler::new` | assoc-fn | 161 |  | `NewTestScheduler` | done |
 | `TestScheduler::end_test` | method | 187 |  | `(TestScheduler).EndTest` | done |
 | `TestScheduler::clock` | method | 200 |  | `(TestScheduler).Clock` | done |
 | `TestScheduler::rng` | method | 204 |  | `(TestScheduler).Rng` | done |
-| `TestScheduler::set_timeout_ticks` | method | 208 |  | `(TestScheduler).SetTimeoutTicks` | dev:S-RANGE |
+| `TestScheduler::set_timeout_ticks` | method | 208 |  | `(TestScheduler).SetTimeoutTicks` | dev:D-S-RANGE |
 | `TestScheduler::allow_parking` | method | 212 |  | `(TestScheduler).AllowParking` | done |
 | `TestScheduler::forbid_parking` | method | 218 |  | `(TestScheduler).ForbidParking` | done |
 | `TestScheduler::parking_allowed` | method | 222 |  | `(TestScheduler).ParkingAllowed` | done |
@@ -126,10 +126,10 @@ Go target: `scheduler/test_scheduler.go` (package `scheduler`)
 | `TestSchedulerConfig::with_seed` | assoc-fn | 752 |  | `TestSchedulerConfigWithSeed` | done |
 | `Yield` | struct | 899 |  | `Yield` | done |
 | `SharedRng` | struct | 904 |  | `SharedRng` | dev:D-RNG |
-| `SharedRng::lock` | method | 909 |  | `(SharedRng).Lock` | dev:S-RANGE |
-| `SharedRng::random_range` | method | 914 |  | `RandomRange` | dev:S-NAME |
+| `SharedRng::lock` | method | 909 |  | `(SharedRng).Lock` | dev:D-S-RANGE |
+| `SharedRng::random_range` | method | 914 |  | `RandomRange` | dev:D-S-NAME |
 | `SharedRng::random_bool` | method | 923 |  | `(SharedRng).RandomBool` | done |
-| `SharedRng::random` | method | 928 |  | `Random` | dev:S-NAME |
+| `SharedRng::random` | method | 928 |  | `Random` | dev:D-S-NAME |
 | `SharedRng::random_ratio` | method | 936 |  | `(SharedRng).RandomRatio` | done |
 
 ## scheduler/src/tests.rs
@@ -174,9 +174,9 @@ Go target: `scheduler/scheduler_test.go` (package `scheduler`), tests in `schedu
 
 | Id | Deviation | Upstream | Reason |
 |---|---|---|---|
-| S-NAME | Go names fixed by DESIGN 6.3 / STAGES or rule N7 instead of the scanned name: `utc_now` -> `UTCNow`, `set_utc_now` -> `SetUTCNow`, `Task::ready` -> `ReadyTask`, `Task<Box<dyn Any>>::downcast` -> `TaskAnyDowncast` | `scheduler/src/clock.rs:8`, `:29`, `scheduler/src/executor.rs:577`, `:642` | Same behaviour; DESIGN 6.3 and STAGES spell these names, and a method on one instantiation is a free function in Go |
-| S-THREADCHECK | Local tasks are not checked for being polled or dropped on the spawning thread; upstream panics with "local task polled by a thread that didn't spawn it" | `scheduler/src/executor.rs:780-859` | Go exposes no goroutine or thread identity; only the session's dispatch destination ever runs a local runnable |
-| S-DEDICATEDEXIT | The goroutine of a `spawn_dedicated_thread` session exits after the garbage collector finds its dispatch handle unreachable, not at the last `Arc` drop | `scheduler/src/scheduler.rs:187-226` | Go has no reference counts on the dispatch closure copies; tasks themselves are never stopped by GC |
-| S-GOID | TestScheduler's wrong-thread check compares goroutine ids (parsed from runtime.Stack) instead of thread ids; goroutines created by iter.Pull count as the scheduler's goroutine because they only run while it polls them; the message names goroutines | `scheduler/src/test_scheduler.rs:564-587` | Go has no thread identity, and every coroutine body runs on its own goroutine |
-| S-RANGE | `RangeInclusive<usize>` is `TickRange{Start, End}`; `SharedRng::lock` returns the `*rand.Rand` and an unlock func; generic `random_range` / `random` are free functions `RandomRange(r, lo, hi)` (half-open) and `Random[T](r)` | `scheduler/src/test_scheduler.rs:208`, `:909-933` | Go has no range types or guards; methods keep the same draws |
+| D-S-NAME | Go names fixed by DESIGN 6.3 / STAGES or rule N7 instead of the scanned name: `utc_now` -> `UTCNow`, `set_utc_now` -> `SetUTCNow`, `Task::ready` -> `ReadyTask`, `Task<Box<dyn Any>>::downcast` -> `TaskAnyDowncast` | `scheduler/src/clock.rs:8`, `:29`, `scheduler/src/executor.rs:577`, `:642` | Same behaviour; DESIGN 6.3 and STAGES spell these names, and a method on one instantiation is a free function in Go |
+| D-S-THREADCHECK | Local tasks are not checked for being polled or dropped on the spawning thread; upstream panics with "local task polled by a thread that didn't spawn it" | `scheduler/src/executor.rs:780-859` | Go exposes no goroutine or thread identity; only the session's dispatch destination ever runs a local runnable |
+| D-S-DEDICATEDEXIT | The goroutine of a `spawn_dedicated_thread` session exits after the garbage collector finds its dispatch handle unreachable, not at the last `Arc` drop | `scheduler/src/scheduler.rs:187-226` | Go has no reference counts on the dispatch closure copies; tasks themselves are never stopped by GC |
+| D-S-GOID | TestScheduler's wrong-thread check compares goroutine ids (parsed from runtime.Stack) instead of thread ids; goroutines created by iter.Pull count as the scheduler's goroutine because they only run while it polls them; the message names goroutines | `scheduler/src/test_scheduler.rs:564-587` | Go has no thread identity, and every coroutine body runs on its own goroutine |
+| D-S-RANGE | `RangeInclusive<usize>` is `TickRange{Start, End}`; `SharedRng::lock` returns the `*rand.Rand` and an unlock func; generic `random_range` / `random` are free functions `RandomRange(r, lo, hi)` (half-open) and `Random[T](r)` | `scheduler/src/test_scheduler.rs:208`, `:909-933` | Go has no range types or guards; methods keep the same draws |
 | D-SEC-TASKPANIC | A panic inside a background task body no longer kills the process: `BackgroundExecutor` (including `SpawnRealtime`, `SpawnDedicated` and `DedicatedExecutor.Spawn`) wraps the body in `recoverBackgroundPanic`, which prints the panic and stack to stderr and resolves the task with `*PanicError{Value, Stack}`; `Scoped` surfaces its tasks' `PanicError`s through its returned error (D-SEC-R2-13); cancellation unwinds are re-panicked and foreground task panics still propagate (SEC-037, R2-13) | `scheduler/src/executor.rs:266` | An unrecovered Go panic on any goroutine exits the process, so one malformed input reaching a background task would crash the app |
