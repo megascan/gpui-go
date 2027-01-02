@@ -350,9 +350,9 @@ func (t *dispatchTree) highestPrecedenceBindingForAction(action Action, contextS
 }
 
 func bindingMatchesPredicateAndNotShadowed(keymap *Keymap, binding *KeyBinding, contextStack []KeyContext) bool {
-	bindings, _ := keymap.BindingsForInput(binding.keystrokes, contextStack)
+	bindings, _ := resolveBindingsForInput[KeybindingKeystroke](keymap, binding.keystrokes, contextStack)
 	if len(bindings) != 0 {
-		return bindings[0].action.PartialEq(binding.action)
+		return bindings[0].binding.action.PartialEq(binding.action)
 	}
 	return false
 }

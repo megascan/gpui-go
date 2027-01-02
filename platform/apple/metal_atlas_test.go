@@ -383,3 +383,26 @@ func TestMetalAtlas_ManagedStorageUpdateCoherency(t *testing.T) {
 		t.Fatalf("tile2 pixels mismatch after second insert")
 	}
 }
+
+func TestMetalAtlas_CachedTextureSizeMatchesMetalTexture(t *testing.T) {
+	atlas := createAtlas(t)
+	key := makeImageKey(77, 0)
+	tile := insertTile(t, atlas, key, gpui.Size[gpui.DevicePixels]{Width: 64, Height: 64})
+
+	texture, size, ok := atlas.metalTextureWithSize(tile.TextureID)
+	if !ok {
+		t.Fatal("metalTextureWithSize returned false for live texture")
+	}
+	defer mtl.Release(texture)
+
+	wantWidth := gpui.DevicePixels(int32(texture.Width()))
+	wantHeight := gpui.DevicePixels(int32(texture.Height()))
+	if size.Width != wantWidth || size.Height != wantHeight {
+		t.Fatalf("cached texture size = %v, want %dx%d", size, wantWidth, wantHeight)
+	}
+
+	atlas.Remove(key)
+	if _, _, ok := atlas.metalTextureWithSize(tile.TextureID); ok {
+		t.Fatal("metalTextureWithSize returned true after last tile removed")
+	}
+}

@@ -1,6 +1,7 @@
 package gpui
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -539,5 +540,260 @@ func TestKeymap_PossibleNextBindingsExcludeDisabledBindingsWithTypedInput(t *tes
 	typedThenA := keystrokes(t, "alt-s->ß", "a")
 	if dispatched, _ := keymap.BindingsForInput(typedThenA, nil); len(dispatched) != 0 {
 		t.Fatalf("dispatched %v", describeBindings(dispatched))
+	}
+}
+
+func TestKeymap_KeyAndKeyCharInterleavedPrecedence(t *testing.T) {
+	typed := keystrokes(t, "alt-s->ß")
+
+	keymap := NewKeymap([]KeyBinding{
+		kb("ß", keymapTestActionAlpha{}),
+		kb("alt-s", keymapTestActionBeta{}),
+		kb("ß", keymapTestActionGamma{}),
+	})
+	all := keymap.AllBindingsForInput(typed)
+	assertDescribed(t, all, "ß|test_only::ActionGamma", "alt-s|test_only::ActionBeta", "ß|test_only::ActionAlpha")
+
+	dispatched, pending := keymap.BindingsForInput(typed, nil)
+	if pending {
+		t.Fatal("expected pending=false")
+	}
+	assertDescribed(t, dispatched, "ß|test_only::ActionGamma", "alt-s|test_only::ActionBeta", "ß|test_only::ActionAlpha")
+
+	keymap = NewKeymap([]KeyBinding{
+		kb("ß", keymapTestActionAlpha{}),
+		kb("alt-s", NoAction{}),
+	})
+	assertResult(t, keymap, typed, nil, 0, false)
+
+	keymap = NewKeymap([]KeyBinding{
+		kb("alt-s", keymapTestActionAlpha{}),
+		kb("ß", Unbind("test_only::ActionAlpha")),
+	})
+	assertResult(t, keymap, typed, nil, 1, false)
+
+	keymap = NewKeymap([]KeyBinding{
+		kb("ß", keymapTestActionAlpha{}),
+		kb("alt-s", keymapTestActionBeta{}),
+		kb("ß", Unbind("test_only::ActionAlpha")),
+	})
+	dispatched, _ = keymap.BindingsForInput(typed, nil)
+	assertDescribed(t, dispatched, "alt-s|test_only::ActionBeta")
+
+	keymap = NewKeymap([]KeyBinding{
+		kb("ß a", keymapTestActionAlpha{}),
+		kb("alt-s a", NoAction{}),
+		kb("ß a", keymapTestActionBeta{}),
+	})
+	assertResult(t, keymap, typed, nil, 0, true)
+
+	keymap = NewKeymap([]KeyBinding{
+		kb("alt-s a", keymapTestActionAlpha{}),
+		kb("ß a", NoAction{}),
+	})
+	assertResult(t, keymap, typed, nil, 0, true)
+}
+
+func TestKeymap_EmptyInputAndZeroKeystrokeBindings(t *testing.T) {
+	emptyKeymap := DefaultKeymap()
+	if got := emptyKeymap.AllBindingsForInput(nil); len(got) != 0 {
+		t.Fatalf("empty AllBindingsForInput = %v", got)
+	}
+	assertResult(t, emptyKeymap, nil, nil, 0, false)
+	if got := emptyKeymap.PossibleNextBindingsForInput(nil, nil); len(got) != 0 {
+		t.Fatalf("empty PossibleNextBindingsForInput = %v", got)
+	}
+
+	keymap := NewKeymap([]KeyBinding{
+		kb("", keymapTestActionAlpha{}),
+		kbIn("ctrl-a", keymapTestActionBeta{}, "Editor"),
+		kbIn("ctrl-b", keymapTestActionGamma{}, "Workspace"),
+		kbIn("ctrl-b", NoAction{}, "Editor"),
+	})
+
+	all := keymap.AllBindingsForInput(nil)
+	assertDescribed(t, all, "|test_only::ActionAlpha")
+
+	ctx := contexts(t, "Workspace", "Editor")
+	dispatched := assertResult(t, keymap, nil, ctx, 1, true)
+	assertDescribed(t, dispatched, "|test_only::ActionAlpha")
+
+	next := keymap.PossibleNextBindingsForInput(nil, ctx)
+	assertDescribed(t, next, "ctrl-a|test_only::ActionBeta")
+
+	if got := keymap.AllBindingsForInput(keystrokes(t, "ctrl-a")); len(got) != 1 || !got[0].action.PartialEq(keymapTestActionBeta{}) {
+		t.Fatalf("ctrl-a = %v", got)
+	}
+}
+
+func TestKeymap_ClearResetsFirstKeyIndex(t *testing.T) {
+	keymap := NewKeymap([]KeyBinding{
+		kbIn("ctrl-a", keymapTestActionAlpha{}, "Editor"),
+		kbIn("ctrl-k b", keymapTestActionBeta{}, "Editor"),
+	})
+	ctx := contexts(t, "Editor")
+	assertResult(t, keymap, keystrokes(t, "ctrl-a"), ctx, 1, false)
+	if got := keymap.PossibleNextBindingsForInput(keystrokes(t, "ctrl-k"), ctx); len(got) != 1 {
+		t.Fatalf("before Clear: %v", got)
+	}
+
+	keymap.Clear()
+	if got := keymap.AllBindingsForInput(keystrokes(t, "ctrl-a")); len(got) != 0 {
+		t.Fatalf("after Clear AllBindingsForInput = %v", got)
+	}
+	assertResult(t, keymap, keystrokes(t, "ctrl-a"), ctx, 0, false)
+	if got := keymap.PossibleNextBindingsForInput(keystrokes(t, "ctrl-k"), ctx); len(got) != 0 {
+		t.Fatalf("after Clear PossibleNextBindingsForInput = %v", got)
+	}
+
+	keymap.AddBindings([]KeyBinding{
+		kbIn("ctrl-a", keymapTestActionGamma{}, "Editor"),
+	})
+	dispatched := assertResult(t, keymap, keystrokes(t, "ctrl-a"), ctx, 1, false)
+	assertDescribed(t, dispatched, "ctrl-a|test_only::ActionGamma")
+}
+
+func TestKeymap_ChordPrefixWithMultipleNextKeysAndShadowing(t *testing.T) {
+	keymap := NewKeymap([]KeyBinding{
+		kbIn("ctrl-k a", keymapTestActionAlpha{}, "Workspace"),
+		kbIn("ctrl-k b", keymapTestActionBeta{}, "Editor"),
+		kbIn("ctrl-k c x", keymapTestActionGamma{}, "Editor"),
+		kbIn("ctrl-k c y", keymapTestActionDelta{}, "Editor"),
+		kbIn("ctrl-k c x", Unbind("test_only::ActionGamma"), "Editor"),
+		kbIn("ctrl-k a", NoAction{}, "Editor"),
+		kbIn("ctrl-k ß", keymapTestActionAlpha{}, "Editor"),
+		kbIn("ctrl-k alt-s->ß", keymapTestActionBeta{}, "Editor"),
+	})
+	ctx := contexts(t, "Workspace", "Editor")
+
+	next := keymap.PossibleNextBindingsForInput(keystrokes(t, "ctrl-k"), ctx)
+	assertDescribed(
+		t,
+		next,
+		"ctrl-k alt-s|test_only::ActionBeta",
+		"ctrl-k ß|test_only::ActionAlpha",
+		"ctrl-k c y|test_only::ActionDelta",
+		"ctrl-k b|test_only::ActionBeta",
+	)
+}
+
+func TestKeymap_DispatchTreeActionShadowing(t *testing.T) {
+	tree := testDispatchTree([]KeyBinding{
+		kbIn("ctrl-a", keymapTestActionAlpha{}, "Workspace"),
+		kbIn("ctrl-b", keymapTestActionAlpha{}, "Workspace"),
+		kbIn("ctrl-a", keymapTestActionBeta{}, "Editor"),
+		kbIn("ctrl-b", NoAction{}, "Editor"),
+		kbIn("ctrl-c", keymapTestActionAlpha{}, "Editor"),
+		kbIn("ctrl-c", Unbind("test_only::ActionAlpha"), "Editor"),
+		kbIn("ctrl-d", keymapTestActionAlpha{}, "Editor"),
+	})
+	ctx := contexts(t, "Workspace", "Editor")
+
+	bindings := tree.bindingsForAction(keymapTestActionAlpha{}, ctx)
+	assertDescribed(t, bindings, "ctrl-d|test_only::ActionAlpha")
+
+	highest, ok := tree.highestPrecedenceBindingForAction(keymapTestActionAlpha{}, ctx)
+	if !ok {
+		t.Fatal("expected highest precedence binding for ActionAlpha")
+	}
+	assertDescribed(t, []KeyBinding{highest}, "ctrl-d|test_only::ActionAlpha")
+}
+
+type keymapBenchAction struct {
+	id int
+}
+
+func (a keymapBenchAction) Name() string       { return fmt.Sprintf("bench::Action%d", a.id) }
+func (a keymapBenchAction) BoxedClone() Action { return a }
+func (a keymapBenchAction) PartialEq(other Action) bool {
+	o, ok := other.(keymapBenchAction)
+	return ok && a.id == o.id
+}
+
+func newBenchKeymap(n int) (*Keymap, []KeyContext) {
+	keys := []string{
+		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+		"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+		"0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+		"up", "down", "left", "right", "enter", "tab", "escape", "backspace",
+	}
+	mods := []string{"ctrl-", "cmd-", "alt-", "ctrl-shift-", "cmd-shift-"}
+	ctxs := []string{"Editor", "Workspace", "Pane", "Terminal", "Editor && mode == full"}
+	bindings := make([]KeyBinding, 0, n)
+	for i := 0; i < n; i++ {
+		ctx := ctxs[i%len(ctxs)]
+		var stroke string
+		if i%10 == 0 {
+			stroke = fmt.Sprintf("ctrl-k %s", keys[(i/10)%len(keys)])
+		} else {
+			stroke = mods[i%len(mods)] + keys[i%len(keys)]
+		}
+		bindings = append(bindings, kbIn(stroke, keymapBenchAction{id: i % 50}, ctx))
+	}
+	km := NewKeymap(bindings)
+	c1, _ := KeyContextParse("Workspace")
+	c2, _ := KeyContextParse("Pane")
+	c3, _ := KeyContextParse("Editor mode=full")
+	return km, []KeyContext{c1, c2, c3}
+}
+
+func BenchmarkKeymap_BindingsForInput_TypingNonMatch(b *testing.B) {
+	ks, _ := KeystrokeParse("j")
+	input := []Keystroke{ks}
+	for _, n := range []int{100, 500, 1000} {
+		km, ctx := newBenchKeymap(n)
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				km.BindingsForInput(input, ctx)
+			}
+		})
+	}
+}
+
+func BenchmarkKeymap_BindingsForInput_Match(b *testing.B) {
+	ks, _ := KeystrokeParse("cmd-b")
+	input := []Keystroke{ks}
+	for _, n := range []int{100, 500, 1000} {
+		km, ctx := newBenchKeymap(n)
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				km.BindingsForInput(input, ctx)
+			}
+		})
+	}
+}
+
+func BenchmarkKeymap_DispatchTree_BindingsForAction_50Actions(b *testing.B) {
+	actions := make([]Action, 50)
+	for i := range actions {
+		actions[i] = keymapBenchAction{id: i}
+	}
+	for _, n := range []int{100, 500, 1000} {
+		km, ctx := newBenchKeymap(n)
+		tree := newDispatchTree(km, newActionRegistry())
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				for _, action := range actions {
+					tree.bindingsForAction(action, ctx)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkKeymap_PossibleNextBindingsForInput_ChordPrefix(b *testing.B) {
+	ks, _ := KeystrokeParse("ctrl-k")
+	input := []Keystroke{ks}
+	for _, n := range []int{100, 500, 1000} {
+		km, ctx := newBenchKeymap(n)
+		b.Run(fmt.Sprintf("N=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				km.PossibleNextBindingsForInput(input, ctx)
+			}
+		})
 	}
 }

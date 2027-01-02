@@ -256,9 +256,9 @@ Go target: `platform/macos/`
 |---|---|---|---|---|---|
 | `MacWindowState::accesskit_adapter` | field | 713 |  | `macWindowState.a11yAdapter` | done |
 | `accesskit_macos::SubclassingAdapter::for_window` in `a11y_init` | call | 2540 |  | `newA11yAdapter` | done |
-| `SubclassingAdapter::update_if_active` in `a11y_tree_update` | call | 2553 |  | `subclassingA11yAdapter.UpdateIfActive` | done |
-| `SubclassingAdapter::update_view_focus_state` in `window_did_change_key_status` | call | 3437 |  | `subclassingA11yAdapter.UpdateViewFocusState` | done |
-| `drop(this.accesskit_adapter.take())` in `impl Drop for MacWindow` | call | 1467 |  | `subclassingA11yAdapter.Close` | done |
+| `SubclassingAdapter::update_if_active` in `a11y_tree_update` | call | 2553 |  | `viewA11yAdapter.UpdateIfActive` | done |
+| `SubclassingAdapter::update_view_focus_state` in `window_did_change_key_status` | call | 3437 |  | `viewA11yAdapter.UpdateViewFocusState` | done |
+| `drop(this.accesskit_adapter.take())` in `impl Drop for MacWindow` | call | 1467 |  | `viewA11yAdapter.Close` | done |
 
 ## Deviations registered here
 

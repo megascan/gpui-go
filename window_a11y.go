@@ -35,6 +35,7 @@ type windowA11y struct {
 	focusIDs             map[a11y.NodeID]FocusID
 	nodeBounds           map[a11y.NodeID]Bounds[Pixels]
 	scrollTargets        map[a11y.NodeID]focusTarget
+	nodeExpanded         map[a11y.NodeID]bool
 	actionListeners      map[a11y.NodeID][]a11yActionEntry
 	windowTitle          Option[SharedString]
 	lastFocusWithoutNode Option[FocusID]
@@ -51,6 +52,7 @@ func newWindowA11y(activeFlag *atomic.Bool, forceDisabled bool, windowTitle Opti
 		focusIDs:        make(map[a11y.NodeID]FocusID),
 		nodeBounds:      make(map[a11y.NodeID]Bounds[Pixels]),
 		scrollTargets:   make(map[a11y.NodeID]focusTarget),
+		nodeExpanded:    make(map[a11y.NodeID]bool),
 		actionListeners: make(map[a11y.NodeID][]a11yActionEntry),
 		windowTitle:     windowTitle,
 		viewTypeNames:   make(map[EntityID]string),
@@ -118,6 +120,7 @@ func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
 	clear(a.scrollTargets)
+	clear(a.nodeExpanded)
 	clear(a.actionListeners)
 	a.activeElement = activeA11yElement{}
 	var title *SharedString
