@@ -18,7 +18,7 @@ On any other `GOOS`, `platform.Application()` panics with "gpui: the current pla
 
 ### Build requirements
 
-- Go 1.27.3 or newer.
+- Go 1.27.5 or newer.
 - cgo and a C compiler. The renderer links wgpu-native statically through cgo, so `CGO_ENABLED=0` does not build.
 
 ### Runtime libraries

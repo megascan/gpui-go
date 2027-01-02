@@ -108,7 +108,7 @@ func runExample() {
 | Id | What changes |
 |---|---|
 | D-NAME | Free constructors that collide with a type become `New<Type>`: `div()` is `NewDiv()`, `point()` is `NewPoint()`. Digit boundaries keep an underscore: `w_1_2` is `W1_2`. |
-| D-RAII | No `Drop`. Release handles, cancel tasks and unsubscribe explicitly. Entity state can have a `Drop(cx *gpui.App)` method. The GC releases forgotten entity and focus handles as a safety net only. See [Concepts](concepts.md#release-and-drop). |
+| D-RAII | No `Drop`. Release handles (`Release()`, including `ListState.Release()` for focusable lists), cancel tasks and unsubscribe explicitly. Entity state can have a `Drop(cx *gpui.App)` method, custom element state stored via `WithElementState` can implement `ElementStateDropper` (`DropElementState()`), and `window.DeferFrameDrop(f)` schedules end-of-frame arena cleanup during a draw. The GC releases forgotten entity and focus handles as a safety net only. See [Concepts](concepts.md#release-and-drop). |
 | D-CTX | Go interfaces cannot have generic methods, so `AppContext` is a sealed interface. Generic operations are methods on concrete contexts (`cx.New`) or free functions over `gpui.AppContext` (`gpui.AppContextNew(cx, f)`, `gpui.UpdateGlobal(cx, f)`). |
 | D-VOID | Closure APIs come in two forms: `Update` (no result) and `UpdateR` (returns a value). Same for `ReadWith`, `UpdateGlobal`/`UpdateGlobalR` and others. |
 | D-OPT | `Option` and `Result` become `(T, bool)`, `(T, error)`, nil, or `gpui.Option[T]` fields. Panic messages stay the same. |
@@ -133,7 +133,7 @@ func runExample() {
 | D-SHADOWSPREAD | Shadow spread grows or shrinks the corner radii as in CSS, so a spread ring around a circle stays a circle. |
 | D-OSREDUCEMOTION | `App.ReduceMotion` follows the system's reduced-motion setting; `SetReduceMotion` overrides it until `FollowSystemReduceMotion`. |
 | D-ELEMENTTRANSFORM | `Scale`, `Translate` and `TransformOrigin` transform any div at paint time; hit testing follows. |
-| D-FRAMEPACING | A visible window animates at the display refresh rate, focused or not, and a hidden window (minimized, occluded, on another workspace or virtual desktop) gets no frames. `InactiveFrameInterval`, `LowPowerFrameInterval` and `ThermalFrameInterval` default to None, so Low Power Mode and thermal pressure don't cap the rate either. |
+| D-FRAMEPACING | A visible window animates at the display refresh rate, focused or not, and a hidden window (minimized, occluded, on another workspace or virtual desktop) gets no frames. `InactiveFrameInterval`, `LowPowerFrameInterval` and `ThermalFrameInterval` default to None, so Low Power Mode and thermal pressure don't cap the rate either. Call `window.InactiveFrameInterval()` / `window.SetInactiveFrameInterval(option)` to opt into throttling an inactive window (a non-positive duration or `None` disables throttling). |
 | D-PRESENCE | `NewPresence` animates an element out after it is removed, without taking input while it leaves. |
 | D-TOOLTIPOPTS | `TooltipOptions` adds focus-opened, Escape-dismissed tooltips anchored to their element, and a grace period for re-showing. |
 | D-SHADOWCLIP | `BoxShadow.ClipOutside()` keeps a drop shadow out from under its element, as in CSS. |
