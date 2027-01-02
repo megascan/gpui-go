@@ -448,6 +448,138 @@ func TestFuture_CallbackDepthOutsideCallbacks(t *testing.T) {
 	}
 }
 
+type countingWaker struct {
+	clones atomic.Int32
+	wakes  atomic.Int32
+	drops  atomic.Int32
+}
+
+func (w *countingWaker) Wake()        { w.wakes.Add(1) }
+func (w *countingWaker) WakeByRef()   { w.wakes.Add(1) }
+func (w *countingWaker) Clone() Waker { w.clones.Add(1); return w }
+func (w *countingWaker) Drop()        { w.drops.Add(1) }
+
+func TestFuture_OneshotCancellationWakesOnReceiverClose(t *testing.T) {
+	s := newFIFOScheduler()
+	tx, rx := Oneshot[int]()
+	task := s.foreground().Spawn(func(cx *Scope) (struct{}, error) {
+		Await[struct{}](cx, tx.Cancellation())
+		return struct{}{}, nil
+	})
+	s.run()
+	if task.IsReady() {
+		t.Fatal("cancellation completed while receiver was open")
+	}
+	rx.Close()
+	if _, err := awaitTask(t, s, task); err != nil {
+		t.Fatalf("cancellation task error: %v", err)
+	}
+
+	tx2, rx2 := Oneshot[int]()
+	done := make(chan struct{})
+	go func() {
+		BlockOn[struct{}](tx2.Cancellation())
+		close(done)
+	}()
+	time.Sleep(5 * time.Millisecond)
+	rx2.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("BlockOn(tx.Cancellation()) did not wake on cross-goroutine rx.Close()")
+	}
+}
+
+func TestFuture_OneshotCancellationAlreadyClosed(t *testing.T) {
+	tx, rx := Oneshot[int]()
+	rx.Close()
+	w := &countingWaker{}
+	if _, ok := tx.Cancellation().Poll(NewContext(w)); !ok {
+		t.Fatal("Cancellation() not ready on first poll after receiver closed")
+	}
+	if w.clones.Load() != w.drops.Load() {
+		t.Fatalf("waker leaked: clones=%d drops=%d", w.clones.Load(), w.drops.Load())
+	}
+	if tx.s.txWaker != nil {
+		t.Fatal("txWaker stored for already-closed receiver")
+	}
+}
+
+func TestFuture_OneshotCancellationWakerCleanup(t *testing.T) {
+	w := &countingWaker{}
+	cx := NewContext(w)
+
+	tx1, rx1 := Oneshot[int]()
+	cancelFut := tx1.Cancellation()
+	for range 4 {
+		if _, ok := cancelFut.Poll(cx); ok {
+			t.Fatal("Cancellation() ready while receiver open")
+		}
+	}
+	if w.clones.Load() != 4 || w.drops.Load() != 3 {
+		t.Fatalf("re-poll waker counts: clones=%d drops=%d", w.clones.Load(), w.drops.Load())
+	}
+	cancelFut.(canceler).Cancel()
+	if w.drops.Load() != 4 || tx1.s.txWaker != nil {
+		t.Fatalf("Cancel() did not drop txWaker: drops=%d txWaker=%v", w.drops.Load(), tx1.s.txWaker)
+	}
+	rx1.Close()
+
+	tx2, rx2 := Oneshot[int]()
+	if _, ok := tx2.Cancellation().Poll(cx); ok {
+		t.Fatal("Cancellation() ready before Send")
+	}
+	if err := tx2.Send(42); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if tx2.s.txWaker != nil {
+		t.Fatal("Send() left txWaker set")
+	}
+	if w.clones.Load() != w.drops.Load()+w.wakes.Load() {
+		t.Fatalf("waker leak after Send: clones=%d drops=%d wakes=%d", w.clones.Load(), w.drops.Load(), w.wakes.Load())
+	}
+	rx2.Close()
+
+	tx3, rx3 := Oneshot[int]()
+	if _, ok := tx3.Cancellation().Poll(cx); ok {
+		t.Fatal("Cancellation() ready before Close")
+	}
+	tx3.Close()
+	if tx3.s.txWaker != nil {
+		t.Fatal("Close() left txWaker set")
+	}
+	if w.clones.Load() != w.drops.Load()+w.wakes.Load() {
+		t.Fatalf("waker leak after Close: clones=%d drops=%d wakes=%d", w.clones.Load(), w.drops.Load(), w.wakes.Load())
+	}
+	rx3.Close()
+
+	cfg := DefaultTestSchedulerConfig()
+	cfg.AllowParking = false
+	ts := NewTestScheduler(cfg)
+	tx4, rx4 := Oneshot[int]()
+	winTx, winRx := Oneshot[int]()
+	task := ts.Foreground().Spawn(func(cx *Scope) (int, error) {
+		won := Select(cx,
+			Case[Result[int]](winRx, nil),
+			Case(tx4.Cancellation(), nil),
+		)
+		return won, nil
+	})
+	ts.Run()
+	if err := winTx.Send(1); err != nil {
+		t.Fatalf("winTx.Send: %v", err)
+	}
+	ts.Run()
+	if !task.IsReady() {
+		t.Fatal("Select task did not finish")
+	}
+	if tx4.s.txWaker != nil {
+		t.Fatal("Select did not drop txWaker when cancellation branch lost")
+	}
+	rx4.Close()
+	tx4.Close()
+}
+
 func TestChan_ConcurrentCloseCloneAndTrySend(t *testing.T) {
 	for iter := range 200 {
 		tx, rx := Chan[int](0)
