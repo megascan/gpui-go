@@ -58,6 +58,163 @@ type DirectXRenderer struct {
 
 	skipDraws  bool
 	background gpui.WindowBackgroundAppearance
+
+	pathPaintScratch []gpui.PathPaint
+	pathCurveScratch []gpui.PathCurve
+	pathTileScratch  []gpui.PathTile
+
+	viewportScratch [1]d3d.D3D11_VIEWPORT
+	srvScratch      [2]*d3d.ID3D11ShaderResourceView
+	rtvScratch      [1]*d3d.ID3D11RenderTargetView
+	cbScratch       [1]*d3d.ID3D11Buffer
+	samplerScratch  [1]*d3d.ID3D11SamplerState
+}
+
+const inlineAtlasViewCap = 8
+
+type cachedAtlasView struct {
+	id   gpui.AtlasTextureID
+	view *d3d.ID3D11ShaderResourceView
+	ok   bool
+}
+
+type directXBindContext interface {
+	RSSetViewports(viewports []d3d.D3D11_VIEWPORT)
+	VSSetShaderResources(startSlot uint32, views []*d3d.ID3D11ShaderResourceView)
+	PSSetShaderResources(startSlot uint32, views []*d3d.ID3D11ShaderResourceView)
+	VSSetShader(shader *d3d.ID3D11VertexShader)
+	PSSetShader(shader *d3d.ID3D11PixelShader)
+	OMSetBlendState(state *d3d.ID3D11BlendState, blendFactor *[4]float32, sampleMask uint32)
+	OMSetDepthStencilState(state *d3d.ID3D11DepthStencilState, stencilRef uint32)
+}
+
+type directXAtlasViewSource interface {
+	GetTextureView(id gpui.AtlasTextureID) ([1]*d3d.ID3D11ShaderResourceView, bool)
+}
+
+type directXPassState struct {
+	minDepth          float32
+	maxDepth          float32
+	vertexShader      *d3d.ID3D11VertexShader
+	pixelShader       *d3d.ID3D11PixelShader
+	instanceSRV       *d3d.ID3D11ShaderResourceView
+	blendState        *d3d.ID3D11BlendState
+	depthStencilState *d3d.ID3D11DepthStencilState
+	spriteSRV         *d3d.ID3D11ShaderResourceView
+	hasSpriteSRV      bool
+
+	atlasViewsInline [inlineAtlasViewCap]cachedAtlasView
+	atlasViewsLen    int
+	atlasViewsExtra  []cachedAtlasView
+	releaseView      func(*d3d.ID3D11ShaderResourceView)
+}
+
+func newDirectXPassState() directXPassState {
+	return directXPassState{
+		minDepth: 0.0,
+		maxDepth: 1.0,
+	}
+}
+
+func (s *directXPassState) setViewportDepthRange(ctx directXBindContext, base d3d.D3D11_VIEWPORT, minDepth, maxDepth float32, scratch *[1]d3d.D3D11_VIEWPORT) {
+	if s.minDepth == minDepth && s.maxDepth == maxDepth {
+		return
+	}
+	base.MinDepth = minDepth
+	base.MaxDepth = maxDepth
+	scratch[0] = base
+	ctx.RSSetViewports(scratch[:])
+	s.minDepth = minDepth
+	s.maxDepth = maxDepth
+}
+
+func (s *directXPassState) setPipelineState(
+	ctx directXBindContext,
+	instanceSRV *d3d.ID3D11ShaderResourceView,
+	vertexShader *d3d.ID3D11VertexShader,
+	pixelShader *d3d.ID3D11PixelShader,
+	blendState *d3d.ID3D11BlendState,
+	depthStencilState *d3d.ID3D11DepthStencilState,
+	srvScratch []*d3d.ID3D11ShaderResourceView,
+) {
+	if s.instanceSRV != instanceSRV {
+		srvScratch[0] = instanceSRV
+		ctx.VSSetShaderResources(1, srvScratch[:1])
+		ctx.PSSetShaderResources(1, srvScratch[:1])
+		srvScratch[0] = nil
+		s.instanceSRV = instanceSRV
+	}
+	if s.vertexShader != vertexShader {
+		ctx.VSSetShader(vertexShader)
+		s.vertexShader = vertexShader
+	}
+	if s.pixelShader != pixelShader {
+		ctx.PSSetShader(pixelShader)
+		s.pixelShader = pixelShader
+	}
+	if s.blendState != blendState {
+		ctx.OMSetBlendState(blendState, nil, 0xFFFFFFFF)
+		s.blendState = blendState
+	}
+	if s.depthStencilState != depthStencilState {
+		ctx.OMSetDepthStencilState(depthStencilState, 0)
+		s.depthStencilState = depthStencilState
+	}
+}
+
+func (s *directXPassState) setSpriteSRV(ctx directXBindContext, spriteSRV *d3d.ID3D11ShaderResourceView, srvScratch []*d3d.ID3D11ShaderResourceView) {
+	if s.hasSpriteSRV && s.spriteSRV == spriteSRV {
+		return
+	}
+	srvScratch[0] = spriteSRV
+	ctx.VSSetShaderResources(0, srvScratch[:1])
+	ctx.PSSetShaderResources(0, srvScratch[:1])
+	srvScratch[0] = nil
+	s.spriteSRV = spriteSRV
+	s.hasSpriteSRV = true
+}
+
+func (s *directXPassState) getAtlasTextureView(atlas directXAtlasViewSource, textureID gpui.AtlasTextureID) (*d3d.ID3D11ShaderResourceView, bool) {
+	for i := range s.atlasViewsLen {
+		if s.atlasViewsInline[i].id == textureID {
+			return s.atlasViewsInline[i].view, s.atlasViewsInline[i].ok
+		}
+	}
+	for i := range s.atlasViewsExtra {
+		if s.atlasViewsExtra[i].id == textureID {
+			return s.atlasViewsExtra[i].view, s.atlasViewsExtra[i].ok
+		}
+	}
+	textureView, ok := atlas.GetTextureView(textureID)
+	entry := cachedAtlasView{id: textureID, view: textureView[0], ok: ok}
+	if s.atlasViewsLen < len(s.atlasViewsInline) {
+		s.atlasViewsInline[s.atlasViewsLen] = entry
+		s.atlasViewsLen++
+	} else {
+		s.atlasViewsExtra = append(s.atlasViewsExtra, entry)
+	}
+	return entry.view, entry.ok
+}
+
+func (s *directXPassState) release() {
+	release := s.releaseView
+	if release == nil {
+		release = releaseCOM[d3d.ID3D11ShaderResourceView]
+	}
+	for i := range s.atlasViewsLen {
+		if s.atlasViewsInline[i].view != nil {
+			release(s.atlasViewsInline[i].view)
+			s.atlasViewsInline[i].view = nil
+		}
+	}
+	s.atlasViewsLen = 0
+	for i := range s.atlasViewsExtra {
+		if s.atlasViewsExtra[i].view != nil {
+			release(s.atlasViewsExtra[i].view)
+			s.atlasViewsExtra[i].view = nil
+		}
+	}
+	s.atlasViewsExtra = nil
 }
 
 // DirectXRendererDevices are the Direct3D objects a renderer draws with; each field is one
@@ -266,14 +423,15 @@ func (r *DirectXRenderer) preDraw(clearColor *[4]float32, depthScale float32) er
 	if r.fontInfo.isBgr {
 		isBgr = 1
 	}
-	if err := updateBuffer(deviceContext, r.globals.globalParamsBuffer, []globalParams{{
+	params := globalParams{
 		gammaRatios:               r.fontInfo.gammaRatios,
 		viewportSize:              [2]float32{resources.viewport.Width, resources.viewport.Height},
 		grayscaleEnhancedContrast: r.fontInfo.grayscaleEnhancedContrast,
 		subpixelEnhancedContrast:  r.fontInfo.subpixelEnhancedContrast,
 		isBgr:                     isBgr,
 		depthScale:                depthScale,
-	}}); err != nil {
+	}
+	if err := updateBufferValue(deviceContext, r.globals.globalParamsBuffer, &params); err != nil {
 		return err
 	}
 	if resources.renderTargetView == nil {
@@ -284,11 +442,22 @@ func (r *DirectXRenderer) preDraw(clearColor *[4]float32, depthScale float32) er
 		return errors.New("missing depth stencil view")
 	}
 	deviceContext.ClearDepthStencilView(resources.depthStencilView, d3d.D3D11_CLEAR_DEPTH, 0.0, 0)
-	deviceContext.OMSetRenderTargets([]*d3d.ID3D11RenderTargetView{resources.renderTargetView}, resources.depthStencilView)
-	deviceContext.RSSetViewports([]d3d.D3D11_VIEWPORT{resources.viewport})
-	deviceContext.VSSetConstantBuffers(0, []*d3d.ID3D11Buffer{r.globals.globalParamsBuffer})
-	deviceContext.VSSetConstantBuffers(1, []*d3d.ID3D11Buffer{r.globals.batchParamsBuffer})
-	deviceContext.PSSetConstantBuffers(0, []*d3d.ID3D11Buffer{r.globals.globalParamsBuffer})
+	r.rtvScratch[0] = resources.renderTargetView
+	deviceContext.OMSetRenderTargets(r.rtvScratch[:], resources.depthStencilView)
+	r.rtvScratch[0] = nil
+	r.viewportScratch[0] = resources.viewport
+	deviceContext.RSSetViewports(r.viewportScratch[:])
+	deviceContext.IASetPrimitiveTopology(d3d.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP)
+	r.samplerScratch[0] = r.globals.sampler
+	deviceContext.PSSetSamplers(0, r.samplerScratch[:])
+	r.samplerScratch[0] = nil
+	r.cbScratch[0] = r.globals.globalParamsBuffer
+	deviceContext.VSSetConstantBuffers(0, r.cbScratch[:])
+	r.cbScratch[0] = r.globals.batchParamsBuffer
+	deviceContext.VSSetConstantBuffers(1, r.cbScratch[:])
+	r.cbScratch[0] = r.globals.globalParamsBuffer
+	deviceContext.PSSetConstantBuffers(0, r.cbScratch[:])
+	r.cbScratch[0] = nil
 	return nil
 }
 
@@ -452,6 +621,9 @@ func (r *DirectXRenderer) renderWithClearColor(scene *gpui.Scene, clearColor [4]
 		return err
 	}
 
+	pass := newDirectXPassState()
+	defer pass.release()
+
 	var ann *d3d.ID3DUserDefinedAnnotation
 	if r.devices != nil && r.devices.annotation != nil && r.devices.annotation.GetStatus() {
 		ann = r.devices.annotation
@@ -462,7 +634,7 @@ func (r *DirectXRenderer) renderWithClearColor(scene *gpui.Scene, clearColor [4]
 		if ann != nil {
 			a = newAnnotation(ann, fmt.Sprintf("opaque quads (%d)", len(scene.Quads)))
 		}
-		err := r.drawOpaqueQuads(len(scene.Quads))
+		err := r.drawOpaqueQuads(len(scene.Quads), &pass)
 		a.End()
 		if err != nil {
 			return err
@@ -476,7 +648,7 @@ func (r *DirectXRenderer) renderWithClearColor(scene *gpui.Scene, clearColor [4]
 		if ann != nil {
 			a = newAnnotation(ann, batch.Label())
 		}
-		err := r.drawBatch(scene, batch, depthScale, &quadCursor, &pathTileCursor)
+		err := r.drawBatch(scene, batch, depthScale, &quadCursor, &pathTileCursor, &pass)
 		a.End()
 		if err != nil {
 			return fmt.Errorf("scene too large:%d paths, %d shadows, %d quads, %d underlines, %d mono, %d subpixel, %d poly, %d surfaces: %w",
@@ -496,37 +668,37 @@ func (r *DirectXRenderer) renderWithClearColor(scene *gpui.Scene, clearColor [4]
 	return nil
 }
 
-func (r *DirectXRenderer) drawBatch(scene *gpui.Scene, batch gpui.PrimitiveBatch, depthScale float32, quadCursor *uint32, pathTileCursor *int) error {
+func (r *DirectXRenderer) drawBatch(scene *gpui.Scene, batch gpui.PrimitiveBatch, depthScale float32, quadCursor *uint32, pathTileCursor *int, pass *directXPassState) error {
 	if _, ok := batch.(gpui.PrimitiveBatchQuads); ok {
-		if err := r.setViewportDepthRange(0.0, 1.0); err != nil {
+		if err := r.setViewportDepthRange(0.0, 1.0, pass); err != nil {
 			return err
 		}
 	} else {
 		depth := gpui.QuadDepth(*quadCursor, depthScale)
-		if err := r.setViewportDepthRange(depth, depth); err != nil {
+		if err := r.setViewportDepthRange(depth, depth, pass); err != nil {
 			return err
 		}
 	}
 	switch b := batch.(type) {
 	case gpui.PrimitiveBatchShadows:
-		return r.drawShadows(b.Start, b.End-b.Start)
+		return r.drawShadows(b.Start, b.End-b.Start, pass)
 	case gpui.PrimitiveBatchQuads:
 		*quadCursor += uint32(b.End - b.Start)
-		return r.drawQuads(b.Start, b.End-b.Start)
+		return r.drawQuads(b.Start, b.End-b.Start, pass)
 	case gpui.PrimitiveBatchPaths:
 		tilesStart := *pathTileCursor
 		for _, path := range scene.Paths[b.Start:b.End] {
 			*pathTileCursor += path.TileCount()
 		}
-		return r.drawPaths(tilesStart, *pathTileCursor)
+		return r.drawPaths(tilesStart, *pathTileCursor, pass)
 	case gpui.PrimitiveBatchUnderlines:
-		return r.drawUnderlines(b.Start, b.End-b.Start)
+		return r.drawUnderlines(b.Start, b.End-b.Start, pass)
 	case gpui.PrimitiveBatchMonochromeSprites:
-		return r.drawMonochromeSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start)
+		return r.drawMonochromeSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start, pass)
 	case gpui.PrimitiveBatchSubpixelSprites:
-		return r.drawSubpixelSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start)
+		return r.drawSubpixelSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start, pass)
 	case gpui.PrimitiveBatchPolychromeSprites:
-		return r.drawPolychromeSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start)
+		return r.drawPolychromeSprites(b.TextureID, b.Range.Start, b.Range.End-b.Range.Start, pass)
 	case gpui.PrimitiveBatchSurfaces:
 		return r.drawSurfaces(scene.Surfaces[b.Start:b.End])
 	case gpui.PrimitiveBatchNativeViews:
@@ -596,17 +768,14 @@ func (r *DirectXRenderer) RenderToImage(scene *gpui.Scene, backgroundAppearance 
 	return &image.RGBA{Pix: pixels, Stride: rowBytes, Rect: image.Rect(0, 0, int(width), int(height))}, nil
 }
 
-func (r *DirectXRenderer) setViewportDepthRange(minimumDepth, maximumDepth float32) error {
+func (r *DirectXRenderer) setViewportDepthRange(minimumDepth, maximumDepth float32, pass *directXPassState) error {
 	if r.devices == nil {
 		return errors.New("devices missing")
 	}
 	if r.resources == nil {
 		return errors.New("resources missing")
 	}
-	viewport := r.resources.viewport
-	viewport.MinDepth = minimumDepth
-	viewport.MaxDepth = maximumDepth
-	r.devices.DeviceContext.RSSetViewports([]d3d.D3D11_VIEWPORT{viewport})
+	pass.setViewportDepthRange(r.devices.DeviceContext, r.resources.viewport, minimumDepth, maximumDepth, &r.viewportScratch)
 	return nil
 }
 
@@ -617,7 +786,7 @@ func (r *DirectXRenderer) batchParamsBuffer() (*d3d.ID3D11Buffer, error) {
 	return r.globals.batchParamsBuffer, nil
 }
 
-func (r *DirectXRenderer) drawOpaqueQuads(quadCount int) error {
+func (r *DirectXRenderer) drawOpaqueQuads(quadCount int, pass *directXPassState) error {
 	if r.devices == nil {
 		return errors.New("devices missing")
 	}
@@ -625,7 +794,7 @@ func (r *DirectXRenderer) drawOpaqueQuads(quadCount int) error {
 	if err != nil {
 		return err
 	}
-	return r.pipelines.opaqueQuadPipeline.draw(r.devices.DeviceContext, r.pipelines.quadPipeline, buffer, uint32(quadCount))
+	return r.pipelines.opaqueQuadPipeline.draw(r.devices.DeviceContext, r.pipelines.quadPipeline, buffer, uint32(quadCount), pass, r.srvScratch[:1])
 }
 
 // Resize resizes the swap chain and recreates the render target and depth buffer; sizes are
@@ -691,6 +860,25 @@ func (r *DirectXRenderer) DeviceLost() bool { return false }
 // Recover does nothing: recovery goes through HandleDeviceLost with the platform's new devices.
 func (r *DirectXRenderer) Recover(handle gpui.RawWindowHandle) error { return nil }
 
+func (r *DirectXRenderer) preparePathTileData(paths []gpui.PaintedPath) ([]gpui.PathPaint, []gpui.PathCurve, []gpui.PathTile) {
+	if len(paths) == 0 {
+		r.pathPaintScratch = r.pathPaintScratch[:0]
+		r.pathCurveScratch = r.pathCurveScratch[:0]
+		r.pathTileScratch = r.pathTileScratch[:0]
+		return nil, nil, nil
+	}
+	paints := r.pathPaintScratch[:0]
+	curves := r.pathCurveScratch[:0]
+	tiles := r.pathTileScratch[:0]
+	for _, path := range paths {
+		path.AppendTo(&paints, &curves, &tiles)
+	}
+	r.pathPaintScratch = paints
+	r.pathCurveScratch = curves
+	r.pathTileScratch = tiles
+	return paints, curves, tiles
+}
+
 func (r *DirectXRenderer) uploadSceneBuffers(scene *gpui.Scene) error {
 	if r.devices == nil {
 		return errors.New("devices missing")
@@ -710,12 +898,7 @@ func (r *DirectXRenderer) uploadSceneBuffers(scene *gpui.Scene) error {
 		}
 	}
 	if len(scene.Paths) != 0 {
-		paints := make([]gpui.PathPaint, 0, len(scene.Paths))
-		var curves []gpui.PathCurve
-		var tiles []gpui.PathTile
-		for _, path := range scene.Paths {
-			path.AppendTo(&paints, &curves, &tiles)
-		}
+		paints, curves, tiles := r.preparePathTileData(scene.Paths)
 		if err := p.pathTilePipeline.updateBuffer(device, context, tiles); err != nil {
 			return err
 		}
@@ -725,9 +908,16 @@ func (r *DirectXRenderer) uploadSceneBuffers(scene *gpui.Scene) error {
 		if err := p.pathPaints.write(device, context, paints); err != nil {
 			return err
 		}
-		buffers := []*d3d.ID3D11ShaderResourceView{p.pathCurves.view, p.pathPaints.view}
-		context.VSSetShaderResources(2, buffers)
-		context.PSSetShaderResources(2, buffers)
+		r.srvScratch[0] = p.pathCurves.view
+		r.srvScratch[1] = p.pathPaints.view
+		context.VSSetShaderResources(2, r.srvScratch[:2])
+		context.PSSetShaderResources(2, r.srvScratch[:2])
+		r.srvScratch[0] = nil
+		r.srvScratch[1] = nil
+	} else {
+		r.pathPaintScratch = r.pathPaintScratch[:0]
+		r.pathCurveScratch = r.pathCurveScratch[:0]
+		r.pathTileScratch = r.pathTileScratch[:0]
 	}
 	if len(scene.Underlines) != 0 {
 		if err := p.underlinePipeline.updateBuffer(device, context, scene.Underlines); err != nil {
@@ -752,7 +942,7 @@ func (r *DirectXRenderer) uploadSceneBuffers(scene *gpui.Scene) error {
 	return nil
 }
 
-func drawRangeOf[T any](r *DirectXRenderer, pipeline *pipelineState[T], start, length int) error {
+func drawRangeOf[T any](r *DirectXRenderer, pipeline *pipelineState[T], start, length int, pass *directXPassState) error {
 	if length == 0 {
 		return nil
 	}
@@ -763,57 +953,56 @@ func drawRangeOf[T any](r *DirectXRenderer, pipeline *pipelineState[T], start, l
 	if err != nil {
 		return err
 	}
-	return pipeline.drawRange(r.devices.DeviceContext, buffer, uint32(start), uint32(length))
+	return pipeline.drawRange(r.devices.DeviceContext, buffer, uint32(start), uint32(length), pass, r.srvScratch[:1])
 }
 
-func (r *DirectXRenderer) drawShadows(start, length int) error {
-	return drawRangeOf(r, r.pipelines.shadowPipeline, start, length)
+func (r *DirectXRenderer) drawShadows(start, length int, pass *directXPassState) error {
+	return drawRangeOf(r, r.pipelines.shadowPipeline, start, length, pass)
 }
 
-func (r *DirectXRenderer) drawQuads(start, length int) error {
-	return drawRangeOf(r, r.pipelines.quadPipeline, start, length)
+func (r *DirectXRenderer) drawQuads(start, length int, pass *directXPassState) error {
+	return drawRangeOf(r, r.pipelines.quadPipeline, start, length, pass)
 }
 
-func (r *DirectXRenderer) drawPaths(tileStart, tileEnd int) error {
+func (r *DirectXRenderer) drawPaths(tileStart, tileEnd int, pass *directXPassState) error {
 	if tileStart >= tileEnd {
 		return nil
 	}
-	return drawRangeOf(r, r.pipelines.pathTilePipeline, tileStart, tileEnd-tileStart)
+	return drawRangeOf(r, r.pipelines.pathTilePipeline, tileStart, tileEnd-tileStart, pass)
 }
 
-func (r *DirectXRenderer) drawUnderlines(start, length int) error {
-	return drawRangeOf(r, r.pipelines.underlinePipeline, start, length)
+func (r *DirectXRenderer) drawUnderlines(start, length int, pass *directXPassState) error {
+	return drawRangeOf(r, r.pipelines.underlinePipeline, start, length, pass)
 }
 
-func drawSpritesOf[T any](r *DirectXRenderer, pipeline *pipelineState[T], textureID gpui.AtlasTextureID, start, length int) error {
+func drawSpritesOf[T any](r *DirectXRenderer, pipeline *pipelineState[T], textureID gpui.AtlasTextureID, start, length int, pass *directXPassState) error {
 	if length == 0 {
 		return nil
 	}
 	if r.devices == nil {
 		return errors.New("devices missing")
 	}
-	textureView, ok := r.atlas.GetTextureView(textureID)
+	textureView, ok := pass.getAtlasTextureView(r.atlas, textureID)
 	if !ok {
 		return nil
 	}
-	defer releaseCOM(textureView[0])
 	buffer, err := r.batchParamsBuffer()
 	if err != nil {
 		return err
 	}
-	return pipeline.drawRangeWithTexture(r.devices.DeviceContext, textureView[:], buffer, []*d3d.ID3D11SamplerState{r.globals.sampler}, uint32(start), uint32(length))
+	return pipeline.drawRangeWithTexture(r.devices.DeviceContext, textureView, buffer, uint32(start), uint32(length), pass, r.srvScratch[:1])
 }
 
-func (r *DirectXRenderer) drawMonochromeSprites(textureID gpui.AtlasTextureID, start, length int) error {
-	return drawSpritesOf(r, r.pipelines.monoSprites, textureID, start, length)
+func (r *DirectXRenderer) drawMonochromeSprites(textureID gpui.AtlasTextureID, start, length int, pass *directXPassState) error {
+	return drawSpritesOf(r, r.pipelines.monoSprites, textureID, start, length, pass)
 }
 
-func (r *DirectXRenderer) drawSubpixelSprites(textureID gpui.AtlasTextureID, start, length int) error {
-	return drawSpritesOf(r, r.pipelines.subpixelSprites, textureID, start, length)
+func (r *DirectXRenderer) drawSubpixelSprites(textureID gpui.AtlasTextureID, start, length int, pass *directXPassState) error {
+	return drawSpritesOf(r, r.pipelines.subpixelSprites, textureID, start, length, pass)
 }
 
-func (r *DirectXRenderer) drawPolychromeSprites(textureID gpui.AtlasTextureID, start, length int) error {
-	return drawSpritesOf(r, r.pipelines.polySprites, textureID, start, length)
+func (r *DirectXRenderer) drawPolychromeSprites(textureID gpui.AtlasTextureID, start, length int, pass *directXPassState) error {
+	return drawSpritesOf(r, r.pipelines.polySprites, textureID, start, length, pass)
 }
 
 func (r *DirectXRenderer) drawSurfaces(surfaces []gpui.PaintSurface) error {
@@ -952,6 +1141,9 @@ func (r *DirectXRenderer) Destroy() {
 		r.devices.Release()
 		r.devices = nil
 	}
+	r.pathPaintScratch = nil
+	r.pathCurveScratch = nil
+	r.pathTileScratch = nil
 }
 
 func newDirectXResources(devices *DirectXRendererDevices, width, height uint32, hwnd win32.HWND, disableDirectComposition bool) (*directXResources, error) {
@@ -1307,29 +1499,27 @@ func (p *pipelineState[T]) updateBuffer(device *d3d.ID3D11Device, deviceContext 
 	return p.instances.write(device, deviceContext, data)
 }
 
-func (p *pipelineState[T]) drawRange(deviceContext *d3d.ID3D11DeviceContext, batchParamsBuffer *d3d.ID3D11Buffer, firstInstance, instanceCount uint32) error {
+func (p *pipelineState[T]) drawRange(deviceContext *d3d.ID3D11DeviceContext, batchParamsBuffer *d3d.ID3D11Buffer, firstInstance, instanceCount uint32, pass *directXPassState, srvScratch []*d3d.ID3D11ShaderResourceView) error {
 	if err := p.ensureRange(firstInstance, instanceCount); err != nil {
 		return err
 	}
 	if err := updateBatchStart(deviceContext, batchParamsBuffer, firstInstance); err != nil {
 		return err
 	}
-	setPipelineState(deviceContext, []*d3d.ID3D11ShaderResourceView{p.instances.view}, d3d.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, p.vertex, p.fragment, p.blendState, p.depthStencilState)
+	pass.setPipelineState(deviceContext, p.instances.view, p.vertex, p.fragment, p.blendState, p.depthStencilState, srvScratch)
 	deviceContext.DrawInstanced(4, instanceCount, 0, 0)
 	return nil
 }
 
-func (p *pipelineState[T]) drawRangeWithTexture(deviceContext *d3d.ID3D11DeviceContext, texture []*d3d.ID3D11ShaderResourceView, batchParamsBuffer *d3d.ID3D11Buffer, sampler []*d3d.ID3D11SamplerState, firstInstance, instanceCount uint32) error {
+func (p *pipelineState[T]) drawRangeWithTexture(deviceContext *d3d.ID3D11DeviceContext, texture *d3d.ID3D11ShaderResourceView, batchParamsBuffer *d3d.ID3D11Buffer, firstInstance, instanceCount uint32, pass *directXPassState, srvScratch []*d3d.ID3D11ShaderResourceView) error {
 	if err := p.ensureRange(firstInstance, instanceCount); err != nil {
 		return err
 	}
 	if err := updateBatchStart(deviceContext, batchParamsBuffer, firstInstance); err != nil {
 		return err
 	}
-	setPipelineState(deviceContext, []*d3d.ID3D11ShaderResourceView{p.instances.view}, d3d.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, p.vertex, p.fragment, p.blendState, p.depthStencilState)
-	deviceContext.PSSetSamplers(0, sampler)
-	deviceContext.VSSetShaderResources(0, texture)
-	deviceContext.PSSetShaderResources(0, texture)
+	pass.setPipelineState(deviceContext, p.instances.view, p.vertex, p.fragment, p.blendState, p.depthStencilState, srvScratch)
+	pass.setSpriteSRV(deviceContext, texture, srvScratch)
 	deviceContext.DrawInstanced(4, instanceCount, 0, 0)
 	return nil
 }
@@ -1381,7 +1571,7 @@ func newOpaqueQuadPipeline(device *d3d.ID3D11Device) (*opaqueQuadPipeline, error
 	return &opaqueQuadPipeline{vertex: vertex, fragment: fragment, blendState: blendState, depthStencilState: depthStencilState}, nil
 }
 
-func (o *opaqueQuadPipeline) draw(deviceContext *d3d.ID3D11DeviceContext, quadPipeline *pipelineState[gpui.Quad], batchParamsBuffer *d3d.ID3D11Buffer, quadCount uint32) error {
+func (o *opaqueQuadPipeline) draw(deviceContext *d3d.ID3D11DeviceContext, quadPipeline *pipelineState[gpui.Quad], batchParamsBuffer *d3d.ID3D11Buffer, quadCount uint32, pass *directXPassState, srvScratch []*d3d.ID3D11ShaderResourceView) error {
 	if quadCount == 0 {
 		return nil
 	}
@@ -1391,7 +1581,7 @@ func (o *opaqueQuadPipeline) draw(deviceContext *d3d.ID3D11DeviceContext, quadPi
 	if err := updateBatchStart(deviceContext, batchParamsBuffer, quadCount-1); err != nil {
 		return err
 	}
-	setPipelineState(deviceContext, []*d3d.ID3D11ShaderResourceView{quadPipeline.instances.view}, d3d.D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP, o.vertex, o.fragment, o.blendState, o.depthStencilState)
+	pass.setPipelineState(deviceContext, quadPipeline.instances.view, o.vertex, o.fragment, o.blendState, o.depthStencilState, srvScratch)
 	deviceContext.DrawInstanced(4, quadCount, 0, 0)
 	return nil
 }
@@ -1482,7 +1672,7 @@ func createRenderTargetAndItsView(swapChain *d3d.IDXGISwapChain1, device *d3d.ID
 }
 
 func setViewport(deviceContext *d3d.ID3D11DeviceContext, width, height float32) d3d.D3D11_VIEWPORT {
-	viewport := []d3d.D3D11_VIEWPORT{{
+	viewport := [1]d3d.D3D11_VIEWPORT{{
 		TopLeftX: 0.0,
 		TopLeftY: 0.0,
 		Width:    width,
@@ -1490,7 +1680,7 @@ func setViewport(deviceContext *d3d.ID3D11DeviceContext, width, height float32) 
 		MinDepth: 0.0,
 		MaxDepth: 1.0,
 	}}
-	deviceContext.RSSetViewports(viewport)
+	deviceContext.RSSetViewports(viewport[:])
 	return viewport[0]
 }
 
@@ -1671,18 +1861,21 @@ func updateBuffer[T any](deviceContext *d3d.ID3D11DeviceContext, buffer *d3d.ID3
 	return nil
 }
 
-func updateBatchStart(deviceContext *d3d.ID3D11DeviceContext, buffer *d3d.ID3D11Buffer, firstInstance uint32) error {
-	return updateBuffer(deviceContext, buffer, []batchParams{{startIndex: firstInstance}})
+func updateBufferValue[T any](deviceContext *d3d.ID3D11DeviceContext, buffer *d3d.ID3D11Buffer, value *T) error {
+	dest, err := deviceContext.Map(buffer.Resource(), 0, d3d.D3D11_MAP_WRITE_DISCARD, 0)
+	if err != nil {
+		return err
+	}
+	n := sizeOf[T]()
+	src := unsafe.Slice((*byte)(unsafe.Pointer(value)), n)
+	copy(unsafe.Slice((*byte)(dest.PData), n), src)
+	deviceContext.Unmap(buffer.Resource(), 0)
+	return nil
 }
 
-func setPipelineState(deviceContext *d3d.ID3D11DeviceContext, bufferView []*d3d.ID3D11ShaderResourceView, topology uint32, vertexShader *d3d.ID3D11VertexShader, fragmentShader *d3d.ID3D11PixelShader, blendState *d3d.ID3D11BlendState, depthStencilState *d3d.ID3D11DepthStencilState) {
-	deviceContext.VSSetShaderResources(1, bufferView)
-	deviceContext.PSSetShaderResources(1, bufferView)
-	deviceContext.IASetPrimitiveTopology(topology)
-	deviceContext.VSSetShader(vertexShader)
-	deviceContext.PSSetShader(fragmentShader)
-	deviceContext.OMSetBlendState(blendState, nil, 0xFFFFFFFF)
-	deviceContext.OMSetDepthStencilState(depthStencilState, 0)
+func updateBatchStart(deviceContext *d3d.ID3D11DeviceContext, buffer *d3d.ID3D11Buffer, firstInstance uint32) error {
+	params := batchParams{startIndex: firstInstance}
+	return updateBufferValue(deviceContext, buffer, &params)
 }
 
 func reportLiveObjects(device *d3d.ID3D11Device) error {
