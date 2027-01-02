@@ -556,6 +556,11 @@ func (i *Interactivity) AriaErrorMessage(id SharedString) {
 	i.aria.errorMessage = Some(id)
 }
 
+// HasAriaDescription reports whether an accessible description has been set.
+func (i *Interactivity) HasAriaDescription() bool {
+	return i.aria.description.IsSome()
+}
+
 // HasAriaKeyshortcuts reports whether accessible keyboard shortcuts have been set.
 func (i *Interactivity) HasAriaKeyshortcuts() bool {
 	return i.aria.keyshortcuts.IsSome()
