@@ -15,8 +15,11 @@ const (
 type SwitchState struct {
 	Checked  bool
 	Disabled bool
-	Focused  bool
-	// FocusVisible is true when Focused follows keyboard input.
+	// Focused is true when the switch has focus (requires a non-nil window and cx
+	// for auto-managed focus).
+	Focused bool
+	// FocusVisible is true when Focused follows keyboard input. Enabled controls
+	// also attach DefaultFocusRing via container .FocusVisible(...).
 	FocusVisible bool
 }
 

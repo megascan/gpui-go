@@ -57,8 +57,11 @@ func (s CheckState) String() string {
 type CheckboxState struct {
 	CheckState CheckState
 	Disabled   bool
-	Focused    bool
-	// FocusVisible is true when Focused follows keyboard input.
+	// Focused is true when the checkbox has focus (requires a non-nil window and cx
+	// for auto-managed focus).
+	Focused bool
+	// FocusVisible is true when Focused follows keyboard input. Enabled controls
+	// also attach DefaultFocusRing via container .FocusVisible(...).
 	FocusVisible bool
 }
 

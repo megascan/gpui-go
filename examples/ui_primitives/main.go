@@ -85,9 +85,7 @@ func buttonStyle(primary bool, active bool) ui.ButtonStyle {
 					return styled(s).Bg(hoverBg)
 				})
 			}
-			return el.FocusVisible(func(s *gpui.StyleRefinement) *gpui.StyleRefinement {
-				return styled(s).BorderColor(colorFocusRing)
-			})
+			return el
 		},
 	}
 }
@@ -127,7 +125,7 @@ func checkboxStyle() ui.CheckboxStyle {
 			if st.Disabled {
 				fg = colorDisabledText
 			}
-			return el.TextSize(gpui.Px(13)).TextColor(fg)
+			return el.Rounded(gpui.Px(4)).TextSize(gpui.Px(13)).TextColor(fg)
 		},
 	}
 }
@@ -159,7 +157,7 @@ func switchStyle() ui.SwitchStyle {
 			if st.Disabled {
 				fg = colorDisabledText
 			}
-			return el.TextSize(gpui.Px(13)).TextColor(fg)
+			return el.Rounded(gpui.Px(4)).TextSize(gpui.Px(13)).TextColor(fg)
 		},
 	}
 }
