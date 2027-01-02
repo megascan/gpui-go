@@ -2,6 +2,7 @@ package gpui
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/megascan/gpui-go/scheduler"
 )
@@ -72,6 +73,20 @@ type ImageCacheElement struct {
 // Extend adds children to the element.
 func (e *ImageCacheElement) Extend(elements []AnyElement) {
 	e.children = append(e.children, elements...)
+}
+
+func (e *ImageCacheElement) appendChild(element AnyElement) {
+	e.children = append(e.children, element)
+}
+
+func (e *ImageCacheElement) appendChildren(children []IntoElement) {
+	if len(children) == 0 {
+		return
+	}
+	e.children = slices.Grow(e.children, len(children))
+	for _, child := range children {
+		e.children = append(e.children, child.IntoAnyElement())
+	}
 }
 
 // Style returns the element's style refinement.

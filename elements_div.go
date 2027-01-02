@@ -1561,6 +1561,20 @@ func (d *Div) Extend(elements []AnyElement) {
 	d.children = append(d.children, elements...)
 }
 
+func (d *Div) appendChild(element AnyElement) {
+	d.children = append(d.children, element)
+}
+
+func (d *Div) appendChildren(children []IntoElement) {
+	if len(children) == 0 {
+		return
+	}
+	d.children = slices.Grow(d.children, len(children))
+	for _, child := range children {
+		d.children = append(d.children, child.IntoAnyElement())
+	}
+}
+
 type ariaProperties struct {
 	authorID         Option[SharedString]
 	label            Option[SharedString]
