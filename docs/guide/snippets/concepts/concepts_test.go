@@ -2,6 +2,7 @@ package concepts
 
 import (
 	"testing"
+	"time"
 
 	"github.com/megascan/gpui-go"
 )
@@ -39,5 +40,45 @@ func TestConcepts_WorkspaceOwnsEditor(t *testing.T) {
 		})
 		defer workspace.Release()
 		vcx.RunUntilParked()
+	})
+}
+
+func TestConcepts_LifecycleAndPacing(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		view, vcx := tc.Cx().AddWindowView(func(_ *gpui.Window, cx *gpui.Context[LifecycleView]) *LifecycleView {
+			return NewLifecycleView(cx)
+		})
+		defer view.Release()
+		vcx.RunUntilParked()
+
+		vcx.Update(func(window *gpui.Window, _ *gpui.App) {
+			if got := window.InactiveFrameInterval(); got.IsSome() {
+				t.Fatalf("default InactiveFrameInterval = %v, want None", got)
+			}
+			want := 100 * time.Millisecond
+			if got := ConfigureInactivePacing(window, want); got != gpui.Some(want) {
+				t.Fatalf("InactiveFrameInterval = %v, want %v", got, want)
+			}
+			window.SetInactiveFrameInterval(gpui.None[time.Duration]())
+			if got := window.InactiveFrameInterval(); got.IsSome() {
+				t.Fatalf("cleared InactiveFrameInterval = %v, want None", got)
+			}
+		})
+
+		frameDrops := view.ReadWith(vcx, func(v *LifecycleView, _ *gpui.App) int { return v.frameDropCount })
+		if frameDrops == 0 {
+			t.Fatal("DeferFrameDrop callback did not run at end of draw")
+		}
+
+		view.Update(vcx, func(v *LifecycleView, cx *gpui.Context[LifecycleView]) {
+			v.mounted = false
+			cx.Notify()
+		})
+		vcx.RunUntilParked()
+
+		stateDrops := view.ReadWith(vcx, func(v *LifecycleView, _ *gpui.App) int { return v.stateDrops })
+		if stateDrops != 1 {
+			t.Fatalf("ElementStateDropper DropElementState calls = %d, want 1", stateDrops)
+		}
 	})
 }

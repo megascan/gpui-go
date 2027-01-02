@@ -8,11 +8,15 @@ Run any desktop example from the repository root:
 go run ./examples/<name>
 ```
 
-Build the web example for WebAssembly:
+Build the web gallery for WebAssembly:
 
 ```sh
-GOOS=js GOARCH=wasm go build -o web/app.wasm ./examples/web_hello_web
+GOOS=js GOARCH=wasm go build -o web/gpui-web-examples.wasm ./examples/web_hello_web
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/
+cp examples/web_hello_web/index.html examples/web_hello_web/gallery.js web/
 ```
+
+`web/gpui-web-examples.wasm` powers the `/prime-sieve` and `/dynamic-fonts` routes. See [Platforms](../docs/guide/platforms.md#web-goosjs) for building the remaining five gallery routes and serving path-based routes locally.
 
 Five examples also include `go test` suites (`animation`, `input`, `ownership_post`, `testing`, and `view_example`):
 

@@ -424,10 +424,19 @@ type focusMap struct {
 	slots          []focusSlot
 	freeHead       uint32
 	droppedHandles []FocusID
+	leakSink       weak.Pointer[scheduler.LeakSink]
 }
 
 func defaultFocusMap() *focusMap {
 	return &focusMap{slots: []focusSlot{{}}, freeHead: 1}
+}
+
+func newFocusMap(sink *scheduler.LeakSink) *focusMap {
+	m := defaultFocusMap()
+	if sink != nil {
+		m.leakSink = weak.Make(sink)
+	}
+	return m
 }
 
 func (m *focusMap) insert(ref *focusRef) FocusID {
@@ -478,24 +487,22 @@ func (id FocusID) IsFocused(window *Window) bool {
 
 // ContainsFocused reports whether the element associated with this id contains the focused
 // element or is itself focused.
-func (id FocusID) ContainsFocused(window *Window, cx *App) bool {
-	focused, ok := window.Focused(cx)
+func (id FocusID) ContainsFocused(window *Window, _ *App) bool {
+	focused, ok := window.focus.Get()
 	if !ok {
 		return false
 	}
-	defer focused.Release()
-	return id.contains(focused.id, window)
+	return id.contains(focused, window)
 }
 
 // WithinFocused reports whether the element associated with this id is contained within the
 // focused element or is itself focused.
-func (id FocusID) WithinFocused(window *Window, cx *App) bool {
-	focused, ok := window.Focused(cx)
+func (id FocusID) WithinFocused(window *Window, _ *App) bool {
+	focused, ok := window.focus.Get()
 	if !ok {
 		return false
 	}
-	defer focused.Release()
-	return focused.id.contains(id, window)
+	return focused.contains(id, window)
 }
 
 func (id FocusID) contains(other FocusID, window *Window) bool {
@@ -508,8 +515,9 @@ type focusHandleObject struct {
 }
 
 type focusHandleCleanup struct {
-	id      FocusID
-	handles weak.Pointer[focusMap]
+	id       FocusID
+	handles  weak.Pointer[focusMap]
+	leakSink weak.Pointer[scheduler.LeakSink]
 }
 
 // FocusHandle is a ref-counted handle used to track and manipulate the focused element in a
@@ -526,16 +534,24 @@ type FocusHandle struct {
 
 func newFocusHandleObject(id FocusID, handles *focusMap) *focusHandleObject {
 	object := &focusHandleObject{}
-	object.cleanup = runtime.AddCleanup(object, collectFocusHandle, focusHandleCleanup{id: id, handles: weak.Make(handles)})
+	var sink weak.Pointer[scheduler.LeakSink]
+	if handles != nil {
+		sink = handles.leakSink
+	}
+	object.cleanup = runtime.AddCleanup(object, collectFocusHandle, focusHandleCleanup{
+		id:       id,
+		handles:  weak.Make(handles),
+		leakSink: sink,
+	})
 	return object
 }
 
 func collectFocusHandle(c focusHandleCleanup) {
 	if currentLeakDetectionMode() == leakDetectionStrict {
-		recordStrictLeak(fmt.Sprintf("Focus handle %#v was collected without Release", c.id))
+		recordStrictLeak(c.leakSink, fmt.Sprintf("Focus handle %#v was collected without Release", c.id))
 	}
 	if handles := c.handles.Value(); handles != nil {
-		releaseFocusRef(c.id, handles)
+		releaseFocusRefFromCleanup(c.id, handles, c.leakSink)
 	}
 }
 
@@ -717,6 +733,26 @@ func releaseFocusRef(id FocusID, handles *focusMap) {
 	if previousCount == 1 {
 		handles.droppedHandles = append(handles.droppedHandles, id)
 	}
+}
+
+func releaseFocusRefFromCleanup(id FocusID, handles *focusMap, leakSink weak.Pointer[scheduler.LeakSink]) {
+	handles.mu.Lock()
+	focus, ok := handles.get(id)
+	if !ok {
+		handles.mu.Unlock()
+		recordStrictLeak(leakSink, fmt.Sprintf("Detected missing focus handle %#v during GC cleanup", id))
+		return
+	}
+	previousCount, decremented := atomicDecrIfNotZero(&focus.refCount)
+	if !decremented {
+		handles.mu.Unlock()
+		recordStrictLeak(leakSink, fmt.Sprintf("Detected over-release of focus handle %#v during GC cleanup", id))
+		return
+	}
+	if previousCount == 1 {
+		handles.droppedHandles = append(handles.droppedHandles, id)
+	}
+	handles.mu.Unlock()
 }
 
 // WeakFocusHandle is a weak reference to a focus handle.
@@ -2045,7 +2081,7 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 	a11yActiveFlag := new(atomic.Bool)
 	var closeA11yChannels func()
 
-	if runtime.GOARCH != "wasm" && !accessibilityForceDisabled {
+	if !accessibilityForceDisabled {
 		initialRootNode := a11y.NewNode(a11y.RoleWindow)
 		if title, ok := initialWindowTitle.Get(); ok {
 			initialRootNode.SetLabel(string(title))

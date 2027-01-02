@@ -169,6 +169,7 @@ func (w *webWindowInner) registerEventListeners() *WebEventListeners {
 		w.registerVisibilityChange(),
 		w.registerAppearanceChange(),
 		w.registerFullscreenChange(),
+		w.registerA11yKeyboardActivation(),
 	} {
 		if optional != nil {
 			handles = append(handles, optional)
@@ -612,100 +613,123 @@ func (w *webWindowInner) registerDrop() *EventListenerHandle {
 	return w.listen("drop", preventDefault)
 }
 
-func (w *webWindowInner) registerKeyDown() *EventListenerHandle {
-	return w.listenInput("keydown", func(event js.Value) {
-		modifiers := modifiersFromKeyboardEvent(event, w.isMac)
-		capslock := capslockFromKeyboardEvent(event)
-
-		if w.updateModifiers(modifiers, capslock) {
-			w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
-		}
-
-		rawKey := eventString(event, "key")
-		key := domKeyToGpuiKey(rawKey)
-
-		if isModifierOnlyKey(key) {
+func (w *webWindowInner) registerA11yKeyboardActivation() *EventListenerHandle {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return nil
+	}
+	return eventListenerHandleAdd(document, "keydown", func(event js.Value) {
+		if w.a11y == nil || w.a11y.isActive() {
 			return
 		}
-
-		isHeld := eventBool(event, "repeat")
-		keyChar := computeKeyChar(rawKey, key, modifiers)
-
-		if w.touchInput &&
-			w.imeMirror.virtualKeyboardEnabled() &&
-			w.state.inputHandler != nil &&
-			!modifiers.Platform &&
-			!modifiers.Control &&
-			!modifiers.Alt &&
-			(keyChar.IsSome() || key == "backspace" || key == "delete" || key == "enter") {
-			return
+		if domKeyToGpuiKey(eventString(event, "key")) == "tab" {
+			w.a11y.activate()
 		}
-
-		keystroke := gpui.Keystroke{
-			Modifiers: keystrokeModifiers(key, modifiers),
-			Key:       key,
-			KeyChar:   keyChar,
-		}
-
-		if result, ok := w.dispatchInput(gpui.KeyDownEvent{
-			Keystroke:            keystroke,
-			IsHeld:               isHeld,
-			PreferCharacterInput: false,
-		}); ok {
-			if !result.Propagate {
-				preventDefault(event)
-				w.scheduleImeMirrorSync()
-				return
-			}
-			if key == "tab" {
-				w.mirrorNeedsEntryFocus = true
-			}
-		}
-
-		if w.isComposing || eventBool(event, "isComposing") {
-			preventDefault(event)
-			return
-		}
-
-		if text, ok := keyChar.Get(); ok && keystrokeInsertsText(modifiers, w.isMac) {
-			withInputHandler(w, func(handler *gpui.PlatformInputHandler) struct{} {
-				handler.ReplaceTextInRange(gpui.None[gpui.Range](), text)
-				return struct{}{}
-			})
-			preventDefault(event)
-		}
-		w.scheduleImeMirrorSync()
 	})
 }
 
-func (w *webWindowInner) registerKeyUp() *EventListenerHandle {
-	return w.listenInput("keyup", func(event js.Value) {
-		modifiers := modifiersFromKeyboardEvent(event, w.isMac)
-		capslock := capslockFromKeyboardEvent(event)
+func (w *webWindowInner) registerKeyDown() *EventListenerHandle {
+	return w.listenInput("keydown", w.handleKeyDown)
+}
 
-		if w.updateModifiers(modifiers, capslock) {
-			w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
-		}
+func (w *webWindowInner) handleKeyDown(event js.Value) {
+	modifiers := modifiersFromKeyboardEvent(event, w.isMac)
+	capslock := capslockFromKeyboardEvent(event)
 
-		rawKey := eventString(event, "key")
-		key := domKeyToGpuiKey(rawKey)
+	if w.updateModifiers(modifiers, capslock) {
+		w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
+	}
 
-		if isModifierOnlyKey(key) {
+	rawKey := eventString(event, "key")
+	key := domKeyToGpuiKey(rawKey)
+
+	if key == "tab" && w.a11y != nil && !w.a11y.isActive() {
+		w.a11y.activate()
+	}
+
+	if isModifierOnlyKey(key) {
+		return
+	}
+
+	isHeld := eventBool(event, "repeat")
+	keyChar := computeKeyChar(rawKey, key, modifiers)
+
+	if w.touchInput &&
+		w.imeMirror.virtualKeyboardEnabled() &&
+		w.state.inputHandler != nil &&
+		!modifiers.Platform &&
+		!modifiers.Control &&
+		!modifiers.Alt &&
+		(keyChar.IsSome() || key == "backspace" || key == "delete" || key == "enter") {
+		return
+	}
+
+	keystroke := gpui.Keystroke{
+		Modifiers: keystrokeModifiers(key, modifiers),
+		Key:       key,
+		KeyChar:   keyChar,
+	}
+
+	if result, ok := w.dispatchInput(gpui.KeyDownEvent{
+		Keystroke:            keystroke,
+		IsHeld:               isHeld,
+		PreferCharacterInput: false,
+	}); ok {
+		if !result.Propagate {
+			preventDefault(event)
+			w.scheduleImeMirrorSync()
 			return
 		}
-
-		keyChar := computeKeyChar(rawKey, key, modifiers)
-
-		keystroke := gpui.Keystroke{
-			Modifiers: keystrokeModifiers(key, modifiers),
-			Key:       key,
-			KeyChar:   keyChar,
+		if key == "tab" {
+			w.mirrorNeedsEntryFocus = true
 		}
+	}
 
-		if result, ok := w.dispatchInput(gpui.KeyUpEvent{Keystroke: keystroke}); ok && !result.Propagate {
-			preventDefault(event)
-		}
-	})
+	if w.isComposing || eventBool(event, "isComposing") {
+		preventDefault(event)
+		return
+	}
+
+	if text, ok := keyChar.Get(); ok && keystrokeInsertsText(modifiers, w.isMac) {
+		withInputHandler(w, func(handler *gpui.PlatformInputHandler) struct{} {
+			handler.ReplaceTextInRange(gpui.None[gpui.Range](), text)
+			return struct{}{}
+		})
+		preventDefault(event)
+	}
+	w.scheduleImeMirrorSync()
+}
+
+func (w *webWindowInner) registerKeyUp() *EventListenerHandle {
+	return w.listenInput("keyup", w.handleKeyUp)
+}
+
+func (w *webWindowInner) handleKeyUp(event js.Value) {
+	modifiers := modifiersFromKeyboardEvent(event, w.isMac)
+	capslock := capslockFromKeyboardEvent(event)
+
+	if w.updateModifiers(modifiers, capslock) {
+		w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
+	}
+
+	rawKey := eventString(event, "key")
+	key := domKeyToGpuiKey(rawKey)
+
+	if isModifierOnlyKey(key) {
+		return
+	}
+
+	keyChar := computeKeyChar(rawKey, key, modifiers)
+
+	keystroke := gpui.Keystroke{
+		Modifiers: keystrokeModifiers(key, modifiers),
+		Key:       key,
+		KeyChar:   keyChar,
+	}
+
+	if result, ok := w.dispatchInput(gpui.KeyUpEvent{Keystroke: keystroke}); ok && !result.Propagate {
+		preventDefault(event)
+	}
 }
 
 type imeEdit struct {

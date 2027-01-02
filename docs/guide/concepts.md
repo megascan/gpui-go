@@ -129,6 +129,15 @@ Elements are rebuilt every frame and thrown away after it. Anything that must su
 
 A view that rarely changes can be wrapped with `entity.Cached(style)`, which reuses the last render until the view is notified.
 
+By default, visible windows animate at the display refresh rate whether focused or not, and hidden windows draw no frames (D-FRAMEPACING). To throttle an inactive window when it is not receiving sustained high-rate input, use `window.SetInactiveFrameInterval(gpui.Some(interval))` and read the current setting with `window.InactiveFrameInterval()`. Passing `gpui.None[time.Duration]()` or a non-positive duration disables throttling (see [snippets/concepts/lifecycle.go](snippets/concepts/lifecycle.go)):
+
+```go
+func ConfigureInactivePacing(window *gpui.Window, interval time.Duration) gpui.Option[time.Duration] {
+	window.SetInactiveFrameInterval(gpui.Some(interval))
+	return window.InactiveFrameInterval()
+}
+```
+
 ## Views inside views
 
 To show one view inside another, store its handle and pass it to `Child`. `Child(entity)` moves the handle into the element tree, and the tree releases it when the frame is done. Since `Render` runs every frame, pass a clone:
@@ -151,7 +160,10 @@ Rust frees things when their last owner goes out of scope. Go has no destructors
 | `FocusHandle` | dropped with its owner | `Release()` |
 | `Subscription` | unsubscribes on drop | `Unsubscribe()`, or `Detach()` to keep it |
 | `Task` | cancels on drop | `Cancel()`, or `Detach()` to keep it |
+| `ListState` (with focus handles) | dropped with its owner | `Release()` |
 | entity state | `Drop` impl | `Drop(cx *gpui.App)` method |
+| custom element state (`WithElementState`) | `Drop` impl | `ElementStateDropper` (`DropElementState()`) |
+| frame-scoped arena cleanup | element drop at frame end | `window.DeferFrameDrop(func())` |
 
 When the last handle to an entity is released, GPUI calls `Drop(cx *gpui.App)` on the state, if the type has one. Put your own cleanup there:
 
@@ -169,7 +181,20 @@ Rules of thumb:
 - Handles passed into your callbacks (the `Entity[W]` in an `Observe` callback, for example) are borrowed for that call. `Clone()` them to keep them.
 - For short-lived handles, `defer h.Release()`. For handles stored in an entity, release them in its `Drop`.
 - The garbage collector releases forgotten entity and focus handles eventually, as a safety net. It never cancels tasks or unsubscribes subscriptions.
+- If a `gpui.ListState` holds focus handles (via `SpliceFocusable`), call `state.Release()` in the owning view's `Drop`. `Release()` is idempotent and safe on a zero `ListState`.
+- Custom element state stored with `window.WithElementState` can implement `gpui.ElementStateDropper` (`DropElementState()`) for deterministic cleanup when the state is evicted at frame swap or window close.
+- During a draw, `window.DeferFrameDrop(f)` schedules `f` to run when the current frame's element arena is cleared at the end of the draw (call it only while a draw is in progress; a `nil` callback is ignored).
 - Tests run with strict leak detection, which reports handles the GC collected without `Release`. See [Testing](testing.md#leak-detection).
+
+```go
+type CachedResource struct {
+	drops *int
+}
+
+func (r *CachedResource) DropElementState() {
+	*r.drops++
+}
+```
 
 ## Globals
 
