@@ -75,7 +75,7 @@ jobs:
 
       - name: example builds (macOS, Windows)
         if: runner.os == 'macOS' || runner.os == 'Windows'
-        run: go build -o /dev/null ./examples/...
+        run: go build ./examples/...
 
       - name: go test (Linux, Xvfb, private bus)
         if: runner.os == 'Linux'
@@ -108,8 +108,22 @@ jobs:
             GOOS=js GOARCH=wasm go build -o /dev/null ./examples/web_hello_web
           fi
 
+      - name: Install Windows tools (llvm-windres)
+        if: runner.os == 'Windows'
+        run: |
+          # Package source: Chocolatey `llvm` (pinned to 19.1.7 when not pre-installed on the runner)
+          # installed to C:\Program Files\LLVM\bin for deterministic COFF .syso output.
+          if ! command -v llvm-windres >/dev/null 2>&1; then
+            if [ ! -x "/c/Program Files/LLVM/bin/llvm-windres.exe" ]; then
+              choco install llvm --version=19.1.7 --no-progress -y
+            fi
+            echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          command -v llvm-windres
+          llvm-windres --version
+
       - name: go generate is reproducible
-        if: runner.os == 'Linux'
         run: |
           go generate ./...
           git diff --exit-code
