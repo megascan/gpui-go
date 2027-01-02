@@ -93,6 +93,20 @@ func (p *InstanceBufferPool) release(buffer instanceBuffer) {
 	}
 }
 
+// Drain releases every pooled buffer and clears the pool. It is safe for concurrent use and idempotent.
+func (p *InstanceBufferPool) Drain() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	buffers := p.buffers
+	p.buffers = nil
+	p.mu.Unlock()
+	for _, buffer := range buffers {
+		mtl.Release(buffer.metalBuffer)
+	}
+}
+
 type displayLinkMode struct {
 	attached bool
 	drawable mtl.Drawable
@@ -483,14 +497,19 @@ func (r *MetalRenderer) Draw(scene *gpui.Scene) bool {
 }
 
 func (r *MetalRenderer) renderFrame(scene *gpui.Scene, texture mtl.Texture, viewportSize gpui.Size[gpui.DevicePixels]) (mtl.CommandBuffer, error) {
+	commandBuffer, _, err := r.renderFrameWithCleanup(scene, texture, viewportSize)
+	return commandBuffer, err
+}
+
+func (r *MetalRenderer) renderFrameWithCleanup(scene *gpui.Scene, texture mtl.Texture, viewportSize gpui.Size[gpui.DevicePixels]) (mtl.CommandBuffer, func(), error) {
 	writer, err := newInstanceBufferWriter(r.device, r.instanceBufferPool, r.isUnifiedMemory)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	instanceBindings, err := writeInstances(scene, writer)
 	if err != nil {
 		writer.discard()
-		return 0, fmt.Errorf("writing instance data: %d paths, %d shadows, %d quads, %d underlines, %d mono, %d poly, %d surfaces: %w",
+		return 0, nil, fmt.Errorf("writing instance data: %d paths, %d shadows, %d quads, %d underlines, %d mono, %d poly, %d surfaces: %w",
 			len(scene.Paths), len(scene.Shadows), len(scene.Quads), len(scene.Underlines),
 			len(scene.MonochromeSprites), len(scene.PolychromeSprites), len(scene.Surfaces), err)
 	}
@@ -501,13 +520,13 @@ func (r *MetalRenderer) renderFrame(scene *gpui.Scene, texture mtl.Texture, view
 		for _, t := range surfaceTextures {
 			cf.Release(cf.TypeRef(t))
 		}
-		return 0, err
+		return 0, nil, err
 	}
 
 	pool := r.instanceBufferPool
 	instanceBuffer := writer.finish()
 	var once sync.Once
-	commandBuffer.AddCompletedHandler(func(mtl.CommandBuffer) {
+	cleanup := func() {
 		once.Do(func() {
 			pool.mu.Lock()
 			pool.release(instanceBuffer)
@@ -516,8 +535,11 @@ func (r *MetalRenderer) renderFrame(scene *gpui.Scene, texture mtl.Texture, view
 				cf.Release(cf.TypeRef(t))
 			}
 		})
+	}
+	commandBuffer.AddCompletedHandler(func(mtl.CommandBuffer) {
+		cleanup()
 	})
-	return commandBuffer, nil
+	return commandBuffer, cleanup, nil
 }
 
 // RenderToImage renders the scene into a texture of the layer's drawable size and returns its
@@ -566,7 +588,7 @@ func (r *MetalRenderer) renderOffscreen(scene *gpui.Scene, size gpui.Size[gpui.D
 	}
 	defer mtl.Release(targetTexture)
 
-	commandBuffer, err := r.renderFrame(scene, targetTexture, size)
+	commandBuffer, cleanup, err := r.renderFrameWithCleanup(scene, targetTexture, size)
 	if err != nil {
 		return nil, err
 	}
@@ -575,6 +597,7 @@ func (r *MetalRenderer) renderOffscreen(scene *gpui.Scene, size gpui.Size[gpui.D
 	if !usesSharedStorage {
 		blit := commandBuffer.BlitCommandEncoder()
 		if blit == 0 {
+			cleanup()
 			return nil, errors.New("creating blit command encoder")
 		}
 		blit.SynchronizeResource(targetTexture.ID())
@@ -1257,7 +1280,11 @@ func (h *MetalHeadlessRenderer) SpriteAtlas() gpui.PlatformAtlas {
 
 // Destroy releases the renderer, as dropping the Rust headless renderer does.
 func (h *MetalHeadlessRenderer) Destroy() {
+	if h.renderer == nil {
+		return
+	}
 	h.renderer.Destroy()
+	h.renderer.instanceBufferPool.Drain()
 }
 
 const coreVideoPath = "/System/Library/Frameworks/CoreVideo.framework/CoreVideo"
@@ -1291,13 +1318,13 @@ func loadCoreVideo() error {
 			coreVideoErr = err
 			return
 		}
-		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(coreVideoPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideoErr = fmt.Errorf("open %s: %w", coreVideoPath, err)
 			return
 		}
 		coreVideoLib = lib
-		cg, err := purego.Dlopen(coreGraphicsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		cg, err := purego.Dlopen(coreGraphicsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			coreVideoErr = fmt.Errorf("open %s: %w", coreGraphicsPath, err)
 			return

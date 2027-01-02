@@ -7,9 +7,11 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 	"syscall"
 	"testing"
+	"unsafe"
 
 	"github.com/megascan/gpui-go/gpuiutil"
 	"github.com/megascan/gpui-go/internal/linux/wl"
@@ -196,6 +198,19 @@ func dispatch(t *testing.T, d *wl.Display) {
 	t.Helper()
 	if _, err := d.Dispatch(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func dispatchUntil(t *testing.T, d *wl.Display, maxDispatches int, done func() bool) {
+	t.Helper()
+	for range maxDispatches {
+		if done() {
+			return
+		}
+		dispatch(t, d)
+	}
+	if !done() {
+		t.Fatalf("predicate not satisfied after %d dispatches", maxDispatches)
 	}
 }
 
@@ -406,4 +421,160 @@ func TestWire_InertAfterDestroy(t *testing.T) {
 	GetDisplay(d).Sync()
 	flush(t, d)
 	s.expect(1, 0, new(wire).u32(4))
+}
+
+func TestWire_KeymapAndEnterAcrossSCMRights(t *testing.T) {
+	d, s := newPair(t)
+	reg := GetDisplay(d).GetRegistry()
+	seat := Bind[WlSeat](reg, 7, WlSeatInterface, 5)
+	compositor := Bind[WlCompositor](reg, 8, WlCompositorInterface, 6)
+	keyboard := seat.GetKeyboard()
+	surface := compositor.CreateSurface()
+	flush(t, d)
+	s.expect(1, 1, new(wire).u32(2))
+	s.expect(2, 0, new(wire).u32(7).str("wl_seat").u32(5).u32(3))
+	s.expect(2, 0, new(wire).u32(8).str("wl_compositor").u32(6).u32(4))
+	s.expect(3, 1, new(wire).u32(5))
+	s.expect(4, 0, new(wire).u32(6))
+
+	var gotKeymap bool
+	var keymapFormat WlKeyboardKeymapFormat
+	var keymap []byte
+	var gotEnter bool
+	var enterSerial uint32
+	var enterSurface *WlSurface
+	var enterKeys []byte
+	keyboard.SetListener(WlKeyboardListener{
+		Keymap: func(format WlKeyboardKeymapFormat, fd int, size uint32) {
+			gotKeymap = true
+			keymapFormat = format
+			f := os.NewFile(uintptr(fd), "keymap")
+			defer f.Close()
+			keymap = make([]byte, size)
+			if _, err := f.ReadAt(keymap, 0); err != nil {
+				t.Errorf("read keymap: %v", err)
+			}
+		},
+		Enter: func(serial uint32, surf *WlSurface, keys []byte) {
+			gotEnter = true
+			enterSerial = serial
+			enterSurface = surf
+			enterKeys = keys
+		},
+	})
+
+	file, err := os.CreateTemp(t.TempDir(), "keymap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("xkb_keymap {}"); err != nil {
+		t.Fatal(err)
+	}
+	s.send(5, 0, new(wire).u32(uint32(WlKeyboardKeymapFormatXkbV1)).u32(13), int(file.Fd()))
+	_ = file.Close()
+	s.send(5, 1, new(wire).u32(11).u32(6).arr([]byte{30, 0, 0, 0, 31, 0, 0, 0}))
+	dispatchUntil(t, d, 2, func() bool { return gotKeymap && gotEnter })
+
+	if keymapFormat != WlKeyboardKeymapFormatXkbV1 || string(keymap) != "xkb_keymap {}" {
+		t.Fatalf("keymap %d %q", keymapFormat, keymap)
+	}
+	if enterSerial != 11 || enterSurface != surface || !bytes.Equal(enterKeys, []byte{30, 0, 0, 0, 31, 0, 0, 0}) {
+		t.Fatalf("enter serial %d surface %v keys %v", enterSerial, enterSurface, enterKeys)
+	}
+}
+
+func loadTestPtr(p uintptr) uintptr {
+	return *(*uintptr)(*(*unsafe.Pointer)(unsafe.Pointer(&p)))
+}
+
+func TestTables_MessageTypesNonNull(t *testing.T) {
+	if unsafe.Sizeof(uintptr(0)) != 8 {
+		t.Skip("layout checks are written for 64-bit targets")
+	}
+	seen := make(map[*wl.Interface]bool)
+	var queue []*wl.Interface
+	enqueue := func(iface *wl.Interface) {
+		if iface != nil && !seen[iface] {
+			seen[iface] = true
+			queue = append(queue, iface)
+		}
+	}
+	for _, iface := range coreInterfaces {
+		enqueue(iface)
+	}
+	for _, iface := range []*wl.Interface{
+		XdgWmBaseInterface, XdgToplevelInterface, XdgPopupInterface, ZxdgToplevelDecorationV1Interface,
+		XdgActivationV1Interface, XdgWmDialogV1Interface, XdgSystemBellV1Interface,
+		WpFractionalScaleManagerV1Interface, WpViewporterInterface, WpCursorShapeManagerV1Interface,
+		ZwpTextInputManagerV3Interface, ZwpPrimarySelectionDeviceManagerV1Interface,
+		ZwpPointerGesturesV1Interface, ZwpLinuxDmabufV1Interface, ZwpLinuxDmabufFeedbackV1Interface,
+		ZwlrLayerShellV1Interface, ZwlrLayerSurfaceV1Interface, OrgKdeKwinBlurManagerInterface,
+		ExtBackgroundEffectManagerV1Interface, ZwpTabletToolV2Interface,
+	} {
+		enqueue(iface)
+	}
+	for len(queue) > 0 {
+		iface := queue[0]
+		queue = queue[1:]
+		addr := iface.C()
+		checkGroup := func(kind string, msgs []wl.Message, cMsgs uintptr) {
+			for k, m := range msgs {
+				for _, ty := range m.Types {
+					enqueue(ty)
+				}
+				if !strings.ContainsAny(m.Signature, "on") {
+					continue
+				}
+				typesPtr := loadTestPtr(cMsgs + uintptr(k)*24 + 16)
+				if typesPtr == 0 {
+					t.Errorf("%s %s %s (%q) has null cMessage.types", iface.Name, kind, m.Name, m.Signature)
+				}
+			}
+		}
+		checkGroup("request", iface.Methods, loadTestPtr(addr+16))
+		checkGroup("event", iface.Events, loadTestPtr(addr+32))
+	}
+}
+
+func TestWaylandDebug_ClientNoCrash(t *testing.T) {
+	if os.Getenv("GPUI_TEST_WL_DEBUG_SUBPROCESS") == "1" {
+		d, s := newPair(t)
+		display := GetDisplay(d)
+		reg := display.GetRegistry()
+		flush(t, d)
+		s.expect(1, 1, new(wire).u32(2))
+
+		s.send(2, 0, new(wire).u32(7).str("wl_seat").u32(9))
+		dispatch(t, d)
+
+		seat := Bind[WlSeat](reg, 7, WlSeatInterface, 5)
+		flush(t, d)
+		s.expect(2, 0, new(wire).u32(7).str("wl_seat").u32(5).u32(3))
+		if seat == nil || seat.ID() != 3 || seat.Version() != 5 {
+			t.Fatalf("seat = %v", seat)
+		}
+
+		s.send(1, 0, new(wire).u32(3).u32(1).str("debug error"))
+		_, err := d.Dispatch()
+		var perr *wl.ProtocolError
+		if !errors.As(err, &perr) || perr.Code != 1 || perr.Interface != "wl_seat" || perr.ID != 3 {
+			t.Fatalf("protocol error = %v", err)
+		}
+		return
+	}
+	if err := wl.Load(); err != nil {
+		t.Skipf("libwayland-client not available: %v", err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWaylandDebug_ClientNoCrash$", "-test.v")
+	cmd.Env = append(os.Environ(), "WAYLAND_DEBUG=client", "GPUI_TEST_WL_DEBUG_SUBPROCESS=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("WAYLAND_DEBUG=client subprocess failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "wl_registry@2.bind(") {
+		t.Fatalf("expected WAYLAND_DEBUG=client output for wl_registry.bind, got:\n%s", out)
+	}
+	if !strings.Contains(string(out), "wl_display@1.error(") {
+		t.Fatalf("expected WAYLAND_DEBUG=client output for wl_display.error, got:\n%s", out)
+	}
 }

@@ -6,6 +6,7 @@
 - Key bindings and contexts
 - Handling actions on elements
 - Focus handles
+- Focus trapping
 - Mouse and keyboard events
 - Drag and drop
 - Complete example: keyboard todo list
@@ -79,17 +80,16 @@ func InstallKeymap(cx *gpui.App) {
 
 ## Handling actions on elements
 
-Element `OnAction[A]` wants `func(action A, window *gpui.Window, cx *gpui.App)`, with the action by value. `cx.Listener` produces `func(*E, ...)`. The examples bridge the two with this adapter (copy it into your package):
+Element `OnAction[A]` wants `func(action A, window *gpui.Window, cx *gpui.App)`, with the action by value. Use `cx.ListenerValue` (the by-value counterpart to `cx.Listener`, which also fits `OnHover`'s `bool`):
 
 ```go
-func actionListener[A any](listener func(event *A, window *gpui.Window, cx *gpui.App)) func(action A, window *gpui.Window, cx *gpui.App) {
-	return func(action A, window *gpui.Window, cx *gpui.App) {
-		listener(&action, window, cx)
-	}
+func (e *Editor) confirm(_ Confirm, _ *gpui.Window, cx *gpui.Context[Editor]) {
+	e.confirmed++
+	cx.Notify()
 }
 ```
 
-The handler is a method taking `*Action`: `func (e *Editor) confirm(_ *Confirm, _ *gpui.Window, cx *gpui.Context[Editor])`. Wire it up with `.OnAction(actionListener(cx.Listener((*Editor).confirm)))`.
+Wire it up with `.OnAction(cx.ListenerValue((*Editor).confirm))`.
 
 - `CaptureAction[A]` runs in the capture phase, from the root down.
 - Inside a handler, `cx.StopPropagation()` and `cx.Propagate()` control bubbling.
@@ -137,6 +137,9 @@ func (e *Editor) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 - Implementing `FocusHandle(cx *gpui.App) gpui.FocusHandle` makes the view `gpui.Focusable`. That enables `entity.FocusHandle(cx)`, `VisualTestContext.Focus(view)` and `cx.FocusView`. Return a `Clone()`, because the caller releases it.
 - Focusing: `h.Focus(window, cx)`, `window.Focus(h, cx)`, `window.FocusNext(cx)`/`FocusPrev(cx)`. Query with `h.IsFocused(window)`, `h.ContainsFocused(window, cx)` and `window.Focused(cx)` (release it).
 - Tab order: `cx.FocusHandle().WithTabStop(true)` on the handle, or `TabStop(true)`/`TabIndex(n)`/`TabGroup()` on the element. Equal indices follow paint (tree) order, so leave the index at 0 unless overriding. Tab/Shift-Tab move focus by default when no binding or key listener handles them (D-TABNAV); opt out per window with `window.SetTabNavigation(false)`.
+- Focus traps (modals/dialogs):
+  - `FocusTrap()` and `FocusTrapWhen(active bool)` on any interactive element restrict Tab and Shift-Tab traversal to that element's subtree while painted.
+  - `FocusTrapOptions(gpui.FocusTrapOptions{Active, AutoFocus, RestoreFocus, InitialFocus})` on a stateful element (after `.ID(...)`) adds automatic focus entry (`AutoFocus`, targeting `InitialFocus` or the first tab stop) and restores the previously focused handle on deactivation or unmount (`RestoreFocus`). Pair with `.AriaModal(true)` for accessible modal dialogs.
 - Focus the initial view in `OpenWindow`'s builder:
 
 ```go
@@ -151,6 +154,16 @@ func (e *Editor) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 		}
 ```
 
+## Focus trapping
+
+- `.FocusTrap()` and `.FocusTrapWhen(active bool)` are on `Interactive` (no `ID` needed) and restrict Tab / Shift-Tab traversal to the element's subtree while painted.
+- `.FocusTrapOptions(gpui.FocusTrapOptions{Active, AutoFocus, RestoreFocus, InitialFocus})` requires `.ID(...)` (`StatefulInteractive`):
+  - `AutoFocus`: moves focus into the trap on activation if focus is outside.
+  - `RestoreFocus`: saves the focused handle on activation and restores it on deactivation or unmount.
+  - `InitialFocus`: `gpui.Option[gpui.FocusHandle]` overriding the first tab stop. Downgraded internally, so the caller still owns and releases its handle.
+  - Pair modal containers with `.Role(a11y.RoleDialog).AriaModal(true)`.
+- Custom elements without a `Div` can wrap painting their trapped subtree with `window.WithFocusTrap(active, func(window *gpui.Window) R { ... })`.
+
 ## Mouse and keyboard events
 
 ```go
@@ -159,7 +172,7 @@ func (e *Editor) Render(_ *gpui.Window, cx *gpui.Context[Editor]) gpui.IntoEleme
 		ID("editor").
 		KeyContext("Editor").
 		TrackFocus(e.focusHandle).
-		OnAction(actionListener(cx.Listener((*Editor).confirm))).
+		OnAction(cx.ListenerValue((*Editor).confirm)).
 		OnKeyDown(cx.Listener(func(this *Editor, event *gpui.KeyDownEvent, _ *gpui.Window, cx *gpui.Context[Editor]) {
 			if ch, ok := event.Keystroke.KeyChar.Get(); ok {
 				this.text += ch
@@ -294,7 +307,7 @@ func (t *TodoList) FocusHandle(_ *gpui.App) gpui.FocusHandle {
 	return t.focusHandle.Clone()
 }
 
-func (t *TodoList) selectNext(_ *SelectNext, _ *gpui.Window, cx *gpui.Context[TodoList]) {
+func (t *TodoList) selectNext(_ SelectNext, _ *gpui.Window, cx *gpui.Context[TodoList]) {
 	if t.selected < len(t.items)-1 {
 		t.selected++
 		t.scroll.ScrollToItem(t.selected, gpui.ScrollStrategyNearest)
@@ -302,7 +315,7 @@ func (t *TodoList) selectNext(_ *SelectNext, _ *gpui.Window, cx *gpui.Context[To
 	}
 }
 
-func (t *TodoList) selectPrev(_ *SelectPrev, _ *gpui.Window, cx *gpui.Context[TodoList]) {
+func (t *TodoList) selectPrev(_ SelectPrev, _ *gpui.Window, cx *gpui.Context[TodoList]) {
 	if t.selected > 0 {
 		t.selected--
 		t.scroll.ScrollToItem(t.selected, gpui.ScrollStrategyNearest)
@@ -310,16 +323,10 @@ func (t *TodoList) selectPrev(_ *SelectPrev, _ *gpui.Window, cx *gpui.Context[To
 	}
 }
 
-func (t *TodoList) toggleDone(_ *ToggleDone, _ *gpui.Window, cx *gpui.Context[TodoList]) {
+func (t *TodoList) toggleDone(_ ToggleDone, _ *gpui.Window, cx *gpui.Context[TodoList]) {
 	if t.selected < len(t.items) {
 		t.items[t.selected].Done = !t.items[t.selected].Done
 		cx.Notify()
-	}
-}
-
-func actionListener[A any](listener func(event *A, window *gpui.Window, cx *gpui.App)) func(action A, window *gpui.Window, cx *gpui.App) {
-	return func(action A, window *gpui.Window, cx *gpui.App) {
-		listener(&action, window, cx)
 	}
 }
 
@@ -329,9 +336,9 @@ func (t *TodoList) Render(_ *gpui.Window, cx *gpui.Context[TodoList]) gpui.IntoE
 		ID("todo-list").
 		KeyContext("TodoList").
 		TrackFocus(t.focusHandle).
-		OnAction(actionListener(cx.Listener((*TodoList).selectNext))).
-		OnAction(actionListener(cx.Listener((*TodoList).selectPrev))).
-		OnAction(actionListener(cx.Listener((*TodoList).toggleDone))).
+		OnAction(cx.ListenerValue((*TodoList).selectNext)).
+		OnAction(cx.ListenerValue((*TodoList).selectPrev)).
+		OnAction(cx.ListenerValue((*TodoList).toggleDone)).
 		Flex().
 		FlexCol().
 		SizeFull().

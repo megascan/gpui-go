@@ -40,7 +40,6 @@ func (a Assets) List(path string) ([]gpui.SharedString, error) {
 
 // HelloWorld is the opacity example view.
 type HelloWorld struct {
-	task      *gpui.Task[struct{}]
 	opacity   float32
 	animating bool
 }
@@ -48,7 +47,6 @@ type HelloWorld struct {
 // NewHelloWorld creates the view.
 func NewHelloWorld(_ *gpui.Window, _ *gpui.Context[HelloWorld]) *HelloWorld {
 	return &HelloWorld{
-		task:      nil,
 		opacity:   0.5,
 		animating: false,
 	}

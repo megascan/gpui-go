@@ -3,16 +3,20 @@
 package x11
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
 
+	godbus "github.com/godbus/dbus/v5"
 	"github.com/jezek/xgb/randr"
 	"github.com/jezek/xgb/xproto"
+	"golang.org/x/sys/unix"
 
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/linux/xkb"
 	"github.com/megascan/gpui-go/platform/linux/internal/common"
+	"github.com/megascan/gpui-go/platform/linux/internal/dbus"
 	"github.com/megascan/gpui-go/platform/linux/x11/internal/xext"
 )
 
@@ -259,4 +263,137 @@ func TestClient_HiddenWmStateHidesTheWindow(t *testing.T) {
 	if ref.visibility() != gpui.WindowVisibilityHidden {
 		t.Fatal("fully obscured window visible")
 	}
+}
+
+func TestClient_CloseClosesXDPSenderAndIsIdempotent(t *testing.T) {
+	sender, channel, err := common.NewChannel[dbus.Event]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+
+	cell := &clientCell{}
+	state := &X11ClientState{
+		this:      X11ClientStatePtr{cell: cell},
+		xdpSender: sender,
+	}
+	cell.state = state
+	conn := &X11Connection{X11Client: X11Client{s: state}}
+
+	if err := sender.Send(dbus.EventCursorSize{Size: 24}); err != nil {
+		t.Fatalf("Send before Close failed: %v", err)
+	}
+	conn.Close()
+	if state.xdpSender != nil {
+		t.Fatal("xdpSender not cleared after Close")
+	}
+	if err := sender.Send(dbus.EventCursorSize{Size: 24}); !errors.Is(err, common.ErrChannelClosed) {
+		t.Fatalf("Send after Close = %v, want ErrChannelClosed", err)
+	}
+	conn.Close()
+}
+
+func TestClient_RegisterSourcesClosesPingSourceOnInsertError(t *testing.T) {
+	loop, err := common.NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.Close()
+
+	_, pingSource, err := common.MakePing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd := pingSource.Fd()
+
+	cell := &clientCell{}
+	state := &X11ClientState{this: X11ClientStatePtr{cell: cell}}
+	cell.state = state
+	client := X11Client{s: state}
+
+	if err := client.registerSources(loop.Handle(), pingSource); err == nil {
+		t.Fatal("expected registerSources to fail on closed loop")
+	}
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
+		t.Fatalf("pingSource fd %d still open after failed InsertSource: %v", fd, err)
+	}
+}
+
+func TestClient_RegisterSourcesClosesXDPChannelOnInsertError(t *testing.T) {
+	loop, err := common.NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loop.Close()
+
+	linuxCommon, _, _ := common.NewLinuxCommon(loop.GetSignal())
+	defer linuxCommon.Close()
+	linuxCommon.ConnectSessionBus = func() (*godbus.Conn, error) {
+		loop.Close()
+		return nil, nil
+	}
+
+	_, pingSource, err := common.MakePing()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	beforeFDs := openFDCount(t)
+
+	cell := &clientCell{}
+	state := &X11ClientState{
+		this:       X11ClientStatePtr{cell: cell},
+		loopHandle: loop.Handle(),
+		common:     linuxCommon,
+	}
+	cell.state = state
+	conn := &X11Connection{X11Client: X11Client{s: state}}
+
+	if err := conn.registerSources(loop.Handle(), pingSource); err == nil {
+		t.Fatal("expected registerSources to fail when XDP InsertSource fails")
+	}
+	conn.Close()
+
+	afterFDs := openFDCount(t)
+	if afterFDs > beforeFDs {
+		t.Fatalf("leaked fds on XDP InsertSource failure: before=%d after=%d", beforeFDs, afterFDs)
+	}
+}
+
+func TestClient_AttachFailureReleasesResources(t *testing.T) {
+	if os.Getenv("GPUI_TEST_DISPLAY") != "1" {
+		t.Skip("set GPUI_TEST_DISPLAY=1 to run against a live X server")
+	}
+	loop, err := common.NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	linuxCommon, _, _ := common.NewLinuxCommon(loop.GetSignal())
+	defer linuxCommon.Close()
+	loop.Close()
+
+	env := gpui.GraphicalEnvironment{X11Display: gpui.Some(os.Getenv("DISPLAY"))}
+	if _, err := X11ConnectionAttach(loop.Handle(), linuxCommon, env); err == nil {
+		t.Fatal("expected X11ConnectionAttach to fail on closed loop")
+	}
+	WaitForClipboardHandovers()
+
+	beforeFDs := openFDCount(t)
+	if _, err := X11ConnectionAttach(loop.Handle(), linuxCommon, env); err == nil {
+		t.Fatal("expected X11ConnectionAttach to fail on closed loop")
+	}
+	WaitForClipboardHandovers()
+	afterFDs := openFDCount(t)
+	if afterFDs > beforeFDs {
+		t.Fatalf("leaked fds on X11ConnectionAttach failure: before=%d after=%d", beforeFDs, afterFDs)
+	}
+}
+
+func openFDCount(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(entries)
 }

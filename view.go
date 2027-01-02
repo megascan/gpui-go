@@ -275,7 +275,7 @@ func newViewElementWithTypeName(view View, viewTypeName, componentName string, s
 	if id, ok := view.EntityID(); ok {
 		entityID = Some(id)
 	}
-	return &ViewElement{
+	el := &ViewElement{
 		entityID:      entityID,
 		cachedStyle:   None[StyleRefinement](),
 		viewTypeName:  viewTypeName,
@@ -283,6 +283,10 @@ func newViewElementWithTypeName(view View, viewTypeName, componentName string, s
 		view:          view,
 		source:        source,
 	}
+	if _, ok := el.view.(viewReleaser); ok {
+		el.dropRegistered = deferCurrentArenaDrop(el.releasePendingView)
+	}
+	return el
 }
 
 func (e *ViewElement) cached(style StyleRefinement) *ViewElement {
@@ -304,6 +308,13 @@ func (e *ViewElement) takeView() View {
 	return view
 }
 
+func (e *ViewElement) releasePendingView() {
+	if r, ok := e.view.(viewReleaser); ok {
+		e.view = nil
+		r.releaseView()
+	}
+}
+
 func (e *ViewElement) registerDrop(window *Window) {
 	if e.dropRegistered {
 		return
@@ -312,12 +323,7 @@ func (e *ViewElement) registerDrop(window *Window) {
 		return
 	}
 	e.dropRegistered = true
-	window.deferArenaDrop(func() {
-		if r, ok := e.view.(viewReleaser); ok {
-			e.view = nil
-			r.releaseView()
-		}
-	})
+	window.deferArenaDrop(e.releasePendingView)
 }
 
 type viewElementState struct {

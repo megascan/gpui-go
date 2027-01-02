@@ -18,7 +18,7 @@
 
 ## Toolchain and module
 
-- Go 1.27.3 or newer, because the port relies on generic methods on concrete types.
+- Go 1.27.5 or newer, because the port relies on generic methods on concrete types.
 - No version tags are published. Use `require github.com/megascan/gpui-go v0.0.0` plus a `replace` pointing at a checkout. Copy the checkout's `go.sum` and `require` blocks (including the indirect ones such as `oliverbestmann/webgpu/libs-linux`), or run `go mod tidy` in your own module.
 - `examples/internal/support` and everything under `internal/` can't be imported from another module. The exception is `go run github.com/megascan/gpui-go/internal/cmd/actiongen`, which works from an external module.
 - Build checks for other OSes, run from Linux:
@@ -99,7 +99,8 @@ func main() {
 
 | Name | Effect |
 |---|---|
-| `-tags gpui_release` | Turns debug assertions off. `DebugSelector` becomes a no-op and double-`Hover` no longer panics |
+| `-tags gpui_release` | Turns debug assertions off. `DebugSelector` becomes a no-op, `debugCallerSourceLocation` returns `nil`, and double-`Hover` no longer panics |
+| `-tags release` or `-tags quiet` | Excludes embedded `styled.go`/`styled_gen.go` inspector reflection docs (`inspector_reflection_docs.go` vs `inspector_reflection_docs_release.go`, where `styledMethodDocs()` returns `nil`) |
 | `-tags gpui_profiler` | Enables the profiler (replaces the cargo feature) |
 | `ZED_HEADLESS` | Forces the headless platform on Linux |
 | `WAYLAND_DISPLAY`, `DISPLAY` | Backend selection |

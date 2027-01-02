@@ -138,7 +138,12 @@ func (a *AppContext) adapterIndex(id int) (int, bool) {
 }
 
 func (a *AppContext) pushAdapter(id int, context *Context) {
-	a.adapters = append(a.adapters, adapterEntry{id: id, context: context})
+	index, ok := a.adapterIndex(id)
+	if ok {
+		a.adapters[index].context = context
+		return
+	}
+	a.adapters = slices.Insert(a.adapters, index, adapterEntry{id: id, context: context})
 }
 
 func (a *AppContext) removeAdapter(id int) {

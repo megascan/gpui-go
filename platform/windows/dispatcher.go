@@ -38,6 +38,8 @@ type WindowsDispatcher struct {
 	validationNumber     uintptr
 	deferredMu           sync.Mutex
 	deferredForeground   []gpui.RunnableVariant
+	workersWg            sync.WaitGroup
+	activeWorkers        atomic.Int32
 }
 
 var _ gpui.PlatformDispatcher = (*WindowsDispatcher)(nil)
@@ -48,16 +50,6 @@ func NewWindowsDispatcher(mainSender *gpui.PriorityQueueSender[gpui.RunnableVari
 	mainOSThreadID.Store(mainThreadID)
 
 	backgroundSender, backgroundReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
-	for range max(runtime.NumCPU(), minWorkerThreads) {
-		receiver := backgroundReceiver.Clone()
-		go func() {
-			for runnable := range receiver.Iter() {
-				WindowsDispatcherExecuteRunnable(runnable)
-			}
-		}()
-	}
-	backgroundReceiver.Close()
-
 	d := &WindowsDispatcher{
 		mainSender:           mainSender,
 		backgroundSender:     backgroundSender,
@@ -66,6 +58,22 @@ func NewWindowsDispatcher(mainSender *gpui.PriorityQueueSender[gpui.RunnableVari
 		validationNumber:     validationNumber,
 	}
 	gpui.BindPlatformDispatcherDefaults(&d.PlatformDispatcherDefaults, d)
+
+	for range max(runtime.NumCPU(), minWorkerThreads) {
+		receiver := backgroundReceiver.Clone()
+		d.workersWg.Add(1)
+		d.activeWorkers.Add(1)
+		go func() {
+			defer func() {
+				d.activeWorkers.Add(-1)
+				d.workersWg.Done()
+			}()
+			for runnable := range receiver.Iter() {
+				WindowsDispatcherExecuteRunnable(runnable)
+			}
+		}()
+	}
+	backgroundReceiver.Close()
 	return d
 }
 
@@ -136,6 +144,7 @@ func (d *WindowsDispatcher) Close() {
 	if d.closed.Swap(true) {
 		return
 	}
+	d.ForegroundDeferred.Store(false)
 	d.backgroundSender.Close()
 	d.mainSender.Close()
 	d.deferredMu.Lock()
@@ -161,6 +170,11 @@ const foregroundCallbackDepth = 1
 
 func (d *WindowsDispatcher) deferForegroundTask(runnable gpui.RunnableVariant) {
 	d.deferredMu.Lock()
+	if d.closed.Load() {
+		d.deferredMu.Unlock()
+		runnable.Close()
+		return
+	}
 	d.deferredForeground = append(d.deferredForeground, runnable)
 	d.deferredMu.Unlock()
 	d.ForegroundDeferred.Store(true)

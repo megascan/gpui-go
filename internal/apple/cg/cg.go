@@ -95,7 +95,7 @@ var (
 // Load opens CoreGraphics and resolves its symbols. It is safe to call repeatedly.
 func Load() error {
 	loadOnce.Do(func() {
-		h, err := purego.Dlopen(CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := purego.Dlopen(CoreGraphicsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("cg: open %s: %w", CoreGraphicsPath, err)
 			return

@@ -307,6 +307,42 @@ func TestJournal_SuspendClockIgnoresJitterAndNotifiedSuspends(t *testing.T) {
 	}
 }
 
+func TestJournal_SystemSuspendedTimeClock(t *testing.T) {
+	first, ok := systemSuspendedTime()
+	second, ok2 := systemSuspendedTime()
+	_, publisher := newForegroundJournal(32, 4)
+	writer := newForegroundJournalWriter(newForegroundRunnableCounter(), publisher)
+	switch runtime.GOOS {
+	case "linux", "darwin", "ios", "windows":
+		if !ok {
+			t.Fatalf("expected systemSuspendedTime ok=true on %s", runtime.GOOS)
+		}
+		if first < 0 {
+			t.Fatalf("expected non-negative suspended time on %s, got %v", runtime.GOOS, first)
+		}
+		if !ok2 {
+			t.Fatalf("expected second systemSuspendedTime ok=true on %s", runtime.GOOS)
+		}
+		if second < 0 {
+			t.Fatalf("expected non-negative second suspended time on %s, got %v", runtime.GOOS, second)
+		}
+		initial, hasInitial := writer.suspendedTime.Get()
+		if !hasInitial {
+			t.Fatalf("expected newForegroundJournalWriter suspendedTime to be Some on %s", runtime.GOOS)
+		}
+		if initial < 0 {
+			t.Fatalf("expected non-negative initial suspendedTime on %s, got %v", runtime.GOOS, initial)
+		}
+	default:
+		if ok || ok2 {
+			t.Fatalf("expected systemSuspendedTime ok=false on %s", runtime.GOOS)
+		}
+		if writer.suspendedTime.IsSome() {
+			t.Fatalf("expected newForegroundJournalWriter suspendedTime to be None on %s", runtime.GOOS)
+		}
+	}
+}
+
 func TestJournal_VisibilityAndPowerChangesClearPendingFrames(t *testing.T) {
 	writer, _ := testJournal(newForegroundRunnableCounter())
 	start := scheduler.InstantNow()
@@ -1804,4 +1840,74 @@ func assertEq[T any](t *testing.T, got, want T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("assertion `left == right` failed\n  left: %#v\n right: %#v", got, want)
 	}
+}
+
+func TestJournal_WindowCloseClosesProfilerAndRemovesJournalWindow(t *testing.T) {
+	if !profilerFeatureEnabled {
+		t.Skip("requires -tags gpui_profiler")
+	}
+	RunTest(t, func(tc *TestRun) {
+		cx := tc.Cx()
+		cx.Update(func(cx *App) { cx.mode = gpuiModeProduction })
+		journal, guard := installTestForegroundJournal(64, 4)
+		defer guard.End()
+		collector := journal.Collector()
+
+		window := cx.AddWindow(func(_ *Window, _ *Context[windowTestEmptyView]) *windowTestEmptyView {
+			return &windowTestEmptyView{}
+		})
+		windowID := window.WindowID()
+		platformWindow := cx.testWindow(window.AnyWindowHandle)
+		platformWindow.SimulateFrameRequest(RequestFrameOptions{})
+
+		var profiler *WindowProfiler
+		if err := window.Update(cx, func(_ *windowTestEmptyView, w *Window, _ *Context[windowTestEmptyView]) {
+			profiler = w.windowProfiler
+			w.Refresh()
+		}); err != nil {
+			t.Fatalf("window.Update: %v", err)
+		}
+		if profiler == nil {
+			t.Fatal("expected non-nil windowProfiler")
+		}
+		if profiler.closed {
+			t.Fatal("windowProfiler closed before window drop")
+		}
+
+		var hasWindowBefore bool
+		withJournal(func(w *foregroundJournalWriter) {
+			_, hasWindowBefore = w.windows[windowID]
+		})
+		if !hasWindowBefore {
+			t.Fatal("expected window entry in foregroundJournalWriter.windows before close")
+		}
+
+		_ = collector.CollectUnseen()
+		platformWindow.SimulateClose()
+		cx.RunUntilParked()
+
+		if !profiler.closed {
+			t.Fatal("expected windowProfiler to be closed on window drop")
+		}
+		var hasWindowAfter bool
+		withJournal(func(w *foregroundJournalWriter) {
+			_, hasWindowAfter = w.windows[windowID]
+		})
+		if hasWindowAfter {
+			t.Fatal("expected window entry to be removed from foregroundJournalWriter.windows on close")
+		}
+		entries := collector.CollectUnseen().Entries
+		foundClosed := false
+		for _, entry := range entries {
+			if fs, ok := entry.(ForegroundJournalEntryFrameState); ok {
+				if closed, ok := fs.State.(FrameStateChangeClosed); ok && closed.WindowID == windowID {
+					foundClosed = true
+					break
+				}
+			}
+		}
+		if !foundClosed {
+			t.Fatalf("expected FrameStateChangeClosed for window %v, got %#v", windowID, entries)
+		}
+	})
 }

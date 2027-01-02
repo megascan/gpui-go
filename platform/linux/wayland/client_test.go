@@ -3,12 +3,18 @@
 package wayland
 
 import (
+	"errors"
 	"os"
 	"slices"
 	"testing"
 
+	"golang.org/x/sys/unix"
+
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/internal/linux/wl"
 	"github.com/megascan/gpui-go/platform/linux/internal/common"
+	"github.com/megascan/gpui-go/platform/linux/internal/dbus"
+	"github.com/megascan/gpui-go/render/wgpu"
 )
 
 func TestClient_RejectsRequiredGlobalsBelowSupportedVersions(t *testing.T) {
@@ -234,4 +240,68 @@ func TestClient_AttachClose(t *testing.T) {
 		t.Fatal("event sources still registered after Close")
 	}
 	conn.Close()
+}
+
+func TestClient_CloseDestroysWindowRenderersAndIsIdempotent(t *testing.T) {
+	sender, channel, err := common.NewChannel[dbus.Event]()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+
+	winWithRenderer := &WaylandWindowState{renderer: &wgpu.WgpuRenderer{}}
+	winWithoutRenderer := &WaylandWindowState{}
+	id1 := new(wl.Proxy)
+	id2 := new(wl.Proxy)
+	id3 := new(wl.Proxy)
+
+	cell := &clientCell{
+		state: &WaylandClientState{
+			windows: map[ObjectID]WaylandWindowStatePtr{
+				id1: {state: winWithRenderer},
+				id2: {state: winWithoutRenderer},
+				id3: {},
+			},
+			xdpSender: sender,
+		},
+	}
+	conn := &WaylandConnection{cell: cell}
+
+	conn.Close()
+
+	if winWithRenderer.renderer != nil {
+		t.Fatal("window renderer was not destroyed and cleared on Close")
+	}
+	if cell.state != nil {
+		t.Fatal("client state was not cleared on Close")
+	}
+	if err := sender.Send(dbus.EventCursorSize{Size: 24}); !errors.Is(err, common.ErrChannelClosed) {
+		t.Fatalf("xdpSender.Send after Close = %v, want ErrChannelClosed", err)
+	}
+	conn.Close()
+}
+
+func TestClient_AttachClosesFDOnFailure(t *testing.T) {
+	loop, err := common.NewEventLoop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer loop.Close()
+	linuxCommon, _, _ := common.NewLinuxCommon(loop.GetSignal())
+	defer linuxCommon.Close()
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = unix.Close(fds[1])
+
+	_, err = Attach(loop.Handle(), linuxCommon, gpui.GraphicalEnvironment{}, gpui.Some(fds[0]), gpui.None[string]())
+	if err == nil {
+		t.Fatal("expected Attach to fail on closed peer socket")
+	}
+	if _, err := unix.FcntlInt(uintptr(fds[0]), unix.F_GETFD, 0); !errors.Is(err, unix.EBADF) {
+		_ = unix.Close(fds[0])
+		t.Fatalf("socket fd %d still open after Attach failure: %v", fds[0], err)
+	}
 }

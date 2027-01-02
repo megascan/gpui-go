@@ -6,6 +6,8 @@ import (
 	ot "github.com/go-text/typesetting/font/opentype"
 )
 
+const maxColorGlyphLayers = 1024
+
 var (
 	tagCOLR = ot.MustNewTag("COLR")
 	tagCPAL = ot.MustNewTag("CPAL")
@@ -83,7 +85,7 @@ func (p swashColorProxy) layers(glyphID uint16) (swashLayers, bool) {
 				return swashLayers{}, false
 			}
 			n, ok := u16At(b, rec+4)
-			if !ok {
+			if !ok || n > maxColorGlyphLayers {
 				return swashLayers{}, false
 			}
 			return swashLayers{data: b, offset: int(layerBase) + int(first)*4, len: n}, true

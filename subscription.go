@@ -4,8 +4,10 @@ import (
 	"iter"
 	"runtime"
 	"slices"
+	"weak"
 
 	"github.com/megascan/gpui-go/gpuiutil"
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 type singleSubscriberSet[C any] struct {
@@ -19,6 +21,7 @@ type subscriberSet[K comparable, C any] struct {
 type subscriberSetState[K comparable, C any] struct {
 	subscribers      map[K]*subscriberList[C]
 	nextSubscriberID int
+	leakSink         weak.Pointer[scheduler.LeakSink]
 }
 
 type subscriberState uint8
@@ -104,9 +107,14 @@ func retainSubscribers[C any](entries []subscriberEntry[C], f func(callback *C) 
 }
 
 func newSubscriberSet[K comparable, C any]() subscriberSet[K, C] {
+	return newSubscriberSetWithSink[K, C](weak.Pointer[scheduler.LeakSink]{})
+}
+
+func newSubscriberSetWithSink[K comparable, C any](sink weak.Pointer[scheduler.LeakSink]) subscriberSet[K, C] {
 	return subscriberSet[K, C]{state: &subscriberSetState[K, C]{
 		subscribers:      map[K]*subscriberList[C]{},
 		nextSubscriberID: 0,
+		leakSink:         sink,
 	}}
 }
 
@@ -128,7 +136,7 @@ func (s subscriberSet[K, C]) insertPending(emitterKey K, callback C) (Subscripti
 	list.insert(subscriberID, &subscriber[C]{state: state, callback: callback})
 	this := s.state
 
-	subscription := NewSubscription(func() {
+	subscription := newSubscriptionWithSink(this.leakSink, func() {
 		*state = subscriberStateDropped
 		subscribers, ok := this.subscribers[emitterKey]
 		if !ok {
@@ -194,10 +202,18 @@ func (s subscriberSet[K, C]) retain(emitter K, f func(callback *C) bool) {
 type singleSubscriberSetState[C any] struct {
 	subscribers      subscriberList[C]
 	nextSubscriberID int
+	leakSink         weak.Pointer[scheduler.LeakSink]
 }
 
 func newSingleSubscriberSet[C any]() singleSubscriberSet[C] {
-	return singleSubscriberSet[C]{state: &singleSubscriberSetState[C]{nextSubscriberID: 0}}
+	return newSingleSubscriberSetWithSink[C](weak.Pointer[scheduler.LeakSink]{})
+}
+
+func newSingleSubscriberSetWithSink[C any](sink weak.Pointer[scheduler.LeakSink]) singleSubscriberSet[C] {
+	return singleSubscriberSet[C]{state: &singleSubscriberSetState[C]{
+		nextSubscriberID: 0,
+		leakSink:         sink,
+	}}
 }
 
 func (s singleSubscriberSet[C]) insert(callback C) Subscription {
@@ -213,7 +229,7 @@ func (s singleSubscriberSet[C]) insertPending(callback C) (Subscription, func())
 	lock.subscribers.insert(subscriberID, &subscriber[C]{state: state, callback: callback})
 	this := s.state
 
-	subscription := NewSubscription(func() {
+	subscription := newSubscriptionWithSink(this.leakSink, func() {
 		*state = subscriberStateDropped
 		this.subscribers.remove(subscriberID)
 	})
@@ -259,7 +275,13 @@ func (s *subscriber[C]) retain(f func(callback *C) bool) bool {
 
 type subscriptionHandle struct {
 	unsubscribe func()
+	leakSink    weak.Pointer[scheduler.LeakSink]
 	cleanup     runtime.Cleanup
+}
+
+type subscriptionCleanup struct {
+	site     *leakBacktraceFrames
+	leakSink weak.Pointer[scheduler.LeakSink]
 }
 
 // Subscription is a handle to a subscription created by GPUI. Unsubscribe cancels it, as
@@ -272,17 +294,24 @@ type Subscription struct {
 
 // NewSubscription creates a subscription whose Unsubscribe calls unsubscribe.
 func NewSubscription(unsubscribe func()) Subscription {
-	h := &subscriptionHandle{unsubscribe: unsubscribe}
+	return newSubscriptionWithSink(weak.Pointer[scheduler.LeakSink]{}, unsubscribe)
+}
+
+func newSubscriptionWithSink(sink weak.Pointer[scheduler.LeakSink], unsubscribe func()) Subscription {
+	h := &subscriptionHandle{unsubscribe: unsubscribe, leakSink: sink}
 	if unsubscribe != nil && currentLeakDetectionMode() == leakDetectionStrict {
-		h.cleanup = runtime.AddCleanup(h, func(site *leakBacktraceFrames) {
+		h.cleanup = runtime.AddCleanup(h, func(c subscriptionCleanup) {
 			msg := "Subscription was collected without Unsubscribe or Detach"
-			if site != nil {
-				msg += ":\n" + formatLeakBacktrace(site.pcs)
+			if c.site != nil {
+				msg += ":\n" + formatLeakBacktrace(c.site.pcs)
 			} else {
 				msg += ": (export LEAK_BACKTRACE to find allocation site)"
 			}
-			recordStrictLeak(msg)
-		}, captureLeakBacktrace(2))
+			recordStrictLeak(c.leakSink, msg)
+		}, subscriptionCleanup{
+			site:     captureLeakBacktrace(3),
+			leakSink: sink,
+		})
 	}
 	return Subscription{h: h}
 }
@@ -317,9 +346,15 @@ func (s Subscription) DropElementState() {
 
 // SubscriptionJoin joins two subscriptions into a single subscription. Detach detaches both.
 func SubscriptionJoin(subscriptionA, subscriptionB Subscription) Subscription {
+	var sink weak.Pointer[scheduler.LeakSink]
+	if subscriptionA.h != nil && subscriptionA.h.leakSink != (weak.Pointer[scheduler.LeakSink]{}) {
+		sink = subscriptionA.h.leakSink
+	} else if subscriptionB.h != nil {
+		sink = subscriptionB.h.leakSink
+	}
 	aUnsubscribe := subscriptionA.take()
 	bUnsubscribe := subscriptionB.take()
-	return NewSubscription(func() {
+	return newSubscriptionWithSink(sink, func() {
 		if aUnsubscribe != nil {
 			aUnsubscribe()
 		}
