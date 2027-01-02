@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/sticky"
 )
 
 func weakProcessor[T, E, R any](cx *gpui.Context[T], f func(this *T, event E, window *gpui.Window, cx *gpui.Context[T]) R) func(event E, window *gpui.Window, cx *gpui.App) R {
@@ -133,4 +134,123 @@ func (n *Notes) Render(_ *gpui.Window, _ *gpui.Context[Notes]) gpui.IntoElement 
 		column = column.Child(gpui.NewDiv().P(gpui.Px(8)).ChildText(note))
 	}
 	return column
+}
+
+// Menu is a sectioned list with pinned section headers.
+type Menu struct {
+	sticky sticky.Handle
+}
+
+// NewMenu creates a Menu view with a sticky handle.
+func NewMenu() *Menu {
+	return &Menu{sticky: sticky.NewHandle()}
+}
+
+func menuHeader(title string) gpui.IntoElement {
+	return gpui.NewDiv().H(gpui.Px(28)).Px2().Bg(gpui.Rgb(0x222222)).ChildText(title)
+}
+
+func menuRow(label string) gpui.IntoElement {
+	return gpui.NewDiv().H(gpui.Px(32)).Px2().ChildText(label)
+}
+
+// Render renders the view.
+func (m *Menu) Render(_ *gpui.Window, _ *gpui.Context[Menu]) gpui.IntoElement {
+	sections := []sticky.Section{
+		{
+			Header: func(pinned bool) gpui.IntoElement { return menuHeader("Tempo") },
+			Rows: []gpui.IntoElement{
+				menuRow("Drift"), menuRow("Wave"), menuRow("Pulse"), menuRow("Glide"),
+				menuRow("Surge"), menuRow("Swell"), menuRow("Ripple"), menuRow("Tide"),
+			},
+		},
+		{
+			Header: func(pinned bool) gpui.IntoElement { return menuHeader("Tone") },
+			Rows: []gpui.IntoElement{
+				menuRow("Warm"), menuRow("Bright"), menuRow("Dark"), menuRow("Crisp"),
+				menuRow("Soft"), menuRow("Deep"),
+			},
+		},
+	}
+	return sticky.New(m.sticky, sticky.Options{ID: gpui.ElementIDName("menu"), Sections: sections}).
+		H(gpui.Px(300))
+}
+
+// Feed is a variable-height list with height estimation, targeted scrolling, and focusable rows.
+type Feed struct {
+	items   []string
+	handles []gpui.FocusHandle
+	state   gpui.ListState
+}
+
+// NewFeed creates a feed with count focusable rows and an estimated height hint.
+func NewFeed(count int, cx *gpui.Context[Feed]) *Feed {
+	state := gpui.NewListState(0, gpui.ListAlignmentTop, gpui.Px(0)).
+		WithEstimatedHeight(func(_ int) gpui.Pixels { return gpui.Px(40) })
+	items := make([]string, count)
+	handles := make([]gpui.FocusHandle, count)
+	opts := make([]gpui.Option[gpui.FocusHandle], count)
+	for ix := range count {
+		items[ix] = fmt.Sprintf("Item %d", ix)
+		handles[ix] = cx.FocusHandle().WithTabStop(true)
+		opts[ix] = gpui.Some(handles[ix].Clone())
+	}
+	state.SpliceFocusable(gpui.Range{Start: 0, End: 0}, opts...)
+	return &Feed{items: items, handles: handles, state: state}
+}
+
+// Drop releases the list state's focus handles and the view's own focus handles.
+func (f *Feed) Drop(_ *gpui.App) {
+	f.state.Release()
+	for _, h := range f.handles {
+		h.Release()
+	}
+}
+
+// Resize appends or truncates items and synchronizes the list state count.
+func (f *Feed) Resize(count int, cx *gpui.Context[Feed]) {
+	for len(f.items) < count {
+		ix := len(f.items)
+		f.items = append(f.items, fmt.Sprintf("Item %d", ix))
+		f.handles = append(f.handles, cx.FocusHandle().WithTabStop(true))
+	}
+	if count < len(f.items) {
+		for _, h := range f.handles[count:] {
+			h.Release()
+		}
+		f.items = f.items[:count]
+		f.handles = f.handles[:count]
+	}
+	f.state.SyncCount(count)
+	cx.Notify()
+}
+
+// JumpTo scrolls item ix into view using strategy.
+func (f *Feed) JumpTo(ix int, strategy gpui.ScrollStrategy, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItem(ix, strategy)
+	cx.Notify()
+}
+
+// JumpToWithInset scrolls item ix into view with a viewport edge inset.
+func (f *Feed) JumpToWithInset(ix int, strategy gpui.ScrollStrategy, offset gpui.Pixels, cx *gpui.Context[Feed]) {
+	f.state.ScrollToItemWithOffset(ix, strategy, offset)
+	cx.Notify()
+}
+
+// Render renders the feed in a bounded viewport.
+func (f *Feed) Render(_ *gpui.Window, cx *gpui.Context[Feed]) gpui.IntoElement {
+	return gpui.NewDiv().
+		SizeFull().
+		Child(
+			gpui.NewList(f.state, weakProcessor(cx, func(this *Feed, ix int, _ *gpui.Window, _ *gpui.Context[Feed]) gpui.AnyElement {
+				return gpui.NewDiv().
+					H(gpui.Px(40)).
+					WFull().
+					TrackFocus(this.handles[ix]).
+					ChildText(this.items[ix]).
+					IntoAnyElement()
+			})).
+				W(gpui.Px(200)).
+				H(gpui.Px(100)),
+		)
 }

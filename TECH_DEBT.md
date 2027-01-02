@@ -8,12 +8,13 @@ Hacks, workarounds and known issues. Remove entries when resolved. Stages write 
 |---|---|---|
 | L-WGPUVER | render/wgpu | wgpu-native v29 binding against upstream's wgpu 30 |
 | L-WEBTHREADS | platform/web | no multi-threaded web dispatcher |
-| GO-DIRECTIVE | go.mod | `go 1.27.3` instead of `go 1.27` |
+| GO-DIRECTIVE | go.mod | `go 1.27.5` instead of `go 1.27` (security floor for Go 1.27.5 stdlib CVEs) |
 | CI-BILLING | .github | Hosted platform tests run and still report failures |
 | WIN-REAL | platform/windows, platform/apple, scheduler | items only a real Windows (or macOS) host can confirm after the 2026-11-25 Windows 11 run |
 | WINE-TEST | windows tests | Windows test failures that only happen under Wine (local substitute for CI) |
 | M0-EXIT-OPEN | root | handoff items M0-exit left open |
 | STAGE-DEBT | all | per-stage debt folded below |
+| PENDING-REAL-OS-TESTS | macos, windows, ios | M4-ci-macos, M4-ci-windows and M4-exit pending; hosted macOS/Windows tests report failures and interactive macOS/iOS/web checks remain |
 | SEC-PLAUSIBLE | windows, macos, web | security findings that need a real host to confirm |
 | SEC-FOLLOWUP | root, text/gotext, platform, NOTICE | follow-ups from the round 1 and 2 security fixes |
 | SEC-INFO | root, jsonschema, platform/linux, platform/windows | INFO security findings left unfixed by design (SEC-028, 038, 039, 088) |
@@ -78,7 +79,7 @@ Go wasm is single-threaded; revisit if Go gains wasm threads.
 
 ## GO-DIRECTIVE
 
-github.com/xo/okage v0.20.1 declares `go 1.27.3`, so the main module's go line cannot be lower than that; go.mod says `go 1.27.3` rather than the planned `go 1.27`. CI's `1.27.x` satisfies it. Drop when the module moves to a newer Go anyway.
+go.mod declares `go 1.27.5` rather than the planned `go 1.27` as a security floor for seven standard library CVEs fixed in Go 1.27.5 (previously `go 1.27.3`, forced by github.com/xo/okage v0.20.1). CI's `^1.27.5` enforces it. Drop when the module moves to a newer Go anyway.
 
 ## CI-BILLING
 
@@ -86,10 +87,10 @@ Billing and runner configuration blocked the feat/port jobs in November 2026. Th
 
 ## WIN-REAL
 
-From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache/gpui-win/`). Re-test on real Windows:
+From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache/gpui-win/`). Run `go run ./internal/cmd/winverify` on real Windows 11 to execute automated native suites (`GPUI_TEST_DISPLAY=1`) and record pass/fail results for the remaining hardware checks:
 - Confirmed on 30f9e72 (2026-11-25): counter hover, image examples, a11y SetValue, close-time stderr, drag/resize during image_loading, toast RefCell, toggle_headless, file dialog / prompt opened while a task is pending.
 - Narrator caret and selection reporting in text inputs: confirmed via UIA on 30f9e72; Narrator's spoken output unverified.
-- Toast banners: on 30f9e72 the system_notifications demo posted, replaced and dismissed without errors but Windows showed no banner (notifications on, DND off). The port matches upstream exactly (WinRT IIDs and vtable slots checked against windows-rs 0.62; AUMID = SetCurrentProcessExplicitAppUserModelID + HKCU\Software\Classes\AppUserModelId\<id> DisplayName only, no shortcut or COM activator), so upstream gpui likely has the same limitation. Re-test on fix/windows-dpi-toast: banner shown? entry in Action Center? "GPUI Notifications" under Settings > System > Notifications with banners on? Action-button / body callbacks still unverified. If no banner, compare with upstream's own system_notifications example before deviating.
+- Toast banners: on 30f9e72 the system_notifications demo posted, replaced and dismissed without errors but Windows showed no banner (notifications on, DND off). `registerAppUserModelID` now also creates/refreshes a Start Menu `.lnk` shortcut carrying `System.AppUserModel.ID` under `%APPDATA%\Microsoft\Windows\Start Menu\Programs`. Re-test via `go run ./internal/cmd/winverify -only toast`: banner shown? entry in Action Center? "GPUI Notifications" under Settings > System > Notifications with banners on? Action-button and body click callbacks delivered?
 - IME composition and candidate window: unverified (the 30f9e72 trace showed only Latin commits).
 - DPI: 30f9e72 ran DPI-unaware (no manifest; bitmap-scaled at 125%). fix/windows-dpi-toast links upstream's manifest (D-WINMANIFEST). Re-test: Task Manager's DPI awareness column reads "Per-monitor (v2)"; moving hello_world to the 125% display gives crisp text and a corrected size (WM_DPICHANGED); file dialogs and prompts still work with common controls v6.
 - Clipboard: never verified on real Windows.
@@ -98,12 +99,11 @@ From the Windows 11 / RTX 3080 runs of ebd634b and 2feb18e (results in `~/.cache
 
 ## WINE-TEST
 
-The original local Windows checks ran under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Remaining failures, all Wine or cross-build artifacts (re-check on real Windows, then drop this entry):
-- `.` TestEntityMap_LeakBacktraceFormat: the binary is cross-built on Linux, so frame paths are `/home/...` while Wine's cwd is `Z:\...`; `filepath.Rel` fails and the path stays absolute. A native Windows build records `C:/...` paths and passes.
-- `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: Wine's `IDWriteFontSet::GetMatchingFonts` returns E_NOTIMPL and Consolas / Segoe UI are not installed, so font selection fails.
-- `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: Wine's uiautomationcore stubs `get_ControlViewWalker`, `get_CurrentHasKeyboardFocus` and `ElementFromPoint` (E_NOTIMPL).
-- `internal/win/com` TestWinrt_ActivateInstance: Wine's WinRT activation returns E_NOTIMPL.
-- `internal/cmd/stylegen` TestStylegen_TypeChecksAgainstContract: needs the `go` tool on PATH, which the Wine environment lacks.
+The original local Windows checks ran under Wine: `GOOS=windows CGO_ENABLED=0 go test -c -o /tmp/<n>.exe <pkg>`, then `wine /tmp/<n>.exe` from the package dir. Cross-built `.exe` test binaries now exit 0 under Wine; Wine-unsupported APIs skip explicitly (re-check on real Windows or via `go run ./internal/cmd/winverify`, then drop this entry):
+- `.` TestEntityMap_LeakBacktraceFormat: passes under both native builds and Linux-to-Wine cross-builds via cross-build path normalization in `writeLeakFrame`.
+- `platform/windows` TestDirectWrite_TabsPreserveNativeAdvancesAndCursor, TestDirectWrite_UnicodeLineSeparatorsPreserveShapedLineCursor, TestDirectWrite_UnicodeParagraphSeparatorsPreserveShapedLineCursor: skip under Wine when `Consolas` / `Segoe UI` are unavailable or Wine's DirectWrite returns `E_NOTIMPL` (strict on native Windows).
+- `a11y/windows` TestSimple_Navigation, TestSimple_Focus, TestSimple_ElementFromPointAndRangeValueSetValue: skip only when Wine's uiautomationcore returns `com.E_NOTIMPL` (strict on native Windows).
+- `internal/cmd/stylegen` TestStylegen_TypeChecksAgainstContract: skips when `go` is absent from `PATH`.
 
 ## M0-EXIT-OPEN
 
@@ -287,7 +287,6 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 ### M0-scene
 
 - path_winding.go: upstream's `thread_local!` BINNER scratch is a `sync.Pool` of `*pathBinner`; same reuse, but a binner can move between goroutines and the pool may drop it under GC pressure.
-- path_winding.go: `listed` is an `iter.Seq` closure per cell; upstream's iterator is allocation-free. Profile once the wgpu renderer draws real paths.
 - scene.go: primitives are stored unboxed in typed slices; only `InsertPrimitive` callers (public API, surfaces, native views, debug overlay) and primitives painted under an element transform still box once.
 - Frame cost after D-LAYOUTCACHE (Elf, 200 Hz, one pulsing element): about 44% of a core, of which wgpu/driver submit+present about 0.6 ms/frame, GC about 10% (each `NewDiv` allocates a 2.4 KB `Div`, 40% of allocated bytes; small live heaps make GC run ~25x/s). Next levers: shrink or pool `Div`/`Interactivity`, skip redraw work for unchanged frames.
 - path_builder.go: strokes use xo/okage/path, a port of tiny-skia-path 0.12.0, while upstream locks 0.11.4. Diffed stroker.rs, dash.rs, path.rs, path_builder.rs, path_geometry.rs and scalar.rs between the two: only lifetimes, derives and one unused helper differ, no behaviour.
@@ -835,7 +834,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-platform
 
-- `PromptForPaths` / `PromptForNewPath` forward `DialogReceiver` into a `scheduler.Oneshot` through a foreground task (`forwardDialog`); dropping the returned receiver cancels the dialog only when the forwarding task next polls `doneTx.IsCanceled()`. Upstream returns `show_dialog`'s receiver directly. Collapses once `OneshotSender.Cancellation()` lands.
+- Resolved: `PromptForPaths` / `PromptForNewPath` now return `showDialog`'s `*scheduler.OneshotReceiver` directly without `forwardDialog`, using `OneshotSender.Cancellation()`.
 - `trackedWindows.dropped` stands in for the failed `Weak<RwLock<..>>::upgrade` after the platform is dropped (set in `WindowsPlatform.Close`).
 - `TestPlatform_Clipboard` is gated behind `GPUI_TEST_CLIPBOARD=1` (test isolation); CI must set it to run it.
 
@@ -847,7 +846,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-shell
 
-- `dialog.go`: `scheduler.OneshotSender` has no `cancellation()` future and `OneshotReceiver.Close` does not wake the sender, so `showDialog` returns a local `DialogReceiver[T]` whose `Close` fires a cancellation signal the dialog task selects on. Replace with `OneshotSender.Cancellation()` once `scheduler` has it.
+- Resolved: `dialog.go` now returns `*scheduler.OneshotReceiver[scheduler.Result[T]]` directly from `showDialog` and selects on `OneshotSender.Cancellation()` (removed `DialogReceiver` and `dialogResultState`).
 - `dialog.go`: `futures::lock::Mutex` is a local `dialogMutex` (`tryLock`, cancellable lock future, `whenIdle` future). Unlock wakes every waiter (they re-race) rather than futures' single waiter hand-off.
 - `dialog.go`: the `"windows-native-dialog"` thread is a native thread from `win32.CreateThread` with a `NewCallback` start routine (lint forbids `runtime.LockOSThread` outside package `platform`); the thread is unnamed. The thread-local `CANCELLATION` slot is a `sync.Map` keyed by `GetCurrentThreadId`.
 - `dialog.go`: `CancellationTimer`'s error uses `xwin.GetLastError()` after `win32.SetTimer`, which discards the call's own error value.
@@ -860,7 +859,7 @@ Pending completion (no docs/port/status/<stage>.done yet): M4-windows-d3d-atlas.
 
 ### M4-windows-window
 
-- `window.go` `Prompt`: `scheduler` has no `OneshotSender.Cancellation()` future, so the select against `done_tx.cancellation()` polls `doneTx.IsCanceled()` only when the dialog future wakes the task; dropping the receiver does not close an open task dialog until it returns.
+- Resolved: `window.go` `Prompt` now selects on `doneTx.Cancellation()` and calls `dialog.Close()` when the receiver is dropped, cancelling an open task dialog immediately.
 - `window.go`: `GWLP_USERDATA` holds an id into a package registry of `weak.Pointer[WindowsWindowInner]` (upstream stores a boxed `Weak`); `CreateWindowExW`'s `lpParam` is an id into a create-context map, so no Go pointer passes through native memory.
 - `window.go`: `TASKDIALOGCONFIG` / `TASKDIALOG_BUTTON` (`pack(1)`) are laid out by hand in byte slices with 64-bit offsets; amd64 and arm64 only.
 - `window.go`: `SetWindowCompositionAttribute` is resolved with a `LazySystemDLL` proc instead of `GetModuleHandleA` + `GetProcAddress`; `RtlGetVersion` comes from `x/sys` (no status to check).
@@ -875,9 +874,9 @@ SEC-018 (`OpenURL` scheme allowlist + Web `noopener,noreferrer`), SEC-019 (Windo
 
 ## SEC-FOLLOWUP (security sweep round 1 and 2 fixes)
 - **Text layout perf:** harness TestS03_07 went from 3.95 s to 7.9 s after the gotext panic-recovery changes (shape.go/font.go defers). The integration rerun measured 3.82 s (machine under gate load earlier). Re-measure on a quiet machine; if the regression is real, move the recover out of the per-glyph `charmap` path.
+- **zed-scap non-OSI licence (SEC-041 owner decision):** `NOTICE` now includes copyright and licence attributions for `taffy`, `lyon`, `accesskit`, `hdrhistogram`, `xkbcommon-rs` (noting `internal/linux/xkb/` mirrors its API shape over `libxkbcommon`), and the verbatim non-OSI `zed-scap` licence text (guarded by `notice_test.go`). Remaining owner decision: whether to keep or rewrite the `zed-scap` port (`platform_scap_screen_capture.go`, `platform/linux/internal/screencap/`, `internal/win/screencap/`) for pure OSI licensing.
 - **SVG textPath false refusals:** `checkTextPaths` (svg_textpath_guard.go) refuses with `errSvgTextPathUnmeasured` when it cannot locate a probe: textPaths reached through `switch`, `marker`, `defs`+`use`, `display=none` guide paths, style sheets with complex selectors (`:`, `+`, `~`, `[`), and machines with no fonts (no text tree to measure). Legitimate SVGs in these shapes fail to render. Measure those cases instead of refusing.
 - **Asset cache can exceed its cap:** entries that are loading or used in the current or last drawn frame of a window are pinned (asset_cache.go `pinned`), so a visible set larger than 1 GiB / 4096 entries keeps the cache above `maxAssetCacheBytes` until it scrolls out. Bounded by what the app draws, not by an attacker beyond that; consider a hard ceiling that degrades to placeholders.
-- **SVG-embedded rasters bypass the decode semaphore:** `data:` images inside an SVG reserve against the per-image budget (`reserveSvgRasterImage`) but okage decodes them outside `imageDecodeMemory` (image_decode_limits.go), so many concurrent SVG renders can still exceed the 1 GiB process-wide in-flight cap.
 - **FV-5, OpenURL allowlist has no app-level opt-out:** `internal/urlcheck.ValidateOpenURL` supports `extraSchemes`, but platforms pass no extra schemes yet, so an app that must open its own custom scheme (`myapp://`, `zed://`) still needs an app-level allowlist setter or per-call option.
 - **Background panics are swallowed:** D-SEC-TASKPANIC turns a background panic into a `*PanicError` (stderr log only). A caller that drops the error, or waits on state the panicking task would have produced, now hangs or misbehaves where the process used to crash. Audit `Detach()`ed background tasks and consider a process-wide panic hook / counter for apps that prefer crash-on-panic.
 
