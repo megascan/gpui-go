@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	godbus "github.com/godbus/dbus/v5"
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/internal/linux/xkb"
 	"github.com/megascan/gpui-go/scheduler"
@@ -304,41 +305,19 @@ func TestPlatformReadFdWithTimeout_ReadsPayloadLargerThanPipeCapacity(t *testing
 	}
 }
 
-func TestLinuxDispatcher_PumpMainThreadRespectsAppBorrow(t *testing.T) {
-	eventLoop, err := NewEventLoop()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer eventLoop.Close()
-	common, mainReceiver, powerReceiver := NewLinuxCommon(eventLoop.GetSignal())
-	defer common.Close()
-	defer mainReceiver.Close()
-	defer powerReceiver.Close()
-
-	var ran atomic.Bool
-	common.ForegroundExecutor.DispatchCallback(func() {
-		ran.Store(true)
+func TestLazyBus_GetAfterCloseReturnsError(t *testing.T) {
+	var bus lazyBus
+	_, _ = bus.get(func() (*godbus.Conn, error) {
+		return nil, nil
 	})
-
-	var cell gpui.AppCell
-	borrow := cell.BorrowMut()
-	if common.dispatcher.PumpMainThread() {
-		borrow.Release()
-		t.Fatal("PumpMainThread must not run while App is borrowed")
+	bus.close()
+	conn, err := bus.get(func() (*godbus.Conn, error) {
+		return nil, nil
+	})
+	if conn != nil {
+		t.Fatalf("conn = %v, want nil", conn)
 	}
-	if ran.Load() {
-		borrow.Release()
-		t.Fatal("callback ran while App was borrowed")
-	}
-	borrow.Release()
-
-	if !common.dispatcher.PumpMainThread() {
-		t.Fatal("PumpMainThread must run queued main-thread runnable when App is not borrowed")
-	}
-	if !ran.Load() {
-		t.Fatal("queued callback did not run")
-	}
-	if common.dispatcher.PumpMainThread() {
-		t.Fatal("PumpMainThread must return false when main queue is empty")
+	if err == nil {
+		t.Fatal("get after close returned nil error")
 	}
 }

@@ -11,10 +11,10 @@ Copyright 2022 - 2025 Zed Industries, Inc.
 Licensed under the Apache License, Version 2.0.
 
 Parts of this product are ported from third-party Rust crates that GPUI
-depends on, each under its own licence (Apache-2.0 and/or MIT): taffy,
-etagere, lyon, tiny-skia, accesskit, cosmic-text, swash, zeno, scap,
-windows-capture, pipewire-rs, wgpu, xim-rs, x11-clipboard, x11rb and
-xkbcommon-rs.
+depends on, each under its own licence (Apache-2.0, MIT, BSD-3-Clause, or
+modified MIT): taffy, etagere, lyon, tiny-skia, accesskit, cosmic-text,
+swash, zeno, scap, windows-capture, pipewire-rs, wgpu, xim-rs,
+x11-clipboard, x11rb, xkbcommon-rs and hdrhistogram.
 
 Third-party copyright notices for the ported crates. Each line is taken from the
 upstream licence file or source headers of the pinned crate version.
@@ -26,6 +26,7 @@ Dual-licensed MIT OR Apache-2.0 (the Apache-2.0 text is in LICENSE):
   Portions of accesskit_unix: Copyright 2024 Zeeshan Ali Khan.
 - cosmic-text: Copyright (c) 2022 System76
 - etagere: Copyright 2020 Nicolas Silva
+- hdrhistogram: Copyright (c) 2016 Jon Gjengset
 - lyon: Copyright (c) 2013, 2016 Nicolas Silva
 - swash: Copyright (c) 2020 Chad Brokaw
 - wgpu: Copyright (c) 2025 The gfx-rs developers
@@ -35,20 +36,21 @@ Dual-licensed MIT OR Apache-2.0 (the Apache-2.0 text is in LICENSE):
 MIT:
 - pipewire-rs: Copyright The pipewire-rs Contributors.
 - taffy: Copyright (c) 2018 Visly Inc.
-  Copyright (c) 2026 Taffy Authors
+  Copyright (c) 2026 Taffy Authors (internal/taffy/)
 - windows-capture: Copyright (c) 2023 NiiightmareXD
 - x11-clipboard: Copyright (c) 2017 quininer@live.com
 - xim-rs: Copyright (c) 2020 Riey
 - xkbcommon-rs: Copyright (c) 2016 Remi Thebault <remi.thebault@gmail.com>
+  (internal/linux/xkb/ mirrors the xkbcommon-rs API shape over libxkbcommon)
 
-Modified MIT (verbatim permission notice from zed-scap-0.0.8-zed LICENSE below):
+Modified MIT (non-OSI; verbatim permission notice from zed-scap-0.0.8-zed LICENSE below):
 - scap: Copyright (c) 2024 Siddharth Jha
 
 BSD-3-Clause:
 - tiny-skia: Copyright (c) 2011 Google Inc. All rights reserved.
   Copyright (c) 2020 Yevhenii Reizner All rights reserved.
 
-MIT permission notice (applies to every MIT crate above, each with its own copyright line):
+MIT permission notice (applies to every standard MIT and MIT OR Apache-2.0 crate above, each with its own copyright line):
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
