@@ -331,3 +331,22 @@ func TestBuildMessages_TypesPopulated(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeC_ReportsNullTypes(t *testing.T) {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	name := cString("test_null")
+	mname := cString("bind")
+	sig := cString("usun")
+	pin.Pin(&name[0])
+	pin.Pin(&mname[0])
+	pin.Pin(&sig[0])
+	msg := cMessage{name: &mname[0], signature: &sig[0]}
+	pin.Pin(&msg)
+	ci := cInterface{name: &name[0], version: 1, methodCount: 1, methods: &msg}
+	pin.Pin(&ci)
+	got := DescribeC(uintptr(unsafe.Pointer(&ci)))
+	if !strings.Contains(got, "<null-types>") {
+		t.Fatalf("DescribeC did not flag null types:\n%s", got)
+	}
+}

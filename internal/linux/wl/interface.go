@@ -201,15 +201,17 @@ func describeMessages(b *strings.Builder, kind string, msgs uintptr, n int) {
 		sig := goString(loadPtr(m + 8))
 		fmt.Fprintf(b, "\n  %s %s %q", kind, goString(loadPtr(m)), sig)
 		types := loadPtr(m + 16)
+		if types == 0 {
+			b.WriteString(" <null-types>")
+			continue
+		}
 		for j, c := range parseSignature(sig) {
 			if c.kind != 'o' && c.kind != 'n' {
 				continue
 			}
 			name := "<nil>"
-			if types != 0 {
-				if t := loadPtr(types + uintptr(j)*8); t != 0 {
-					name = goString(loadPtr(t))
-				}
+			if t := loadPtr(types + uintptr(j)*8); t != 0 {
+				name = goString(loadPtr(t))
 			}
 			fmt.Fprintf(b, " %d:%s", j, name)
 		}
