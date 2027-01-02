@@ -86,7 +86,7 @@ func Lint(root string) ([]Problem, error) {
 		return nil, err
 	}
 	probs = append(probs, debtProbs...)
-	docProbs, err := lintDocs(root)
+	docProbs, err := lintDocs(root, byDir)
 	if err != nil {
 		return nil, err
 	}
