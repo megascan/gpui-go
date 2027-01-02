@@ -1,0 +1,54 @@
+name: lint-debt-fragments
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-debt-fragments-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  debt-fragments:
+    name: enforce per-change debt fragments
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check TECH_DEBT.md edits and docs/port/debt/ fragments
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ALLOW_FOLD: ${{ contains(github.event.pull_request.labels.*.name, 'allow-tech-debt-fold') }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")
+
+          if printf '%s\n' "$changed" | grep -qx 'TECH_DEBT.md'; then
+            if [ "${ALLOW_FOLD}" != "true" ]; then
+              echo "::error file=TECH_DEBT.md::Direct edits to TECH_DEBT.md are reserved for exit/fold PRs (see AGENT.md)."
+              echo "Add a per-change fragment under docs/port/debt/<topic>.md instead, or apply the 'allow-tech-debt-fold' label for a maintainer fold PR."
+              exit 1
+            fi
+          fi
+
+          while IFS= read -r path; do
+            case "$path" in
+              docs/port/debt/*.md)
+                if [ -f "$path" ] && [ ! -s "$path" ]; then
+                  echo "::error file=${path}::Debt fragment ${path} must not be empty."
+                  exit 1
+                fi
+                ;;
+            esac
+          done <<< "$changed"
