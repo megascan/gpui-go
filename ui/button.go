@@ -8,8 +8,11 @@ import (
 // ButtonState is passed to ButtonStyle hooks.
 type ButtonState struct {
 	Disabled bool
-	Focused  bool
-	// FocusVisible is true when Focused follows keyboard input.
+	// Focused is true when the button has focus (requires a non-nil window and cx
+	// for auto-managed focus).
+	Focused bool
+	// FocusVisible is true when Focused follows keyboard input. Enabled controls
+	// also attach DefaultFocusRing via container .FocusVisible(...).
 	FocusVisible bool
 }
 
@@ -129,7 +132,7 @@ func applyFocus(
 		if idx, ok := tabIndex.Get(); ok {
 			*handle = (*handle).WithTabIndex(idx)
 		}
-		el = el.TrackFocus(*handle)
+		el = applyDefaultFocusRing(el.TrackFocus(*handle))
 		focused := window != nil && handle.IsFocused(window)
 		focusVisible := focused && window.LastInputWasKeyboard()
 		return el, focused, focusVisible
@@ -155,7 +158,7 @@ func applyFocus(
 			})
 		})
 		defer h.Release()
-		el = el.TrackFocus(h)
+		el = applyDefaultFocusRing(el.TrackFocus(h))
 		focused := h.IsFocused(window)
 		focusVisible := focused && window.LastInputWasKeyboard()
 		return el, focused, focusVisible
@@ -164,5 +167,6 @@ func applyFocus(
 	if idx, ok := tabIndex.Get(); ok {
 		el = el.TabIndex(idx)
 	}
+	el = applyDefaultFocusRing(el)
 	return el, false, false
 }

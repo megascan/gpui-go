@@ -35,6 +35,7 @@ type EventListenerHandle struct {
 	target    js.Value
 	eventName string
 	closure   js.Func
+	capture   bool
 	closed    bool
 }
 
@@ -49,6 +50,12 @@ func eventListenerHandleAdd(target js.Value, eventName string, handler func(even
 	closure := newListenerClosure(handler)
 	_, _ = jsCall(target, "addEventListener", eventName, closure)
 	return &EventListenerHandle{target: target, eventName: eventName, closure: closure}
+}
+
+func eventListenerHandleAddCapture(target js.Value, eventName string, handler func(event js.Value)) *EventListenerHandle {
+	closure := newListenerClosure(handler)
+	_, _ = jsCall(target, "addEventListener", eventName, closure, true)
+	return &EventListenerHandle{target: target, eventName: eventName, closure: closure, capture: true}
 }
 
 func eventListenerHandleAddNonPassive(target js.Value, eventName string, handler func(event js.Value)) *EventListenerHandle {
@@ -67,7 +74,11 @@ func (h *EventListenerHandle) Close() {
 		return
 	}
 	h.closed = true
-	_, _ = jsCall(h.target, "removeEventListener", h.eventName, h.closure)
+	if h.capture {
+		_, _ = jsCall(h.target, "removeEventListener", h.eventName, h.closure, true)
+	} else {
+		_, _ = jsCall(h.target, "removeEventListener", h.eventName, h.closure)
+	}
 	h.closure.Release()
 }
 
@@ -146,13 +157,19 @@ func (w *webWindowInner) registerEventListeners() *WebEventListeners {
 		w.registerCompositionEnd(),
 		w.registerFocus(),
 		w.registerBlur(),
+		w.registerMirrorFocus(),
+		w.registerMirrorBlur(),
 		w.registerPointerEnter(),
 	}
 	for _, optional := range []*EventListenerHandle{
+		w.registerDocumentKeyDown(),
+		w.registerDocumentKeyUp(),
+		w.registerDocumentPointerDown(),
 		w.registerSelectionChange(),
 		w.registerVisibilityChange(),
 		w.registerAppearanceChange(),
 		w.registerFullscreenChange(),
+		w.registerA11yKeyboardActivation(),
 	} {
 		if optional != nil {
 			handles = append(handles, optional)
@@ -284,7 +301,7 @@ func (w *webWindowInner) registerPointerDown() *EventListenerHandle {
 			FirstMouse: false,
 		})
 
-		w.imeMirror.focus()
+		w.focusMirrorProgrammatically()
 	})
 }
 
@@ -446,13 +463,21 @@ func (w *webWindowInner) showVirtualKeyboard() {
 	}
 }
 
+func (w *webWindowInner) focusMirrorProgrammatically() {
+	w.mirrorNeedsEntryFocus = false
+	w.pendingTabEntry = tabEntryNone
+	w.suppressMirrorFocusEntry = true
+	w.imeMirror.focus()
+	w.suppressMirrorFocusEntry = false
+}
+
 func (w *webWindowInner) focusImeMirror() {
 	w.suppressFocusStatusEvents = true
 	refocusRestartsInput := platformInfo(w.browserWindow).Os == gpui.OperatingSystemIos
 	if w.imeMirror.isFocused() && !refocusRestartsInput {
 		w.imeMirror.blur()
 	}
-	w.imeMirror.focus()
+	w.focusMirrorProgrammatically()
 	w.suppressFocusStatusEvents = false
 
 	callback := jsFuncOnce(func([]js.Value) {
@@ -588,95 +613,123 @@ func (w *webWindowInner) registerDrop() *EventListenerHandle {
 	return w.listen("drop", preventDefault)
 }
 
+func (w *webWindowInner) registerA11yKeyboardActivation() *EventListenerHandle {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return nil
+	}
+	return eventListenerHandleAdd(document, "keydown", func(event js.Value) {
+		if w.a11y == nil || w.a11y.isActive() {
+			return
+		}
+		if domKeyToGpuiKey(eventString(event, "key")) == "tab" {
+			w.a11y.activate()
+		}
+	})
+}
+
 func (w *webWindowInner) registerKeyDown() *EventListenerHandle {
-	return w.listenInput("keydown", func(event js.Value) {
-		modifiers := modifiersFromKeyboardEvent(event, w.isMac)
-		capslock := capslockFromKeyboardEvent(event)
+	return w.listenInput("keydown", w.handleKeyDown)
+}
 
-		if w.updateModifiers(modifiers, capslock) {
-			w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
-		}
+func (w *webWindowInner) handleKeyDown(event js.Value) {
+	modifiers := modifiersFromKeyboardEvent(event, w.isMac)
+	capslock := capslockFromKeyboardEvent(event)
 
-		rawKey := eventString(event, "key")
-		key := domKeyToGpuiKey(rawKey)
+	if w.updateModifiers(modifiers, capslock) {
+		w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
+	}
 
-		if isModifierOnlyKey(key) {
-			return
-		}
+	rawKey := eventString(event, "key")
+	key := domKeyToGpuiKey(rawKey)
 
-		isHeld := eventBool(event, "repeat")
-		keyChar := computeKeyChar(rawKey, key, modifiers)
+	if key == "tab" && w.a11y != nil && !w.a11y.isActive() {
+		w.a11y.activate()
+	}
 
-		if w.touchInput &&
-			w.imeMirror.virtualKeyboardEnabled() &&
-			w.state.inputHandler != nil &&
-			!modifiers.Platform &&
-			!modifiers.Control &&
-			!modifiers.Alt &&
-			(keyChar.IsSome() || key == "backspace" || key == "delete" || key == "enter") {
-			return
-		}
+	if isModifierOnlyKey(key) {
+		return
+	}
 
-		keystroke := gpui.Keystroke{
-			Modifiers: keystrokeModifiers(key, modifiers),
-			Key:       key,
-			KeyChar:   keyChar,
-		}
+	isHeld := eventBool(event, "repeat")
+	keyChar := computeKeyChar(rawKey, key, modifiers)
 
-		if result, ok := w.dispatchInput(gpui.KeyDownEvent{
-			Keystroke:            keystroke,
-			IsHeld:               isHeld,
-			PreferCharacterInput: false,
-		}); ok && !result.Propagate {
+	if w.touchInput &&
+		w.imeMirror.virtualKeyboardEnabled() &&
+		w.state.inputHandler != nil &&
+		!modifiers.Platform &&
+		!modifiers.Control &&
+		!modifiers.Alt &&
+		(keyChar.IsSome() || key == "backspace" || key == "delete" || key == "enter") {
+		return
+	}
+
+	keystroke := gpui.Keystroke{
+		Modifiers: keystrokeModifiers(key, modifiers),
+		Key:       key,
+		KeyChar:   keyChar,
+	}
+
+	if result, ok := w.dispatchInput(gpui.KeyDownEvent{
+		Keystroke:            keystroke,
+		IsHeld:               isHeld,
+		PreferCharacterInput: false,
+	}); ok {
+		if !result.Propagate {
 			preventDefault(event)
 			w.scheduleImeMirrorSync()
 			return
 		}
-
-		if w.isComposing || eventBool(event, "isComposing") {
-			preventDefault(event)
-			return
+		if key == "tab" {
+			w.mirrorNeedsEntryFocus = true
 		}
+	}
 
-		if text, ok := keyChar.Get(); ok && keystrokeInsertsText(modifiers, w.isMac) {
-			withInputHandler(w, func(handler *gpui.PlatformInputHandler) struct{} {
-				handler.ReplaceTextInRange(gpui.None[gpui.Range](), text)
-				return struct{}{}
-			})
-			preventDefault(event)
-		}
-		w.scheduleImeMirrorSync()
-	})
+	if w.isComposing || eventBool(event, "isComposing") {
+		preventDefault(event)
+		return
+	}
+
+	if text, ok := keyChar.Get(); ok && keystrokeInsertsText(modifiers, w.isMac) {
+		withInputHandler(w, func(handler *gpui.PlatformInputHandler) struct{} {
+			handler.ReplaceTextInRange(gpui.None[gpui.Range](), text)
+			return struct{}{}
+		})
+		preventDefault(event)
+	}
+	w.scheduleImeMirrorSync()
 }
 
 func (w *webWindowInner) registerKeyUp() *EventListenerHandle {
-	return w.listenInput("keyup", func(event js.Value) {
-		modifiers := modifiersFromKeyboardEvent(event, w.isMac)
-		capslock := capslockFromKeyboardEvent(event)
+	return w.listenInput("keyup", w.handleKeyUp)
+}
 
-		if w.updateModifiers(modifiers, capslock) {
-			w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
-		}
+func (w *webWindowInner) handleKeyUp(event js.Value) {
+	modifiers := modifiersFromKeyboardEvent(event, w.isMac)
+	capslock := capslockFromKeyboardEvent(event)
 
-		rawKey := eventString(event, "key")
-		key := domKeyToGpuiKey(rawKey)
+	if w.updateModifiers(modifiers, capslock) {
+		w.dispatchInput(gpui.ModifiersChangedEvent{Modifiers: modifiers, Capslock: capslock})
+	}
 
-		if isModifierOnlyKey(key) {
-			return
-		}
+	rawKey := eventString(event, "key")
+	key := domKeyToGpuiKey(rawKey)
 
-		keyChar := computeKeyChar(rawKey, key, modifiers)
+	if isModifierOnlyKey(key) {
+		return
+	}
 
-		keystroke := gpui.Keystroke{
-			Modifiers: keystrokeModifiers(key, modifiers),
-			Key:       key,
-			KeyChar:   keyChar,
-		}
+	keyChar := computeKeyChar(rawKey, key, modifiers)
 
-		if result, ok := w.dispatchInput(gpui.KeyUpEvent{Keystroke: keystroke}); ok && !result.Propagate {
-			preventDefault(event)
-		}
-	})
+	keystroke := gpui.Keystroke{
+		Modifiers: keystrokeModifiers(key, modifiers),
+		Key:       key,
+		KeyChar:   keyChar,
+	}
+
+	if result, ok := w.dispatchInput(gpui.KeyUpEvent{Keystroke: keystroke}); ok && !result.Propagate {
+		preventDefault(event)
+	}
 }
 
 type imeEdit struct {
@@ -979,6 +1032,127 @@ func (w *webWindowInner) registerBlur() *EventListenerHandle {
 			return
 		}
 		w.refreshActiveStatus()
+	})
+}
+
+const domDocumentPositionFollowing = 4
+
+func (w *webWindowInner) registerDocumentKeyDown() *EventListenerHandle {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return nil
+	}
+	return eventListenerHandleAddCapture(document, "keydown", func(event js.Value) {
+		w.shiftPressed = eventBool(event, "shiftKey")
+		target := jsGet(event, "target")
+		if w.imeMirror != nil && !jsIsNullish(target) && target.Equal(w.imeMirror.element) {
+			return
+		}
+		key := domKeyToGpuiKey(eventString(event, "key"))
+		if key == "tab" && !eventBool(event, "ctrlKey") && !eventBool(event, "altKey") && !eventBool(event, "metaKey") {
+			if eventBool(event, "shiftKey") {
+				w.pendingTabEntry = tabEntryBackward
+			} else {
+				w.pendingTabEntry = tabEntryForward
+			}
+		} else if !isModifierOnlyKey(key) {
+			w.pendingTabEntry = tabEntryNone
+		}
+	})
+}
+
+func (w *webWindowInner) registerDocumentKeyUp() *EventListenerHandle {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return nil
+	}
+	return eventListenerHandleAddCapture(document, "keyup", func(event js.Value) {
+		w.shiftPressed = eventBool(event, "shiftKey")
+	})
+}
+
+func (w *webWindowInner) registerDocumentPointerDown() *EventListenerHandle {
+	document := jsGet(w.browserWindow, "document")
+	if jsIsNullish(document) {
+		return nil
+	}
+	return eventListenerHandleAddCapture(document, "pointerdown", func(js.Value) {
+		w.pendingTabEntry = tabEntryNone
+	})
+}
+
+func (w *webWindowInner) detectMirrorFocusEntryDirection(event js.Value) tabEntryDirection {
+	if w.pendingTabEntry != tabEntryNone {
+		dir := w.pendingTabEntry
+		w.pendingTabEntry = tabEntryNone
+		return dir
+	}
+	related := jsGet(event, "relatedTarget")
+	if !jsIsNullish(related) {
+		if w.shiftPressed {
+			return tabEntryBackward
+		}
+		if w.imeMirror != nil && !jsIsNullish(w.imeMirror.element) {
+			if pos, err := jsCall(w.imeMirror.element, "compareDocumentPosition", related); err == nil {
+				if mask, ok := jsNumber(pos); ok && (int(mask)&domDocumentPositionFollowing) != 0 {
+					return tabEntryBackward
+				}
+			}
+		}
+		return tabEntryForward
+	}
+	if w.mirrorNeedsEntryFocus {
+		if w.shiftPressed {
+			return tabEntryBackward
+		}
+		return tabEntryForward
+	}
+	return tabEntryNone
+}
+
+func (w *webWindowInner) registerMirrorFocus() *EventListenerHandle {
+	return w.listenInput("focus", func(event js.Value) {
+		if w.suppressMirrorFocusEntry {
+			w.pendingTabEntry = tabEntryNone
+			return
+		}
+		direction := w.detectMirrorFocusEntryDirection(event)
+		if direction == tabEntryNone {
+			return
+		}
+		w.mirrorNeedsEntryFocus = false
+		modifiers := gpui.Modifiers{}
+		if direction == tabEntryBackward {
+			modifiers = gpui.ModifiersShift()
+		}
+		keystroke := gpui.Keystroke{
+			Modifiers: modifiers,
+			Key:       "tab",
+			KeyChar:   gpui.None[string](),
+		}
+		if result, ok := w.dispatchInput(gpui.KeyDownEvent{
+			Keystroke:            keystroke,
+			IsHeld:               false,
+			PreferCharacterInput: false,
+		}); ok && result.Propagate {
+			w.dispatchInput(gpui.KeyDownEvent{
+				Keystroke:            keystroke,
+				IsHeld:               false,
+				PreferCharacterInput: false,
+			})
+		}
+		w.dispatchInput(gpui.KeyUpEvent{Keystroke: keystroke})
+	})
+}
+
+func (w *webWindowInner) registerMirrorBlur() *EventListenerHandle {
+	return w.listenInput("blur", func(event js.Value) {
+		if w.suppressFocusStatusEvents {
+			return
+		}
+		if related := jsGet(event, "relatedTarget"); !jsIsNullish(related) {
+			w.mirrorNeedsEntryFocus = true
+		}
 	})
 }
 

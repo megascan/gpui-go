@@ -3,6 +3,8 @@ package gpui
 import (
 	"testing"
 	"time"
+
+	"github.com/megascan/gpui-go/a11y"
 )
 
 type presenceTestView struct {
@@ -167,5 +169,331 @@ func TestPresence_ReduceMotionSkipsAnimations(t *testing.T) {
 	f.set(false)
 	if f.painted() {
 		t.Fatal("element painted after removal with reduced motion")
+	}
+}
+
+type presenceA11yReplacementView struct {
+	present          bool
+	showReplacement  bool
+	deferred         bool
+	exitingSynthetic int
+	exitingFocus     FocusHandle
+	replacementFocus FocusHandle
+}
+
+func (v *presenceA11yReplacementView) Drop(*App) {
+	v.exitingFocus.Release()
+	v.replacementFocus.Release()
+}
+
+func (v *presenceA11yReplacementView) Render(_ *Window, _ *Context[presenceA11yReplacementView]) IntoElement {
+	presence := NewPresence("slot", v.present, func(state PresenceState) IntoElement {
+		panel := NewDiv().
+			ID("panel").
+			W(Px(100)).
+			H(Px(40)).
+			Opacity(state.Visibility).
+			Role(a11y.RoleButton).
+			AriaLabel("exiting-panel").
+			TrackFocus(v.exitingFocus).
+			OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}).
+			A11ySyntheticChildren(func(builder *A11ySubtreeBuilder) {
+				v.exitingSynthetic++
+				node := a11y.NewNode(a11y.RoleLabel)
+				node.SetLabel("exiting-synthetic")
+				builder.PushChild(builder.SyntheticNodeID("syn"), node)
+			})
+		if v.deferred {
+			return NewDeferred(panel)
+		}
+		return panel
+	}).Enter(NewAnimation(100 * time.Millisecond)).Exit(NewAnimation(100 * time.Millisecond))
+
+	root := NewDiv().SizeFull().Child(presence)
+	if v.showReplacement {
+		replacement := NewDiv().
+			ID("slot").
+			Child(
+				NewDiv().
+					ID("panel").
+					W(Px(100)).
+					H(Px(40)).
+					Role(a11y.RoleButton).
+					AriaLabel("active-panel").
+					TrackFocus(v.replacementFocus),
+			)
+		root = root.Child(replacement)
+	}
+	return root
+}
+
+func TestPresence_ExitingWithSameElementIDReplacementSkipsA11y(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		t.Run(map[bool]string{false: "direct", true: "deferred"}[deferred], func(t *testing.T) {
+			cx := TestAppContextSingle()
+			defer cx.Close()
+
+			var view *presenceA11yReplacementView
+			winHandle := cx.AddWindow(func(_ *Window, cx *Context[presenceA11yReplacementView]) *presenceA11yReplacementView {
+				view = &presenceA11yReplacementView{
+					present:          true,
+					deferred:         deferred,
+					exitingFocus:     cx.FocusHandle().WithTabStop(true),
+					replacementFocus: cx.FocusHandle().WithTabStop(true),
+				}
+				return view
+			})
+			win := winHandle.AnyWindowHandle
+
+			var tw *TestWindow
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				tw = window.platformWindow.(*TestWindow)
+				tw.ActivateA11y()
+			})
+			divTestDraw(cx, win)
+			cx.dispatcher.AdvanceClock(150 * time.Millisecond)
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+
+			if view.exitingSynthetic == 0 {
+				t.Fatalf("deferred=%v: expected synthetic children while present", deferred)
+			}
+
+			syntheticBeforeExit := view.exitingSynthetic
+			view.present = false
+			view.showReplacement = true
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+			cx.dispatcher.AdvanceClock(40 * time.Millisecond)
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) { window.Refresh() })
+			divTestDraw(cx, win)
+
+			if view.exitingSynthetic != syntheticBeforeExit {
+				t.Fatalf("deferred=%v: exiting synthetic children ran during exit (%d -> %d)", deferred, syntheticBeforeExit, view.exitingSynthetic)
+			}
+
+			update, ok := tw.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatalf("deferred=%v: expected a11y tree update", deferred)
+			}
+			var labels []string
+			for _, entry := range update.Nodes {
+				if entry.ID == rootNodeID {
+					continue
+				}
+				if label, ok := entry.Node.Label(); ok {
+					labels = append(labels, label)
+				}
+			}
+			if len(labels) != 1 || labels[0] != "active-panel" {
+				t.Fatalf("deferred=%v: a11y nodes = %v, want only [active-panel]", deferred, labels)
+			}
+
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				if len(window.a11y.actionListeners) != 0 {
+					t.Fatalf("deferred=%v: exiting element registered a11y actionListeners: %v", deferred, window.a11y.actionListeners)
+				}
+			})
+		})
+	}
+}
+
+type presenceInteractiveTextView struct {
+	present  bool
+	deferred bool
+	exiting  bool
+	clicks   int
+	hovers   int
+	tooltips int
+}
+
+func (v *presenceInteractiveTextView) Render(_ *Window, _ *Context[presenceInteractiveTextView]) IntoElement {
+	presence := NewPresence("interactive-text-overlay", v.present, func(state PresenceState) IntoElement {
+		v.exiting = state.Exiting && state.Visibility > 0
+		text := NewInteractiveText(ElementIDName("presence-link"), NewStyledText("Hello link world")).
+			OnClick([]Range{{Start: 0, End: 16}}, func(_ int, _ *Window, _ *App) {
+				v.clicks++
+			}).
+			OnHover(func(ix Option[int], _ MouseMoveEvent, _ *Window, _ *App) {
+				if ix.IsSome() {
+					v.hovers++
+				}
+			}).
+			Tooltip(func(_ int, _ *Window, cx *App) (AnyView, bool) {
+				v.tooltips++
+				return AnyViewFromEntity(cx.New(func(*Context[testTooltipView]) *testTooltipView { return &testTooltipView{} })), true
+			})
+		card := NewDiv().
+			Absolute().
+			Left(Px(20)).
+			Top(Px(20)).
+			W(Px(200)).
+			H(Px(40)).
+			Child(text)
+		if v.deferred {
+			return NewDeferred(card)
+		}
+		return card
+	}).Exit(NewAnimation(2 * time.Second)).Initial(false)
+	return NewDiv().SizeFull().Child(presence)
+}
+
+func TestPresence_InteractiveTextInertWhileExiting(t *testing.T) {
+	for _, deferred := range []bool{false, true} {
+		cx := TestAppContextSingle()
+		view := &presenceInteractiveTextView{present: true, deferred: deferred}
+		window := cx.AddWindow(func(_ *Window, _ *Context[presenceInteractiveTextView]) *presenceInteractiveTextView { return view })
+		handle := window.AnyWindowHandle
+		draw := func() {
+			divTestDraw(cx, handle)
+		}
+		moveMouse := func(pos Point[Pixels]) {
+			divTestUpdateWindow(cx, handle, func(w *Window, app *App) {
+				w.DispatchEvent(MouseMoveEvent{Position: pos}.ToPlatformInput(), app)
+			})
+			cx.RunUntilParked()
+			draw()
+		}
+		click := func(pos Point[Pixels]) {
+			moveMouse(pos)
+			divTestUpdateWindow(cx, handle, func(w *Window, app *App) {
+				w.DispatchEvent(MouseDownEvent{Button: MouseButtonLeft, Position: pos, ClickCount: 1}.ToPlatformInput(), app)
+			})
+			cx.RunUntilParked()
+			draw()
+			divTestUpdateWindow(cx, handle, func(w *Window, app *App) {
+				w.DispatchEvent(MouseUpEvent{Button: MouseButtonLeft, Position: pos, ClickCount: 1}.ToPlatformInput(), app)
+			})
+			cx.RunUntilParked()
+			draw()
+		}
+		cursorStyle := func() (CursorStyle, bool) {
+			var style CursorStyle
+			var ok bool
+			divTestUpdateWindow(cx, handle, func(w *Window, _ *App) {
+				style, ok = w.renderedFrame.cursorStyle(w)
+			})
+			return style, ok
+		}
+		hasTooltip := func() bool {
+			var ok bool
+			divTestUpdateWindow(cx, handle, func(w *Window, _ *App) {
+				ok = w.tooltipBounds.IsSome()
+			})
+			return ok
+		}
+
+		draw()
+		posA := NewPoint(Px(35), Px(28))
+		posB := NewPoint(Px(55), Px(28))
+
+		moveMouse(posA)
+		if view.hovers == 0 {
+			t.Fatalf("deferred=%v: hover callback did not fire while present", deferred)
+		}
+		if style, ok := cursorStyle(); !ok || style != CursorStylePointingHand {
+			t.Fatalf("deferred=%v: cursor while present = (%v, %v), want (%v, true)", deferred, style, ok, CursorStylePointingHand)
+		}
+
+		cx.dispatcher.AdvanceClock(defaultTooltipShowDelay + time.Millisecond)
+		cx.RunUntilParked()
+		draw()
+		if !hasTooltip() || view.tooltips == 0 {
+			t.Fatalf("deferred=%v: tooltip did not show while present (hasTooltip=%v, tooltips=%d)", deferred, hasTooltip(), view.tooltips)
+		}
+
+		click(posA)
+		if view.clicks != 1 {
+			t.Fatalf("deferred=%v: clicks while present = %d, want 1", deferred, view.clicks)
+		}
+
+		moveMouse(posB)
+		cx.dispatcher.AdvanceClock(defaultTooltipShowDelay + time.Millisecond)
+		cx.RunUntilParked()
+		draw()
+		if !hasTooltip() {
+			t.Fatalf("deferred=%v: tooltip not visible before exit", deferred)
+		}
+
+		view.present = false
+		divTestUpdateWindow(cx, handle, func(w *Window, _ *App) { w.Refresh() })
+		draw()
+		if !view.exiting {
+			t.Fatalf("deferred=%v: element is not exiting", deferred)
+		}
+		if hasTooltip() {
+			t.Fatalf("deferred=%v: active tooltip was not cleared on entering exit", deferred)
+		}
+		if style, ok := cursorStyle(); ok && style == CursorStylePointingHand {
+			t.Fatalf("deferred=%v: pointing hand cursor still active while exiting", deferred)
+		}
+
+		clicksBefore := view.clicks
+		hoversBefore := view.hovers
+		tooltipsBefore := view.tooltips
+
+		moveMouse(posA)
+		if view.hovers != hoversBefore {
+			t.Fatalf("deferred=%v: hover callback fired while exiting (%d -> %d)", deferred, hoversBefore, view.hovers)
+		}
+		if style, ok := cursorStyle(); ok && style == CursorStylePointingHand {
+			t.Fatalf("deferred=%v: pointing hand cursor set while exiting", deferred)
+		}
+
+		cx.dispatcher.AdvanceClock(defaultTooltipShowDelay + time.Millisecond)
+		cx.RunUntilParked()
+		draw()
+		if !view.exiting {
+			t.Fatalf("deferred=%v: element finished exiting before tooltip delay check", deferred)
+		}
+		if hasTooltip() || view.tooltips != tooltipsBefore {
+			t.Fatalf("deferred=%v: tooltip appeared while exiting (hasTooltip=%v, tooltips=%d -> %d)", deferred, hasTooltip(), tooltipsBefore, view.tooltips)
+		}
+
+		click(posA)
+		if view.clicks != clicksBefore {
+			t.Fatalf("deferred=%v: click fired while exiting (%d -> %d)", deferred, clicksBefore, view.clicks)
+		}
+
+		cx.Close()
+	}
+}
+
+func TestPresence_InteractiveTextClearsPendingMouseDownOnExit(t *testing.T) {
+	cx := TestAppContextSingle()
+	defer cx.Close()
+	view := &presenceInteractiveTextView{present: true}
+	window := cx.AddWindow(func(_ *Window, _ *Context[presenceInteractiveTextView]) *presenceInteractiveTextView { return view })
+	handle := window.AnyWindowHandle
+	draw := func() { divTestDraw(cx, handle) }
+
+	draw()
+	pos := NewPoint(Px(35), Px(28))
+	divTestUpdateWindow(cx, handle, func(w *Window, app *App) {
+		w.DispatchEvent(MouseMoveEvent{Position: pos}.ToPlatformInput(), app)
+		w.DispatchEvent(MouseDownEvent{Button: MouseButtonLeft, Position: pos, ClickCount: 1}.ToPlatformInput(), app)
+	})
+	cx.RunUntilParked()
+	draw()
+
+	view.present = false
+	divTestUpdateWindow(cx, handle, func(w *Window, _ *App) { w.Refresh() })
+	draw()
+	if !view.exiting {
+		t.Fatal("element is not exiting")
+	}
+
+	view.present = true
+	divTestUpdateWindow(cx, handle, func(w *Window, _ *App) { w.Refresh() })
+	draw()
+
+	divTestUpdateWindow(cx, handle, func(w *Window, app *App) {
+		w.DispatchEvent(MouseUpEvent{Button: MouseButtonLeft, Position: pos, ClickCount: 1}.ToPlatformInput(), app)
+	})
+	cx.RunUntilParked()
+	draw()
+
+	if view.clicks != 0 {
+		t.Fatalf("stale mouse-down fired click after exit reversal: clicks = %d, want 0", view.clicks)
 	}
 }

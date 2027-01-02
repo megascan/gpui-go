@@ -2,14 +2,20 @@ package gpui
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/megascan/gpui-go/a11y"
+	"github.com/megascan/gpui-go/a11y/consumer"
 	"github.com/megascan/gpui-go/gpuiutil"
 )
 
@@ -241,6 +247,367 @@ func TestA11y_ActiveDescendantInUnfocusedSubtreeKeepsRealFocus(t *testing.T) {
 	}
 }
 
+type a11yHiddenDivView struct {
+	hiddenMode      string
+	parentFocus     FocusHandle
+	childFocus      FocusHandle
+	syntheticCalled int
+	siblingBounds   Bounds[Pixels]
+}
+
+func (v *a11yHiddenDivView) Drop(*App) {
+	v.parentFocus.Release()
+	v.childFocus.Release()
+}
+
+func (v *a11yHiddenDivView) Render(_ *Window, _ *Context[a11yHiddenDivView]) IntoElement {
+	hiddenDiv := NewDiv().
+		ID("hidden-parent").
+		H(Px(50)).
+		Role(a11y.RoleGroup).
+		AriaLabel("hidden-parent").
+		TrackFocus(v.parentFocus).
+		OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}).
+		A11ySyntheticChildren(func(builder *A11ySubtreeBuilder) {
+			v.syntheticCalled++
+			node := a11y.NewNode(a11y.RoleLabel)
+			node.SetLabel("synthetic-hidden")
+			builder.PushChild(builder.SyntheticNodeID("syn"), node)
+		}).
+		Child(
+			NewDiv().
+				ID("hidden-child").
+				H(Px(20)).
+				Role(a11y.RoleButton).
+				AriaLabel("hidden-child").
+				TrackFocus(v.childFocus).
+				OnA11yAction(a11y.ActionClick, func(_ a11y.ActionData, _ *Window, _ *App) {}),
+		).
+		Child(
+			NewDeferred(
+				NewDiv().
+					ID("hidden-deferred").
+					H(Px(20)).
+					Role(a11y.RoleButton).
+					AriaLabel("hidden-deferred"),
+			),
+		).
+		ChildText("hidden-text")
+
+	switch v.hiddenMode {
+	case "display_none":
+		hiddenDiv = hiddenDiv.Hidden()
+	case "visibility_hidden":
+		hiddenDiv = hiddenDiv.Invisible()
+	}
+
+	sibling := NewDiv().
+		ID("visible-sibling").
+		H(Px(20)).
+		Role(a11y.RoleButton).
+		AriaLabel("visible-sibling").
+		OnBoundsChanged(func(bounds Bounds[Pixels], _ *Window, _ *App) {
+			v.siblingBounds = bounds
+		})
+
+	return NewDiv().Flex().FlexCol().SizeFull().Child(hiddenDiv).Child(sibling)
+}
+
+func TestA11y_HiddenAndInvisibleDivsExcludedFromTreeAndFocus(t *testing.T) {
+	for _, mode := range []string{"display_none", "visibility_hidden"} {
+		t.Run(mode, func(t *testing.T) {
+			cx := TestAppContextSingle()
+			defer cx.Close()
+
+			var view *a11yHiddenDivView
+			winHandle := cx.AddWindow(func(_ *Window, cx *Context[a11yHiddenDivView]) *a11yHiddenDivView {
+				view = &a11yHiddenDivView{
+					hiddenMode:  mode,
+					parentFocus: cx.FocusHandle().WithTabStop(true),
+					childFocus:  cx.FocusHandle().WithTabStop(true),
+				}
+				return view
+			})
+			win := winHandle.AnyWindowHandle
+
+			var tw *TestWindow
+			divTestUpdateWindow(cx, win, func(window *Window, cx *App) {
+				tw = window.platformWindow.(*TestWindow)
+				tw.ActivateA11y()
+				window.Focus(view.parentFocus, cx)
+			})
+			divTestDraw(cx, win)
+
+			update, ok := tw.LastA11yTreeUpdate()
+			if !ok {
+				t.Fatal("expected a11y tree update")
+			}
+
+			var labels []string
+			for _, entry := range update.Nodes {
+				if entry.ID == rootNodeID {
+					continue
+				}
+				if label, ok := entry.Node.Label(); ok {
+					labels = append(labels, label)
+				} else {
+					labels = append(labels, entry.Node.Role().String())
+				}
+			}
+			if len(labels) != 1 || labels[0] != "visible-sibling" {
+				t.Fatalf("mode=%s: a11y nodes = %v, want only [visible-sibling]", mode, labels)
+			}
+			if view.syntheticCalled != 0 {
+				t.Fatalf("mode=%s: synthetic children called %d times for hidden div, want 0", mode, view.syntheticCalled)
+			}
+
+			divTestUpdateWindow(cx, win, func(window *Window, _ *App) {
+				if len(window.a11y.focusIDs) != 0 {
+					t.Fatalf("mode=%s: focusIDs = %v, want empty", mode, window.a11y.focusIDs)
+				}
+				if len(window.a11y.actionListeners) != 0 {
+					t.Fatalf("mode=%s: actionListeners = %v, want empty", mode, window.a11y.actionListeners)
+				}
+			})
+
+			if mode == "visibility_hidden" && view.siblingBounds.Origin.Y < Px(50) {
+				t.Fatalf("visibility_hidden did not preserve layout space: sibling Y = %v, want >= 50", view.siblingBounds.Origin.Y)
+			}
+			if mode == "display_none" && view.siblingBounds.Origin.Y != Px(0) {
+				t.Fatalf("display_none occupied layout space: sibling Y = %v, want 0", view.siblingBounds.Origin.Y)
+			}
+		})
+	}
+}
+
+func populateWindowA11yFrame(a *windowA11y, nodeCount int) {
+	a.beginFrame()
+	childCount := max(nodeCount-1, 0)
+	for i := range childCount {
+		id := a11y.NodeID(i + 1)
+		n := a11y.NewNode(a11y.RoleButton)
+		n.SetLabel("item")
+		a.nodes.pushLeaf(id, n)
+		if gpuiutil.DebugAssertions {
+			a.nodes.recordNodeInfo(id, nodeDebugInfo{
+				view:      Some("BenchView"),
+				elementID: Some("item"),
+			})
+		}
+	}
+	if childCount > 0 {
+		a.setFocusable(a11y.NodeID(1), FocusID(1))
+		a.setFocus(a11y.NodeID(1))
+	}
+}
+
+var benchWindowA11ySink a11y.TreeUpdate
+
+func BenchmarkWindowA11yEndFrame(b *testing.B) {
+	frameInfo := frameDebugInfo{
+		viewportSize: Size[Pixels]{Width: Px(1280), Height: Px(720)},
+		scaleFactor:  2.0,
+		tabStopCount: 10,
+	}
+	for _, nodeCount := range []int{100, 1000} {
+		b.Run(fmt.Sprintf("nodes=%d", nodeCount), func(b *testing.B) {
+			flag := new(atomic.Bool)
+			flag.Store(true)
+			a := newWindowA11y(flag, false, Some(SharedString("BenchWindow")))
+			for range 2 {
+				populateWindowA11yFrame(&a, nodeCount)
+				benchWindowA11ySink = a.endFrame(frameInfo)
+			}
+
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				populateWindowA11yFrame(&a, nodeCount)
+				b.StartTimer()
+				benchWindowA11ySink = a.endFrame(frameInfo)
+			}
+		})
+	}
+}
+
+func TestA11y_DebugA11yTreeJSONParityAndMidFrameAvailability(t *testing.T) {
+	flag := new(atomic.Bool)
+	flag.Store(true)
+	a := newWindowA11y(flag, false, Some(SharedString("Test Window")))
+	frameInfo := frameDebugInfo{
+		viewportSize: Size[Pixels]{Width: Px(800), Height: Px(600)},
+		scaleFactor:  2.0,
+		tabStopCount: 3,
+	}
+
+	a.beginFrame()
+	btnID := a11y.NodeID(10)
+	btn := a11y.NewNode(a11y.RoleButton)
+	btn.SetLabel("Save")
+	a11yTestAssert(t, a.nodes.push(btnID, btn))
+	if gpuiutil.DebugAssertions {
+		a.nodes.recordNodeInfo(btnID, nodeDebugInfo{
+			view:      Some("EditorView"),
+			elementID: Some("save-btn"),
+		})
+	}
+	a.setFocusable(btnID, FocusID(1))
+	a.setFocus(btnID)
+	a.nodes.pop()
+	a.endFrame(frameInfo)
+
+	frame1JSON, ok := a.debugTreeJSON()
+	if !ok {
+		t.Fatal("expected debugTreeJSON to return true after endFrame")
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(frame1JSON), &parsed); err != nil {
+		t.Fatalf("invalid debug JSON: %v\n%s", err, frame1JSON)
+	}
+	frameObj, ok := parsed["frame"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing frame object in JSON: %s", frame1JSON)
+	}
+	renderedAt, ok := frameObj["rendered_at"].(string)
+	if !ok {
+		t.Fatalf("missing rendered_at string in frame: %s", frame1JSON)
+	}
+	if _, err := time.Parse("2006-01-02T15:04:05.000-07:00", renderedAt); err != nil {
+		t.Fatalf("rendered_at %q does not match expected format: %v", renderedAt, err)
+	}
+	if got := frameObj["frame_number"]; got != float64(1) {
+		t.Fatalf("frame_number = %v, want 1", got)
+	}
+	if got := frameObj["window_title"]; got != "Test Window" {
+		t.Fatalf("window_title = %v, want Test Window", got)
+	}
+	if got := frameObj["node_count"]; got != float64(2) {
+		t.Fatalf("node_count = %v, want 2", got)
+	}
+	if got := frameObj["tab_stop_count"]; got != float64(3) {
+		t.Fatalf("tab_stop_count = %v, want 3", got)
+	}
+	if !strings.Contains(frame1JSON, `"label": "Save"`) {
+		t.Fatalf("expected button label in JSON:\n%s", frame1JSON)
+	}
+	if gpuiutil.DebugAssertions {
+		if !strings.Contains(frame1JSON, `"element_id": "save-btn"`) || !strings.Contains(frame1JSON, `"view": "EditorView"`) {
+			t.Fatalf("expected provenance metadata in debug JSON:\n%s", frame1JSON)
+		}
+	}
+
+	a.beginFrame()
+	otherID := a11y.NodeID(20)
+	other := a11y.NewNode(a11y.RoleTextInput)
+	other.SetLabel("Search")
+	a11yTestAssert(t, a.nodes.push(otherID, other))
+	if gpuiutil.DebugAssertions {
+		a.nodes.recordNodeInfo(otherID, nodeDebugInfo{
+			view:      Some("SearchView"),
+			elementID: Some("search-input"),
+		})
+	}
+	a.nodes.pop()
+
+	midFrameJSON, ok := a.debugTreeJSON()
+	if !ok {
+		t.Fatal("expected mid-frame debugTreeJSON to return true")
+	}
+	if midFrameJSON != frame1JSON {
+		t.Fatalf("mid-frame debugTreeJSON diverged from frame 1:\ngot:\n%s\nwant:\n%s", midFrameJSON, frame1JSON)
+	}
+
+	a.endFrame(frameInfo)
+	frame2JSON, ok := a.debugTreeJSON()
+	if !ok {
+		t.Fatal("expected frame 2 debugTreeJSON to return true")
+	}
+	if !strings.Contains(frame2JSON, `"frame_number": 2`) || !strings.Contains(frame2JSON, `"label": "Search"`) {
+		t.Fatalf("expected frame 2 data in JSON:\n%s", frame2JSON)
+	}
+	if strings.Contains(frame2JSON, `"label": "Save"`) || strings.Contains(frame2JSON, `"save-btn"`) {
+		t.Fatalf("frame 2 JSON leaked frame 1 data:\n%s", frame2JSON)
+	}
+	if gpuiutil.DebugAssertions {
+		if !strings.Contains(frame2JSON, `"element_id": "search-input"`) || !strings.Contains(frame2JSON, `"view": "SearchView"`) {
+			t.Fatalf("expected frame 2 provenance metadata in JSON:\n%s", frame2JSON)
+		}
+	}
+
+	a.beginFrame()
+	thirdID := a11y.NodeID(30)
+	third := a11y.NewNode(a11y.RoleCheckBox)
+	third.SetLabel("Agree")
+	a11yTestAssert(t, a.nodes.pushLeaf(thirdID, third))
+	a.endFrame(frameInfo)
+	frame3JSON, ok := a.debugTreeJSON()
+	if !ok {
+		t.Fatal("expected frame 3 debugTreeJSON to return true")
+	}
+	if !strings.Contains(frame3JSON, `"frame_number": 3`) || !strings.Contains(frame3JSON, `"label": "Agree"`) {
+		t.Fatalf("expected frame 3 data in JSON:\n%s", frame3JSON)
+	}
+	if strings.Contains(frame3JSON, `"Save"`) || strings.Contains(frame3JSON, `"Search"`) || strings.Contains(frame3JSON, `"save-btn"`) {
+		t.Fatalf("frame 3 JSON leaked prior frame data:\n%s", frame3JSON)
+	}
+}
+
+func TestA11y_EndFrameZeroAllocsAfterWarmup(t *testing.T) {
+	frameInfo := frameDebugInfo{
+		viewportSize: Size[Pixels]{Width: Px(1280), Height: Px(720)},
+		scaleFactor:  2.0,
+		tabStopCount: 4,
+	}
+
+	t.Run("root-only frame zero allocs", func(t *testing.T) {
+		flag := new(atomic.Bool)
+		flag.Store(true)
+		a := newWindowA11y(flag, false, None[SharedString]())
+		for range 2 {
+			a.beginFrame()
+			benchWindowA11ySink = a.endFrame(frameInfo)
+		}
+
+		allocs := testing.AllocsPerRun(50, func() {
+			a.beginFrame()
+			benchWindowA11ySink = a.endFrame(frameInfo)
+		})
+		if allocs != 0 {
+			t.Fatalf("root-only beginFrame+endFrame allocated %.1f times/op after warmup, want 0", allocs)
+		}
+	})
+
+	t.Run("100-node frame zero map/clone/format allocs", func(t *testing.T) {
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+		defer debug.SetGCPercent(debug.SetGCPercent(-1))
+		flag := new(atomic.Bool)
+		flag.Store(true)
+		a := newWindowA11y(flag, false, None[SharedString]())
+		for range 2 {
+			populateWindowA11yFrame(&a, 100)
+			benchWindowA11ySink = a.endFrame(frameInfo)
+		}
+		runtime.GC()
+
+		var before, after runtime.MemStats
+		var totalAllocs uint64
+		const runs = 20
+		for range runs {
+			populateWindowA11yFrame(&a, 100)
+			runtime.ReadMemStats(&before)
+			benchWindowA11ySink = a.endFrame(frameInfo)
+			runtime.ReadMemStats(&after)
+			totalAllocs += after.Mallocs - before.Mallocs
+		}
+		if totalAllocs > 4*runs {
+			t.Fatalf("windowA11y.endFrame allocated %d times across %d runs after warmup (%.1f/run), want <= 4/run",
+				totalAllocs, runs, float64(totalAllocs)/float64(runs))
+		}
+	})
+}
+
 type a11yDropOrderWindow struct {
 	*TestWindow
 	onClose func()
@@ -405,7 +772,6 @@ func TestA11y_ConcurrentCallbacksAndTeardown(t *testing.T) {
 		cx.RunUntilParked()
 	})
 }
-
 func a11yTestFindNodeByLabel(update a11y.TreeUpdate, label string) (a11y.NodeID, a11y.Node, bool) {
 	for _, entry := range update.Nodes {
 		if got, ok := entry.Node.Label(); ok && got == label {
@@ -728,6 +1094,472 @@ func TestA11y_ImgReplacementNestsUnderImgNode(t *testing.T) {
 		children := imgNode.Children()
 		if len(children) != 1 || children[0] != fallbackID {
 			t.Fatalf("Avatar children = %v, want [%v]", children, fallbackID)
+		}
+	})
+}
+
+func a11yTestFindNodeByID(update a11y.TreeUpdate, id a11y.NodeID) (a11y.Node, bool) {
+	for _, entry := range update.Nodes {
+		if entry.ID == id {
+			return entry.Node, true
+		}
+	}
+	return a11y.Node{}, false
+}
+
+func TestA11y_ResolveAuthorIDRelationsForwardBackwardMissingAndDuplicate(t *testing.T) {
+	builder := a11yTestNewBuilder()
+
+	backID := a11y.NodeID(10)
+	backNode := a11y.NewNode(a11y.RoleLabel)
+	backNode.SetAuthorID("back-label")
+	a11yTestAssert(t, builder.push(backID, backNode))
+	builder.pop()
+
+	ctrlID := a11y.NodeID(20)
+	ctrlNode := a11y.NewNode(a11y.RoleTextInput)
+	a11yTestAssert(t, builder.push(ctrlID, ctrlNode))
+	builder.recordPendingRelations(a11yPendingRelations{
+		nodeID:       ctrlID,
+		labelledBy:   []SharedString{"back-label", "missing-id", "back-label"},
+		describedBy:  []SharedString{"fwd-desc", "dup-id"},
+		controls:     []SharedString{"fwd-panel"},
+		owns:         []SharedString{"fwd-menu"},
+		errorMessage: Some(SharedString("fwd-err")),
+	})
+	builder.pop()
+
+	fwdDescID := a11y.NodeID(30)
+	fwdDescNode := a11y.NewNode(a11y.RoleLabel)
+	fwdDescNode.SetAuthorID("fwd-desc")
+	a11yTestAssert(t, builder.push(fwdDescID, fwdDescNode))
+	builder.pop()
+
+	dupFirstID := a11y.NodeID(31)
+	dupFirstNode := a11y.NewNode(a11y.RoleLabel)
+	dupFirstNode.SetAuthorID("dup-id")
+	a11yTestAssert(t, builder.push(dupFirstID, dupFirstNode))
+	builder.pop()
+
+	dupSecondID := a11y.NodeID(32)
+	dupSecondNode := a11y.NewNode(a11y.RoleLabel)
+	dupSecondNode.SetAuthorID("dup-id")
+	a11yTestAssert(t, builder.push(dupSecondID, dupSecondNode))
+	builder.pop()
+
+	fwdPanelID := a11y.NodeID(40)
+	fwdPanelNode := a11y.NewNode(a11y.RoleGroup)
+	fwdPanelNode.SetAuthorID("fwd-panel")
+	a11yTestAssert(t, builder.push(fwdPanelID, fwdPanelNode))
+	builder.pop()
+
+	fwdMenuID := a11y.NodeID(50)
+	fwdMenuNode := a11y.NewNode(a11y.RoleMenu)
+	fwdMenuNode.SetAuthorID("fwd-menu")
+	a11yTestAssert(t, builder.push(fwdMenuID, fwdMenuNode))
+	builder.pop()
+
+	fwdErrID := a11y.NodeID(60)
+	fwdErrNode := a11y.NewNode(a11y.RoleAlert)
+	fwdErrNode.SetAuthorID("fwd-err")
+	a11yTestAssert(t, builder.push(fwdErrID, fwdErrNode))
+	builder.pop()
+
+	update := builder.finalize()
+	got, found := a11yTestFindNodeByID(update, ctrlID)
+	if !found {
+		t.Fatal("missing control node")
+	}
+	if !slices.Equal(got.LabelledBy(), []a11y.NodeID{backID}) {
+		t.Fatalf("LabelledBy = %v, want [%v]", got.LabelledBy(), backID)
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{fwdDescID, dupFirstID}) {
+		t.Fatalf("DescribedBy = %v, want [%v %v]", got.DescribedBy(), fwdDescID, dupFirstID)
+	}
+	if !slices.Equal(got.Controls(), []a11y.NodeID{fwdPanelID}) {
+		t.Fatalf("Controls = %v, want [%v]", got.Controls(), fwdPanelID)
+	}
+	if !slices.Equal(got.Owns(), []a11y.NodeID{fwdMenuID}) {
+		t.Fatalf("Owns = %v, want [%v]", got.Owns(), fwdMenuID)
+	}
+	if errID, ok := got.ErrorMessage(); !ok || errID != fwdErrID {
+		t.Fatalf("ErrorMessage = (%v, %v), want (%v, true)", errID, ok, fwdErrID)
+	}
+}
+
+func TestA11y_TooltipLinkAppendsAndDeduplicatesDescribedBy(t *testing.T) {
+	builder := a11yTestNewBuilder()
+
+	descID := a11y.NodeID(10)
+	descNode := a11y.NewNode(a11y.RoleLabel)
+	descNode.SetAuthorID("desc")
+	a11yTestAssert(t, builder.push(descID, descNode))
+	builder.pop()
+
+	triggerID := a11y.NodeID(20)
+	a11yTestAssert(t, builder.push(triggerID, a11y.NewNode(a11y.RoleButton)))
+	builder.recordPendingRelations(a11yPendingRelations{
+		nodeID:      triggerID,
+		describedBy: []SharedString{"desc"},
+	})
+	builder.pop()
+
+	tipID := a11y.NodeID(30)
+	a11yTestAssert(t, builder.push(tipID, a11y.NewNode(a11y.RoleTooltip)))
+	builder.pop()
+
+	builder.recordTooltipLink(triggerID, tipID)
+	builder.recordTooltipLink(triggerID, tipID)
+
+	update := builder.finalize()
+	got, found := a11yTestFindNodeByID(update, triggerID)
+	if !found {
+		t.Fatal("missing trigger node")
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{descID, tipID}) {
+		t.Fatalf("DescribedBy = %v, want [%v %v]", got.DescribedBy(), descID, tipID)
+	}
+}
+
+func TestA11y_RepairTreeUpdateStripsDanglingRelationIDs(t *testing.T) {
+	validID := a11y.NodeID(2)
+	missingID := a11y.NodeID(999)
+
+	src := a11y.NewNode(a11y.RoleButton)
+	src.SetDescribedBy([]a11y.NodeID{validID, missingID})
+	src.SetLabelledBy([]a11y.NodeID{missingID})
+	src.SetControls([]a11y.NodeID{missingID, validID})
+	src.SetOwns([]a11y.NodeID{missingID})
+	src.SetErrorMessage(missingID)
+
+	root := a11y.NewNode(a11y.RoleWindow)
+	root.SetChildren([]a11y.NodeID{1, validID})
+
+	repaired := repairTreeUpdate(a11y.TreeUpdate{
+		Nodes: []a11y.NodeEntry{
+			{ID: rootNodeID, Node: root},
+			{ID: 1, Node: src},
+			{ID: validID, Node: a11y.NewNode(a11y.RoleLabel)},
+		},
+		Tree:   Some(a11y.NewTree(rootNodeID)),
+		TreeID: a11y.TreeIDRoot(),
+		Focus:  1,
+	}, nil)
+
+	got, found := a11yTestFindNodeByID(repaired, 1)
+	if !found {
+		t.Fatal("missing source node")
+	}
+	if !slices.Equal(got.DescribedBy(), []a11y.NodeID{validID}) {
+		t.Fatalf("DescribedBy = %v, want [%v]", got.DescribedBy(), validID)
+	}
+	if len(got.LabelledBy()) != 0 {
+		t.Fatalf("LabelledBy = %v, want empty", got.LabelledBy())
+	}
+	if !slices.Equal(got.Controls(), []a11y.NodeID{validID}) {
+		t.Fatalf("Controls = %v, want [%v]", got.Controls(), validID)
+	}
+	if len(got.Owns()) != 0 {
+		t.Fatalf("Owns = %v, want empty", got.Owns())
+	}
+	if errID, ok := got.ErrorMessage(); ok {
+		t.Fatalf("ErrorMessage = (%v, true), want cleared", errID)
+	}
+}
+
+type a11yTestRenderView struct {
+	render func(window *Window, cx *Context[a11yTestRenderView]) IntoElement
+}
+
+func (v *a11yTestRenderView) Render(window *Window, cx *Context[a11yTestRenderView]) IntoElement {
+	return v.render(window, cx)
+}
+
+func a11yTestFindByAuthorID(t *testing.T, update a11y.TreeUpdate, authorID string) (a11y.NodeID, a11y.Node) {
+	t.Helper()
+	for _, entry := range update.Nodes {
+		if id, ok := entry.Node.AuthorID(); ok && id == authorID {
+			return entry.ID, entry.Node
+		}
+	}
+	t.Fatalf("a11y node with author id %q not found in tree update", authorID)
+	return 0, a11y.Node{}
+}
+
+func TestA11y_DivAriaStatesAndEnums(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("all-on").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("all-on").
+								AriaRequired(true).
+								AriaInvalid(a11y.InvalidTrue).
+								AriaCurrent(a11y.AriaCurrentPage).
+								AriaBusy(true).
+								AriaLiveAtomic(true).
+								AriaSort(a11y.SortDirectionAscending),
+						).
+						Child(
+							NewDiv().
+								ID("all-off").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("all-off").
+								AriaRequired(false).
+								AriaBusy(false).
+								AriaLiveAtomic(false),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		_, onNode := a11yTestFindByAuthorID(t, update, "all-on")
+		if !onNode.IsRequired() {
+			t.Fatal("expected IsRequired() == true")
+		}
+		if invalid, ok := onNode.Invalid(); !ok || invalid != a11y.InvalidTrue {
+			t.Fatalf("Invalid() = %v (%v), want InvalidTrue", invalid, ok)
+		}
+		if current, ok := onNode.AriaCurrent(); !ok || current != a11y.AriaCurrentPage {
+			t.Fatalf("AriaCurrent() = %v (%v), want AriaCurrentPage", current, ok)
+		}
+		if !onNode.IsBusy() {
+			t.Fatal("expected IsBusy() == true")
+		}
+		if !onNode.IsLiveAtomic() {
+			t.Fatal("expected IsLiveAtomic() == true")
+		}
+		if sort, ok := onNode.SortDirection(); !ok || sort != a11y.SortDirectionAscending {
+			t.Fatalf("SortDirection() = %v (%v), want SortDirectionAscending", sort, ok)
+		}
+
+		_, offNode := a11yTestFindByAuthorID(t, update, "all-off")
+		if offNode.IsRequired() {
+			t.Fatal("AriaRequired(false) should not set Required flag")
+		}
+		if offNode.IsBusy() {
+			t.Fatal("AriaBusy(false) should not set Busy flag")
+		}
+		if offNode.IsLiveAtomic() {
+			t.Fatal("AriaLiveAtomic(false) should not set LiveAtomic flag")
+		}
+	})
+}
+
+func TestA11y_DivAriaRelationshipsForwardAndBackward(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("label-before").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-label").
+								AriaValue("Email address"),
+						).
+						Child(
+							NewDiv().
+								ID("hint-before").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-hint").
+								AriaValue("Use your work email"),
+						).
+						Child(
+							NewDiv().
+								ID("email-input").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("email-input").
+								AriaRequired(true).
+								AriaInvalid(a11y.InvalidTrue).
+								AriaLabelledBy("email-label", "email-suffix").
+								AriaDescribedBy("email-hint", "email-more-hint").
+								AriaControls("email-suggestions", "email-preview").
+								AriaErrorMessage("email-error"),
+						).
+						Child(
+							NewDiv().
+								ID("label-after").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-suffix").
+								AriaValue("(required)"),
+						).
+						Child(
+							NewDiv().
+								ID("hint-after").
+								Role(a11y.RoleLabel).
+								AccessibilityID("email-more-hint").
+								AriaValue("Example: ada@example.com"),
+						).
+						Child(
+							NewDiv().
+								ID("panel-after-1").
+								Role(a11y.RoleListBox).
+								AccessibilityID("email-suggestions"),
+						).
+						Child(
+							NewDiv().
+								ID("panel-after-2").
+								Role(a11y.RoleGroup).
+								AccessibilityID("email-preview"),
+						).
+						Child(
+							NewDiv().
+								ID("error-after").
+								Role(a11y.RoleAlert).
+								AccessibilityID("email-error").
+								AriaLabel("Enter a valid email address"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		labelBeforeID, _ := a11yTestFindByAuthorID(t, update, "email-label")
+		labelAfterID, _ := a11yTestFindByAuthorID(t, update, "email-suffix")
+		hintBeforeID, _ := a11yTestFindByAuthorID(t, update, "email-hint")
+		hintAfterID, _ := a11yTestFindByAuthorID(t, update, "email-more-hint")
+		panel1ID, _ := a11yTestFindByAuthorID(t, update, "email-suggestions")
+		panel2ID, _ := a11yTestFindByAuthorID(t, update, "email-preview")
+		errorID, _ := a11yTestFindByAuthorID(t, update, "email-error")
+		inputID, inputNode := a11yTestFindByAuthorID(t, update, "email-input")
+
+		wantLabelledBy := []a11y.NodeID{labelBeforeID, labelAfterID}
+		if got := inputNode.LabelledBy(); !slices.Equal(got, wantLabelledBy) {
+			t.Fatalf("LabelledBy() = %v, want %v", got, wantLabelledBy)
+		}
+		wantDescribedBy := []a11y.NodeID{hintBeforeID, hintAfterID}
+		if got := inputNode.DescribedBy(); !slices.Equal(got, wantDescribedBy) {
+			t.Fatalf("DescribedBy() = %v, want %v", got, wantDescribedBy)
+		}
+		wantControls := []a11y.NodeID{panel1ID, panel2ID}
+		if got := inputNode.Controls(); !slices.Equal(got, wantControls) {
+			t.Fatalf("Controls() = %v, want %v", got, wantControls)
+		}
+		if got, ok := inputNode.ErrorMessage(); !ok || got != errorID {
+			t.Fatalf("ErrorMessage() = %v (%v), want %v", got, ok, errorID)
+		}
+
+		tree := consumer.NewTree(update, true)
+		consumerNode, ok := tree.State().NodeByTreeLocalID(inputID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("input node missing from consumer tree")
+		}
+		if label, ok := consumerNode.Label(); !ok || label != "Email address (required)" {
+			t.Fatalf("consumer Label() = %q (%v), want %q", label, ok, "Email address (required)")
+		}
+	})
+}
+
+func TestA11y_DivAriaUnresolvedRelationshipsAndConsumer(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("known-label").
+								Role(a11y.RoleLabel).
+								AccessibilityID("known-label").
+								AriaValue("Username"),
+						).
+						Child(
+							NewDiv().
+								ID("field").
+								Role(a11y.RoleTextInput).
+								AccessibilityID("field").
+								AriaLabelledBy("known-label", "missing-label").
+								AriaDescribedBy("missing-desc").
+								AriaControls("missing-panel").
+								AriaErrorMessage("missing-error"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+		cx.ActivateA11y()
+
+		update, ok := cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y tree update")
+		}
+
+		knownLabelID, _ := a11yTestFindByAuthorID(t, update, "known-label")
+		fieldID, fieldNode := a11yTestFindByAuthorID(t, update, "field")
+
+		if got := fieldNode.LabelledBy(); !slices.Equal(got, []a11y.NodeID{knownLabelID}) {
+			t.Fatalf("LabelledBy() = %v, want [%v]", got, knownLabelID)
+		}
+		if got := fieldNode.DescribedBy(); len(got) != 0 {
+			t.Fatalf("DescribedBy() = %v, want empty", got)
+		}
+		if got := fieldNode.Controls(); len(got) != 0 {
+			t.Fatalf("Controls() = %v, want empty", got)
+		}
+		if got, ok := fieldNode.ErrorMessage(); ok {
+			t.Fatalf("ErrorMessage() = %v, want absent", got)
+		}
+
+		tree := consumer.NewTree(update, true)
+		consumerNode, ok := tree.State().NodeByTreeLocalID(fieldID, a11y.TreeIDRoot())
+		if !ok {
+			t.Fatal("field node missing from consumer tree")
+		}
+		if label, ok := consumerNode.Label(); !ok || label != "Username" {
+			t.Fatalf("consumer Label() = %q (%v), want %q", label, ok, "Username")
+		}
+	})
+}
+
+func TestA11y_InactiveSkipsRelationResolution(t *testing.T) {
+	RunTest(t, func(tc *TestRun) {
+		view, cx := tc.Cx().AddWindowView(func(_ *Window, _ *Context[a11yTestRenderView]) *a11yTestRenderView {
+			return &a11yTestRenderView{
+				render: func(_ *Window, _ *Context[a11yTestRenderView]) IntoElement {
+					return NewDiv().
+						Child(
+							NewDiv().
+								ID("dup-1").
+								Role(a11y.RoleLabel).
+								AccessibilityID("same-id"),
+						).
+						Child(
+							NewDiv().
+								ID("dup-2").
+								Role(a11y.RoleLabel).
+								AccessibilityID("same-id").
+								AriaLabelledBy("same-id"),
+						)
+				},
+			}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		if _, ok := cx.LastA11yTreeUpdate(); ok {
+			t.Fatal("expected no a11y tree update while inactive")
 		}
 	})
 }

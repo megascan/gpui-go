@@ -18,7 +18,7 @@ On any other `GOOS`, `platform.Application()` panics with "gpui: the current pla
 
 ### Build requirements
 
-- Go 1.27.3 or newer.
+- Go 1.27.5 or newer.
 - cgo and a C compiler. The renderer links wgpu-native statically through cgo, so `CGO_ENABLED=0` does not build.
 
 ### Runtime libraries
@@ -100,7 +100,7 @@ Serve the directory with an HTML page that loads `wasm_exec.js` and runs the mod
 
 Three things differ from desktop:
 
-- `Run` returns instead of blocking, so `main` must not exit. End it with `select {}`, as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
+- `Application.Run` blocks on `GOOS=js` just like on desktop so standard apps stay alive for browser callbacks. `Application.RunEmbedded` returns `*ApplicationHandle` immediately, so embedders that use it must keep `main` alive (for example with `select {}`), as [examples/web_hello_web/main.go](../../examples/web_hello_web/main.go) does:
 
 ```go
 func main() {
