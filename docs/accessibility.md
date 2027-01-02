@@ -124,7 +124,7 @@ gpui.NewDiv().
 	Children(todoDivs...) // WRONG: several nodes with the same global ID
 ```
 
-`TextMacro` is called from one place, so every item gets the same ID, and with the same ancestors they all get the same global ID. Some of the nodes will be silently dropped.
+`TextMacro` is called from one place, so every item gets the same ID, and with the same ancestors they all get the same global ID. In default debug builds (`gpuiutil.DebugAssertions` enabled), duplicate accessibility node IDs panic; only in release builds are the duplicate nodes silently dropped.
 
 To fix it, give each one an ID:
 
@@ -201,7 +201,7 @@ func (f *MyCustomTextField) ElementA11ySyntheticChildren(prepaint *myPrepaintSta
 }
 ```
 
-A `Div` can add synthetic children without a custom element through `A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {...})`.
+A `Div` can also add synthetic children without a custom element: because `A11ySyntheticChildren` is defined on `*StatefulInteractive[S]`, chain `.ID(...)` on the `Div` first, then call `.A11ySyntheticChildren(func(builder *gpui.A11ySubtreeBuilder) {...})`.
 
 Synthetic children are added *after* the element is prepainted, so the hook can use the prepaint state, for example to find out what is visible.
 

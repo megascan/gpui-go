@@ -757,7 +757,7 @@ func computeRunSpans(text string, runOffset, runLen int, primary gpui.FontID, fa
 	if runEnd <= runOffset {
 		return spans
 	}
-	if len(fallbackChain) == 0 || isASCII(text[runOffset:runEnd]) {
+	if len(fallbackChain) == 0 || isASCIIString(text[runOffset:runEnd]) {
 		return append(spans, runSpan{start: runOffset, end: runEnd, slot: -1, fontID: primary})
 	}
 	runText := text[runOffset:runEnd]

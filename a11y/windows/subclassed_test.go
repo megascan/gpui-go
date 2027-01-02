@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -88,4 +89,157 @@ func TestSubclassed_DoubleInstantiate(t *testing.T) {
 	}()
 	adapter2 := NewSubclassingAdapter(window, simpleActivationHandler{initial: simpleInitialState}, nullActionHandler{})
 	adapter2.Release()
+}
+
+func subclassRegistryHasKey(key uintptr) bool {
+	subclassRegistryMu.Lock()
+	defer subclassRegistryMu.Unlock()
+	_, ok := subclassRegistry[key]
+	return ok
+}
+
+func subclassRegistryCount() int {
+	subclassRegistryMu.Lock()
+	defer subclassRegistryMu.Unlock()
+	return len(subclassRegistry)
+}
+
+func TestSubclassed_InstallSetWindowLongFailureCleansUp(t *testing.T) {
+	testMutex.Lock()
+	defer testMutex.Unlock()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	window := createSubclassWindow(subclassedWindowTitle)
+	defer func() {
+		if err := win32.DestroyWindow(window); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	origSetWindowLongPtrW := subclassSetWindowLongPtrW
+	defer func() { subclassSetWindowLongPtrW = origSetWindowLongPtrW }()
+	subclassSetWindowLongPtrW = func(windows.HWND, int32, uintptr) (uintptr, error) {
+		return 0, syscall.ERROR_ACCESS_DENIED
+	}
+
+	beforeCount := subclassRegistryCount()
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		_ = NewSubclassingAdapter(window, simpleActivationHandler{initial: simpleInitialState}, nullActionHandler{})
+	}()
+	if !panicked {
+		t.Fatal("NewSubclassingAdapter did not panic when setWindowLongPtrW failed")
+	}
+	if prop := win32.GetPropW(window, propName); prop != 0 {
+		_, _ = win32.RemovePropW(window, propName)
+		t.Fatalf("AccessKitAdapter HWND property leaked: %#x", uintptr(prop))
+	}
+	if got := subclassRegistryCount(); got != beforeCount {
+		t.Fatalf("subclassRegistry leaked entries: got %d, want %d", got, beforeCount)
+	}
+}
+
+func TestSubclassed_ReleaseUninstallFailuresCleanUp(t *testing.T) {
+	cases := []struct {
+		name              string
+		failSetWindowLong bool
+		failRemovePropW   bool
+	}{
+		{name: "setWindowLongPtrW_failure", failSetWindowLong: true},
+		{name: "RemovePropW_failure", failRemovePropW: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			testMutex.Lock()
+			defer testMutex.Unlock()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+
+			window := createSubclassWindow(subclassedWindowTitle)
+			adapter := NewSubclassingAdapter(window, simpleActivationHandler{initial: simpleInitialState}, nullActionHandler{})
+
+			if !uiaHasServerSideProvider(window) {
+				adapter.Release()
+				_ = win32.DestroyWindow(window)
+				t.Fatal("assertion failed: UiaHasServerSideProvider(hwnd).as_bool()")
+			}
+
+			impl := adapter.impl
+			key := impl.key
+			prevWndProc := impl.prevWndProc
+			ctx := impl.state.adapter.state.context
+			if ctx == nil {
+				adapter.Release()
+				_ = win32.DestroyWindow(window)
+				t.Fatal("expected active context after UIA query")
+			}
+
+			button1IDVal := nodeByLocalID(t, ctx, button1ID).ID()
+			node := ctx.getOrCreatePlatformNode(button1IDVal)
+			nodeIface := node.Interface(platformNodeSimple)
+			node.Release()
+
+			origSetWindowLongPtrW := subclassSetWindowLongPtrW
+			origRemovePropW := subclassRemovePropW
+			defer func() {
+				subclassSetWindowLongPtrW = origSetWindowLongPtrW
+				subclassRemovePropW = origRemovePropW
+			}()
+
+			if tc.failSetWindowLong {
+				subclassSetWindowLongPtrW = func(windows.HWND, int32, uintptr) (uintptr, error) {
+					return 0, syscall.ERROR_ACCESS_DENIED
+				}
+			}
+			if tc.failRemovePropW {
+				subclassRemovePropW = func(win32.HWND, *uint16) (win32.HANDLE, error) {
+					return 0, syscall.ERROR_ACCESS_DENIED
+				}
+			}
+
+			panicked := false
+			func() {
+				defer func() {
+					if recover() != nil {
+						panicked = true
+					}
+				}()
+				adapter.Release()
+			}()
+
+			if tc.failSetWindowLong {
+				_, _ = setWindowLongPtrW(window, gwlpWndProc, prevWndProc)
+			}
+			_, _ = win32.RemovePropW(window, propName)
+
+			if err := win32.DestroyWindow(window); err != nil {
+				t.Fatalf("DestroyWindow: %v", err)
+			}
+			if !panicked {
+				t.Fatal("Release did not panic on simulated Win32 uninstall failure")
+			}
+			if subclassRegistryHasKey(key) {
+				t.Fatalf("subclassRegistry still contains key %d after Release panic", key)
+			}
+			if !ctx.released.Load() {
+				t.Fatal("adapter context was not released after Release panic")
+			}
+			ctx.platformNodesLock.Lock()
+			nodesNil := ctx.platformNodes == nil
+			ctx.platformNodesLock.Unlock()
+			if !nodesNil {
+				t.Fatal("context.platformNodes was not cleared after Release panic")
+			}
+			if com.ObjectOf(nodeIface) != nil {
+				t.Fatal("cached COM platform node leaked after Release panic")
+			}
+		})
+	}
 }

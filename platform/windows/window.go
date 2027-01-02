@@ -101,6 +101,7 @@ type WindowsWindowInner struct {
 	dispatcher           *WindowsDispatcher
 	platformWindowHandle HWND
 	parentHwnd           HWND
+	nativeTeardownDone   atomic.Bool
 }
 
 func newWindowsWindowState(
@@ -541,6 +542,54 @@ func (w *WindowsWindow) RawWindowHandle() gpui.RawWindowHandle {
 	}
 }
 
+var (
+	revokeDragDropFn  = win32.RevokeDragDrop
+	destroyWindowFn   = win32.DestroyWindow
+	showWindowAsyncFn = win32.ShowWindowAsync
+)
+
+func (w *WindowsWindowInner) finalizeNativeTeardown() {
+	if w == nil || w.nativeTeardownDone.Swap(true) {
+		return
+	}
+	handle := w.hwnd
+	destroyed := w.state.destroyed
+	if !destroyed && handle != 0 {
+		logIfErr(revokeDragDropFn(handle))
+	}
+	if w.state.directManipulation != nil {
+		w.state.directManipulation.Close()
+	}
+	w.state.rendererDestroyed = true
+	if w.state.renderer != nil {
+		w.state.renderer.Destroy()
+	}
+	if !destroyed && handle != 0 {
+		logIfErr(destroyWindowFn(handle))
+	}
+	if w.dropTargetHelper != nil {
+		w.dropTargetHelper.Release()
+		w.dropTargetHelper = nil
+	}
+	if w.mainReceiver != nil {
+		w.mainReceiver.Close()
+	}
+}
+
+func (w *WindowsWindowInner) closeForPlatformShutdown() {
+	if w == nil {
+		return
+	}
+	if w.dialogOwner != nil {
+		w.dialogOwner.close()
+	}
+	w.state.callbacks.visibilityChange = nil
+	w.state.released = true
+	w.state.callbacks = Callbacks{close: w.state.callbacks.close}
+	w.state.restoreFromMinimized = nil
+	w.finalizeNativeTeardown()
+}
+
 // Close hides the window and destroys it once its dialogs are idle; the renderer is destroyed
 // before the HWND. It is idempotent.
 func (w *WindowsWindow) Close() {
@@ -549,33 +598,33 @@ func (w *WindowsWindow) Close() {
 	}
 	w.closed = true
 	inner := w.inner
-	inner.dialogOwner.close()
-	if !inner.state.destroyed {
-		logWinError(win32.ShowWindowAsync(inner.hwnd, win32.SW_HIDE), "ShowWindowAsync")
+	if inner == nil {
+		return
+	}
+	if inner.dialogOwner != nil {
+		inner.dialogOwner.close()
+	}
+	if !inner.state.destroyed && inner.hwnd != 0 {
+		logWinError(showWindowAsyncFn(inner.hwnd, win32.SW_HIDE), "ShowWindowAsync")
 	}
 	inner.state.callbacks.visibilityChange = nil
 	inner.state.released = true
 	inner.state.callbacks = Callbacks{close: inner.state.callbacks.close}
 	inner.state.restoreFromMinimized = nil
-	inner.executor.Spawn(func(s *scheduler.Scope) (struct{}, error) {
-		scheduler.Await(s, inner.dialogOwner.whenIdle())
-		handle := inner.hwnd
-		destroyed := inner.state.destroyed
-		if !destroyed {
-			logIfErr(win32.RevokeDragDrop(handle))
-		}
-		inner.state.directManipulation.Close()
-		inner.state.rendererDestroyed = true
-		inner.state.renderer.Destroy()
-		if !destroyed {
-			logIfErr(win32.DestroyWindow(handle))
-		}
-		if inner.dropTargetHelper != nil {
-			inner.dropTargetHelper.Release()
-		}
-		inner.mainReceiver.Close()
-		return struct{}{}, nil
-	}).Detach()
+	if inner.dialogOwner == nil {
+		inner.finalizeNativeTeardown()
+		return
+	}
+	if guard, ok := inner.dialogOwner.serialization.tryLock(); ok {
+		guard.Close()
+		inner.finalizeNativeTeardown()
+		return
+	}
+	if inner.dialogOwner.onIdle(func() {
+		inner.executor.DispatchCallback(inner.finalizeNativeTeardown)
+	}) {
+		inner.finalizeNativeTeardown()
+	}
 }
 
 // Bounds returns the window's logical bounds.

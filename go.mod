@@ -8,7 +8,7 @@ require (
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/jezek/xgb v1.3.1
 	github.com/oliverbestmann/webgpu v1.38.1
-	github.com/xo/okage v0.20.1
+	github.com/xo/okage v0.24.2
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 )

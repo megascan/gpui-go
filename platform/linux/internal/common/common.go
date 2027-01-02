@@ -169,6 +169,9 @@ func (b *lazyBus) close() {
 	b.mu.Lock()
 	conn := b.conn
 	b.conn = nil
+	if b.err == nil {
+		b.err = errors.New("D-Bus connection closed")
+	}
 	b.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
@@ -212,6 +215,10 @@ func (c *LinuxCommon) Close() {
 	}
 	c.PowerSender.Close()
 	c.dispatcher.Close()
+	if c.systemNotifications != nil {
+		c.systemNotifications.Close()
+		c.systemNotifications = nil
+	}
 	c.sessionBus.close()
 	c.systemBus.close()
 }

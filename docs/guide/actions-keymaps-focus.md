@@ -99,7 +99,7 @@ A focus handle is counted like an entity handle: `Clone` makes another, `Release
 Write one method per action, then attach them in `Render`:
 
 ```go
-func (m *Menu) moveDown(_ *MoveDown, _ *gpui.Window, cx *gpui.Context[Menu]) {
+func (m *Menu) moveDown(_ MoveDown, _ *gpui.Window, cx *gpui.Context[Menu]) {
 	if m.selected < len(m.items)-1 {
 		m.selected++
 		cx.Notify()
@@ -112,10 +112,10 @@ func (m *Menu) Render(_ *gpui.Window, cx *gpui.Context[Menu]) gpui.IntoElement {
 	list := gpui.NewDiv().
 		KeyContext("Menu").
 		TrackFocus(m.focusHandle).
-		OnAction(actionListener(cx.Listener((*Menu).moveUp))).
-		OnAction(actionListener(cx.Listener((*Menu).moveDown))).
-		OnAction(actionListener(cx.Listener((*Menu).jump))).
-		OnAction(actionListener(cx.Listener((*Menu).confirm))).
+		OnAction(cx.ListenerValue((*Menu).moveUp)).
+		OnAction(cx.ListenerValue((*Menu).moveDown)).
+		OnAction(cx.ListenerValue((*Menu).jump)).
+		OnAction(cx.ListenerValue((*Menu).confirm)).
 		Flex().
 		FlexCol().
 		SizeFull()
@@ -123,18 +123,8 @@ func (m *Menu) Render(_ *gpui.Window, cx *gpui.Context[Menu]) gpui.IntoElement {
 
 - `KeyContext("Menu")` names this part of the tree, so key bindings can target it.
 - `TrackFocus` ties the element to the focus handle. The element keeps its own clone; your handle stays yours to release.
-- `OnAction` registers a handler. The action type comes from the handler's parameter type.
+- `OnAction` registers a handler taking the action by value (`func(action A, window, cx)`). Use `cx.ListenerValue` (the by-value counterpart to `cx.Listener`, which also fits `OnHover`'s `func(hovered bool, window, cx)`). The action type comes from the handler's parameter type.
 - Actions bubble from the focused element up to the root. The first handler that matches stops the action. Call `cx.Propagate()` inside a handler to let ancestors see it too. `CaptureAction` registers a handler that runs on the way down, before any `OnAction`.
-
-Element `OnAction` wants `func(action A, window, cx)` with the action by value, while `cx.Listener` produces `func(action *A, window, cx)`. This small adapter connects them, and the repo's examples use the same one:
-
-```go
-func actionListener[A any](listener func(action *A, window *gpui.Window, cx *gpui.App)) func(action A, window *gpui.Window, cx *gpui.App) {
-	return func(action A, window *gpui.Window, cx *gpui.App) {
-		listener(&action, window, cx)
-	}
-}
-```
 
 ## Bind keys
 
@@ -191,6 +181,7 @@ Mark focusable elements as tab stops with `FocusHandle.WithTabStop(true)` (or `T
 - Order: tab stops are ordered by tab index, then by paint order (document order). Leave the index at 0 and the order follows the element tree, whatever order the handles were created or configured in. Don't hand out increasing indices from a counter in `Render`: that ties the order to the order your code built the elements, not where they are drawn. Use explicit indices only to override the tree order, and `TabGroup()` to keep a group's stops together.
 - Override: bind `"tab"` to your own action, or stop propagation in `OnKeyDown`, and the default does nothing. A text editor that inserts tab characters must do one of the two.
 - Opt out for a window with `window.SetTabNavigation(false)`.
+- **Focus traps (modals and dialogs)**: call `FocusTrap()` or `FocusTrapWhen(active bool)` on an element to restrict Tab/Shift-Tab to its subtree while painted. For full modal lifecycle, call `FocusTrapOptions(gpui.FocusTrapOptions{Active: true, AutoFocus: true, RestoreFocus: true, InitialFocus: gpui.Some(handle)})` on a stateful element (after `.ID(...)`): `AutoFocus` moves focus into the trap on activation (using `InitialFocus` or the first tab stop), and `RestoreFocus` restores the previously focused handle on deactivation or unmount. Pair with `.AriaModal(true)`.
 
 To move focus from your own action, call `FocusNext`/`FocusPrev`. From [examples/tab_stop](../../examples/tab_stop/main.go):
 

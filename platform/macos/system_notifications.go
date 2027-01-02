@@ -161,7 +161,7 @@ func loadUserNotifications() error {
 			userNotificationsErr = err
 			return
 		}
-		lib, err := purego.Dlopen(userNotificationsPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen(userNotificationsPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			userNotificationsErr = fmt.Errorf("macos: open %s: %w", userNotificationsPath, err)
 			return

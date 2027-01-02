@@ -50,11 +50,16 @@ func (o *DialogOwner) whenIdle() scheduler.Future[struct{}] {
 	})
 }
 
+func (o *DialogOwner) onIdle(callback func()) bool {
+	return o.serialization.onIdle(callback)
+}
+
 type dialogMutex struct {
-	mu      sync.Mutex
-	locked  bool
-	nextID  uint64
-	waiters map[uint64]scheduler.Waker
+	mu            sync.Mutex
+	locked        bool
+	nextID        uint64
+	waiters       map[uint64]scheduler.Waker
+	idleCallbacks []func()
 }
 
 type dialogGuard struct {
@@ -70,6 +75,17 @@ func (m *dialogMutex) tryLock() (*dialogGuard, bool) {
 	}
 	m.locked = true
 	return &dialogGuard{m: m}, true
+}
+
+func (m *dialogMutex) onIdle(callback func()) bool {
+	m.mu.Lock()
+	if !m.locked {
+		m.mu.Unlock()
+		return true
+	}
+	m.idleCallbacks = append(m.idleCallbacks, callback)
+	m.mu.Unlock()
+	return false
 }
 
 type dialogLockFuture struct {
@@ -136,9 +152,14 @@ func (g *dialogGuard) Close() {
 	m.locked = false
 	waiters := m.waiters
 	m.waiters = nil
+	callbacks := m.idleCallbacks
+	m.idleCallbacks = nil
 	m.mu.Unlock()
 	for _, w := range waiters {
 		w.Wake()
+	}
+	for _, cb := range callbacks {
+		cb()
 	}
 }
 

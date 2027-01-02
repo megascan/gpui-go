@@ -139,8 +139,10 @@ func (l *Log) Append(line string, cx *gpui.Context[Log]) {
 ```
 
 - `NewListState(count, alignment, overdraw)`: `ListAlignmentTop` for normal lists, `ListAlignmentBottom` for chat logs and terminals that stick to the end. `overdraw` is how far past the viewport to render, in pixels.
-- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
-- `ScrollToEnd`, `ScrollToRevealItem(ix)` and `MeasureAll()` (measure every row up front, for accurate scrollbars) cover most needs.
+- Tell the state about every change to your data: `Splice(oldRange, newCount)` for inserts, removals and replacements, `SyncCount(count)` to append or truncate at the end while preserving measured prefix heights, `SpliceFocusable(oldRange, focusHandles...)` to associate optional `gpui.Option[gpui.FocusHandle]` handles so focused items stay rendered when scrolled out of view (the list owns and releases them on removal), and `Reset(count)` to start over. If the state and your data disagree, the list renders the wrong rows or indexes out of range.
+- Height hints and remeasurement: `WithEstimatedHeight(func(ix int) gpui.Pixels)` provides per-item height hints for unmeasured rows (used on creation, `Splice`, `Reset`, and width changes); `WithUniformItemHeight(h)` sets a single hint for all rows; `MeasureAll()` measures every row up front; `Remeasure()` remeasures all rows preserving proportional scroll; `RemeasureItems(r)` remeasures a range preserving absolute scroll (useful when streaming text grows an existing row).
+- Tail following: `SetFollowMode(gpui.FollowModeTail)` auto-scrolls with new tail content and re-engages when the user scrolls back to the bottom (`gpui.FollowModeNormal` disables it); `PauseFollowingTail()` freezes position without leaving tail mode; `IsFollowingTail()` reports whether the list is actively following.
+- Navigation and cleanup: `ScrollToEnd()`, `ScrollToRevealItem(ix)`, `ScrollToItem(ix, strategy)`, and `IsScrolledToEnd()`. Call `state.Release()` in your view's `Drop(cx *gpui.App)` to release focus handles held via `SpliceFocusable` and clear items (idempotent and safe on a zero `ListState`).
 
 Render it with a callback that returns one row as a `gpui.AnyElement`:
 

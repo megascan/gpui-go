@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 func TestSubscription_ImmediateAndPendingInsertions(t *testing.T) {
@@ -348,11 +350,11 @@ func TestSubscription_GoCollectedWithoutUnsubscribeIsReported(t *testing.T) {
 		t.Skip("needs GPUI_LEAK_DETECTION=strict")
 	}
 	subscribers := newSubscriberSet[int, int]()
-	takeStrictLeakReports()
+	scheduler.TakeFallbackLeakReports()
 	subscriptionTestAbandon(subscribers)
 	var reports []string
 	if !entityMapWaitFor(func() bool {
-		reports = append(reports, takeStrictLeakReports()...)
+		reports = append(reports, scheduler.TakeFallbackLeakReports()...)
 		return len(reports) > 0
 	}) {
 		t.Fatal("the abandoned subscription was never reported")

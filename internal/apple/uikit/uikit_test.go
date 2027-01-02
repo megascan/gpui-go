@@ -2,7 +2,16 @@
 
 package uikit
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/megascan/gpui-go/internal/apple/objc"
+)
+
+var (
+	_ func() bool    = UIAccessibilityIsReduceMotionEnabled
+	_ func() objc.ID = UIAccessibilityReduceMotionStatusDidChangeNotification
+)
 
 func TestUikit_ModifierFlagsContains(t *testing.T) {
 	flags := UIKeyModifierShift | UIKeyModifierCommand

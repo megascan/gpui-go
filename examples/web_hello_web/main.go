@@ -108,6 +108,14 @@ func NewHelloWeb(*gpui.Context[HelloWeb]) *HelloWeb {
 	return &HelloWeb{selectedPreset: PresetTenMillion}
 }
 
+// Drop cancels all running prime-counting tasks.
+func (h *HelloWeb) Drop(_ *gpui.App) {
+	for _, task := range h.tasks {
+		task.Cancel()
+	}
+	h.tasks = nil
+}
+
 func (h *HelloWeb) StartSearch(cx *gpui.Context[HelloWeb]) {
 	limit := h.selectedPreset.Value()
 	chunkSize := limit / NumChunks
@@ -207,8 +215,9 @@ func (h *HelloWeb) Render(_ *gpui.Window, cx *gpui.Context[HelloWeb]) gpui.IntoE
 				TextSm().
 				CursorPointer().
 				When(!isRunning, func(s *gpui.Stateful[*gpui.Div]) *gpui.Stateful[*gpui.Div] {
-					return s.OnClick(cx.Listener(func(this *HelloWeb, _ *gpui.ClickEvent, _ *gpui.Window, _ *gpui.Context[HelloWeb]) {
+					return s.OnClick(cx.Listener(func(this *HelloWeb, _ *gpui.ClickEvent, _ *gpui.Window, cx *gpui.Context[HelloWeb]) {
 						this.selectedPreset = selected
+						cx.Notify()
 					}))
 				}).
 				ChildText(p.Label()),

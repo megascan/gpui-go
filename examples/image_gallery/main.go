@@ -22,6 +22,11 @@ type ImageGallery struct {
 	imageCache gpui.Entity[gpui.RetainAllImageCache]
 }
 
+// Drop releases the manually managed image cache handle.
+func (g *ImageGallery) Drop(_ *gpui.App) {
+	g.imageCache.Release()
+}
+
 func (g *ImageGallery) onNextImage(_ *gpui.ClickEvent, window *gpui.Window, cx *gpui.Context[ImageGallery]) {
 	g.imageCache.Update(cx, func(imageCache *gpui.RetainAllImageCache, cx *gpui.Context[gpui.RetainAllImageCache]) {
 		imageCache.Clear(window, cx.App)

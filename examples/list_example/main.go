@@ -25,6 +25,11 @@ func NewBottomListDemo() *BottomListDemo {
 	}
 }
 
+// Drop releases the list state.
+func (d *BottomListDemo) Drop(_ *gpui.App) {
+	d.listState.Release()
+}
+
 func pick(cond bool, a, b gpui.Rgba) gpui.Rgba {
 	if cond {
 		return a

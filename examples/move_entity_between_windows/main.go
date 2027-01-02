@@ -84,6 +84,18 @@ func NewHelloWorld(window *gpui.Window, cx *gpui.Context[HelloWorld]) *HelloWorl
 	}
 }
 
+// Drop cancels background tasks and unsubscribes listeners.
+func (h *HelloWorld) Drop(_ *gpui.App) {
+	for _, task := range h.tasks {
+		task.Cancel()
+	}
+	h.tasks = nil
+	for _, sub := range h.subscriptions {
+		sub.Unsubscribe()
+	}
+	h.subscriptions = nil
+}
+
 // Render renders the view.
 func (h *HelloWorld) Render(window *gpui.Window, cx *gpui.Context[HelloWorld]) gpui.IntoElement {
 	windowID := window.WindowHandle().WindowID().AsU64()

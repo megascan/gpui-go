@@ -1,93 +1,144 @@
 // Command metalhdr generates platform/apple/shaders_scene_gen.go, the scene.h header the Metal
-// shaders are compiled against, by running cbindgen 0.28.0 with the configuration of
-// gpui_apple/build.rs over the upstream scene types in _ref. When cbindgen or _ref is missing it
-// prints a message and exits 0, keeping the committed output.
+// shaders are compiled against, directly from the Go scene types, enums, and Apple renderer
+// input-index constants.
 package main
 
 import (
 	"bytes"
-	"errors"
 	"flag"
 	"fmt"
+	"go/ast"
 	"go/format"
+	"go/parser"
+	"go/token"
 	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
+	"reflect"
 	"strconv"
 	"strings"
+	"unicode"
+
+	gpui "github.com/megascan/gpui-go"
 )
 
-const cbindgenVersion = "cbindgen 0.28.0"
-
-var sourceFiles = []string{
-	"gpui/src/scene.rs",
-	"gpui/src/geometry.rs",
-	"gpui/src/color.rs",
-	"gpui/src/window.rs",
-	"gpui/src/platform.rs",
-	"gpui_apple/src/metal_renderer.rs",
+type enumItem struct {
+	name  string
+	value int64
 }
 
-var exportInclude = []string{
-	"Bounds",
-	"Corners",
-	"Edges",
-	"Size",
-	"Pixels",
-	"Hsla",
-	"ContentMask",
-	"Uniforms",
-	"AtlasTile",
-	"GlobalInputIndex",
-	"PathTileInputIndex",
-	"PathTile",
-	"PathCurve",
-	"PathPaint",
-	"ShadowInputIndex",
-	"Shadow",
-	"QuadInputIndex",
-	"Underline",
-	"UnderlineInputIndex",
-	"Quad",
-	"BorderStyle",
-	"SpriteInputIndex",
-	"MonochromeSprite",
-	"PolychromeSprite",
-	"SurfaceInputIndex",
-	"SurfaceBounds",
-	"TransformationMatrix",
+type enumDef struct {
+	name  string
+	items []enumItem
 }
 
-type fieldOverride struct {
-	structName   string
-	oldType      string
-	oldFieldName string
-	newType      string
-	newFieldName string
+type scalarDef struct {
+	cName  string
+	cBase  string
+	goType reflect.Type
 }
 
-var fieldOverrides = []fieldOverride{
-	{structName: "PathPaint", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-	{structName: "Shadow", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-	{structName: "Underline", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
-	{structName: "PolychromeSprite", oldType: "uint32_t", oldFieldName: "pad", newType: "PaddedBool32", newFieldName: "aliased"},
+type structDef struct {
+	cName  string
+	goType reflect.Type
 }
 
-var innerAttribute = regexp.MustCompile(`^\s*(#!\[|//!)`)
+type rendererEnumSpec struct {
+	enumName string
+	prefix   string
+}
 
-var errSkip = errors.New("skipped")
+var rendererEnumSpecs = []rendererEnumSpec{
+	{enumName: "GlobalInputIndex", prefix: "globalInputIndex"},
+	{enumName: "PathTileInputIndex", prefix: "pathTileInputIndex"},
+	{enumName: "QuadInputIndex", prefix: "quadInputIndex"},
+	{enumName: "ShadowInputIndex", prefix: "shadowInputIndex"},
+	{enumName: "SpriteInputIndex", prefix: "spriteInputIndex"},
+	{enumName: "SurfaceInputIndex", prefix: "surfaceInputIndex"},
+	{enumName: "UnderlineInputIndex", prefix: "underlineInputIndex"},
+}
+
+var sceneEnums = []enumDef{
+	{
+		name: "AtlasTextureKind",
+		items: []enumItem{
+			{name: "Monochrome", value: int64(gpui.AtlasTextureKindMonochrome)},
+			{name: "Polychrome", value: int64(gpui.AtlasTextureKindPolychrome)},
+			{name: "Subpixel", value: int64(gpui.AtlasTextureKindSubpixel)},
+		},
+	},
+	{
+		name: "BackgroundTag",
+		items: []enumItem{
+			{name: "Solid", value: int64(gpui.BackgroundTagSolid)},
+			{name: "LinearGradient", value: int64(gpui.BackgroundTagLinearGradient)},
+			{name: "PatternSlash", value: int64(gpui.BackgroundTagPatternSlash)},
+			{name: "Checkerboard", value: int64(gpui.BackgroundTagCheckerboard)},
+		},
+	},
+	{
+		name: "BorderStyle",
+		items: []enumItem{
+			{name: "Solid", value: int64(gpui.BorderStyleSolid)},
+			{name: "Dashed", value: int64(gpui.BorderStyleDashed)},
+		},
+	},
+	{
+		name: "ColorSpace",
+		items: []enumItem{
+			{name: "Srgb", value: int64(gpui.ColorSpaceSrgb)},
+			{name: "Oklab", value: int64(gpui.ColorSpaceOklab)},
+		},
+	},
+}
+
+var scalarDefs = []scalarDef{
+	{cName: "Pixels", cBase: "float", goType: reflect.TypeFor[gpui.Pixels]()},
+	{cName: "DevicePixels", cBase: "int32_t", goType: reflect.TypeFor[gpui.DevicePixels]()},
+	{cName: "ScaledPixels", cBase: "float", goType: reflect.TypeFor[gpui.ScaledPixels]()},
+	{cName: "PaddedBool32", cBase: "uint32_t", goType: reflect.TypeFor[gpui.PaddedBool32]()},
+	{cName: "DrawOrder", cBase: "uint32_t", goType: reflect.TypeFor[gpui.DrawOrder]()},
+	{cName: "SpriteAnimationId", cBase: "uint32_t", goType: reflect.TypeFor[gpui.SpriteAnimationID]()},
+}
+
+var sceneStructs = []structDef{
+	{cName: "Hsla", goType: reflect.TypeFor[gpui.Hsla]()},
+	{cName: "AtlasTextureId", goType: reflect.TypeFor[gpui.AtlasTextureID]()},
+	{cName: "TileId", goType: reflect.TypeFor[gpui.TileID]()},
+	{cName: "Point_DevicePixels", goType: reflect.TypeFor[gpui.Point[gpui.DevicePixels]]()},
+	{cName: "Size_DevicePixels", goType: reflect.TypeFor[gpui.Size[gpui.DevicePixels]]()},
+	{cName: "Bounds_DevicePixels", goType: reflect.TypeFor[gpui.Bounds[gpui.DevicePixels]]()},
+	{cName: "AtlasTile", goType: reflect.TypeFor[gpui.AtlasTile]()},
+	{cName: "Point_f32", goType: reflect.TypeFor[gpui.Point[float32]]()},
+	{cName: "PathTile", goType: reflect.TypeFor[gpui.PathTile]()},
+	{cName: "PathCurve", goType: reflect.TypeFor[gpui.PathCurve]()},
+	{cName: "Point_ScaledPixels", goType: reflect.TypeFor[gpui.Point[gpui.ScaledPixels]]()},
+	{cName: "Size_ScaledPixels", goType: reflect.TypeFor[gpui.Size[gpui.ScaledPixels]]()},
+	{cName: "Bounds_ScaledPixels", goType: reflect.TypeFor[gpui.Bounds[gpui.ScaledPixels]]()},
+	{cName: "ContentMask_ScaledPixels", goType: reflect.TypeFor[gpui.ContentMask[gpui.ScaledPixels]]()},
+	{cName: "LinearColorStop", goType: reflect.TypeFor[gpui.LinearColorStop]()},
+	{cName: "Background", goType: reflect.TypeFor[gpui.Background]()},
+	{cName: "PathPaint", goType: reflect.TypeFor[gpui.PathPaint]()},
+	{cName: "Corners_ScaledPixels", goType: reflect.TypeFor[gpui.Corners[gpui.ScaledPixels]]()},
+	{cName: "Shadow", goType: reflect.TypeFor[gpui.Shadow]()},
+	{cName: "Underline", goType: reflect.TypeFor[gpui.Underline]()},
+	{cName: "Edges_ScaledPixels", goType: reflect.TypeFor[gpui.Edges[gpui.ScaledPixels]]()},
+	{cName: "Quad", goType: reflect.TypeFor[gpui.Quad]()},
+	{cName: "TransformationMatrix", goType: reflect.TypeFor[gpui.TransformationMatrix]()},
+	{cName: "MonochromeSprite", goType: reflect.TypeFor[gpui.MonochromeSprite]()},
+	{cName: "PolychromeSprite", goType: reflect.TypeFor[gpui.PolychromeSprite]()},
+}
+
+var enumTypeNames = map[reflect.Type]string{
+	reflect.TypeFor[gpui.AtlasTextureKind](): "AtlasTextureKind",
+	reflect.TypeFor[gpui.BackgroundTag]():    "BackgroundTag",
+	reflect.TypeFor[gpui.BorderStyle]():      "BorderStyle",
+	reflect.TypeFor[gpui.ColorSpace]():       "ColorSpace",
+}
 
 func main() {
-	ref := flag.String("ref", "../../_ref", "upstream zed checkout")
+	renderer := flag.String("renderer", "metal_renderer.go", "path to platform/apple/metal_renderer.go")
 	out := flag.String("out", "shaders_scene_gen.go", "generated Go file")
-	bin := flag.String("cbindgen", "", "cbindgen binary (default: PATH, then ~/.cargo/bin/cbindgen)")
 	flag.Parse()
-	header, err := generate(*bin, *ref)
-	if errors.Is(err, errSkip) {
-		fmt.Fprintf(os.Stderr, "metalhdr: %v; keeping %s\n", err, *out)
-		return
-	}
+	header, err := generate(*renderer)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "metalhdr: %v\n", err)
 		os.Exit(1)
@@ -103,125 +154,277 @@ func main() {
 	}
 }
 
-func findCbindgen(bin string) (string, error) {
-	var candidates []string
-	if bin != "" {
-		candidates = append(candidates, bin)
-	} else {
-		if path, err := exec.LookPath("cbindgen"); err == nil {
-			candidates = append(candidates, path)
-		}
-		if home, err := os.UserHomeDir(); err == nil {
-			candidates = append(candidates, filepath.Join(home, ".cargo", "bin", "cbindgen"))
-		}
-	}
-	var problems []string
-	for _, path := range candidates {
-		version, err := exec.Command(path, "--version").Output()
-		if err != nil {
-			problems = append(problems, fmt.Sprintf("%s: %v", path, err))
-			continue
-		}
-		if got := strings.TrimSpace(string(version)); got != cbindgenVersion {
-			problems = append(problems, fmt.Sprintf("%s is %q, want %q", path, got, cbindgenVersion))
-			continue
-		}
-		return path, nil
-	}
-	if len(problems) == 0 {
-		return "", fmt.Errorf("cbindgen not found: %w", errSkip)
-	}
-	return "", fmt.Errorf("no usable cbindgen (%s): %w", strings.Join(problems, "; "), errSkip)
+type astField struct {
+	name string
+	typ  string
 }
 
-func generate(bin, ref string) (string, error) {
-	for _, f := range sourceFiles {
-		if _, err := os.Stat(filepath.Join(ref, f)); err != nil {
-			return "", fmt.Errorf("%s missing: %w", filepath.Join(ref, f), errSkip)
+func generate(rendererPath string) (string, error) {
+	rendererEnums, surfaceFields, err := parseRenderer(rendererPath)
+	if err != nil {
+		return "", err
+	}
+	scalarByType := make(map[reflect.Type]string, len(scalarDefs))
+	for _, s := range scalarDefs {
+		if s.cName == "DrawOrder" {
+			continue
+		}
+		scalarByType[s.goType] = s.cName
+	}
+	structByType := make(map[reflect.Type]string, len(sceneStructs))
+	for _, s := range sceneStructs {
+		structByType[s.goType] = s.cName
+	}
+
+	var b strings.Builder
+	b.WriteString("#ifndef SCENE_H\n#define SCENE_H\n\n")
+
+	for _, e := range sceneEnums {
+		writeEnum(&b, e)
+	}
+	for _, e := range rendererEnums {
+		writeEnum(&b, e)
+	}
+	for _, s := range scalarDefs {
+		fmt.Fprintf(&b, "typedef %s %s;\n", s.cBase, s.cName)
+	}
+	b.WriteString("\n")
+
+	for _, s := range sceneStructs {
+		if err := writeReflectStruct(&b, s, scalarByType, structByType); err != nil {
+			return "", err
 		}
 	}
-	path, err := findCbindgen(bin)
-	if err != nil {
-		return "", err
+
+	fmt.Fprintf(&b, "typedef struct SurfaceBounds {\n")
+	for _, f := range surfaceFields {
+		fmt.Fprintf(&b, "  %s %s;\n", f.typ, f.name)
 	}
-	dir, err := os.MkdirTemp("", "metalhdr")
-	if err != nil {
-		return "", err
+	b.WriteString("} SurfaceBounds;\n\n")
+	b.WriteString("#endif  /* SCENE_H */\n")
+	return b.String(), nil
+}
+
+func writeEnum(b *strings.Builder, e enumDef) {
+	fmt.Fprintf(b, "typedef enum %s {\n", e.name)
+	for _, item := range e.items {
+		fmt.Fprintf(b, "  %s_%s = %d,\n", e.name, item.name, item.value)
 	}
-	defer os.RemoveAll(dir)
-	var source bytes.Buffer
-	for _, f := range sourceFiles {
-		data, err := os.ReadFile(filepath.Join(ref, f))
+	fmt.Fprintf(b, "} %s;\n\n", e.name)
+}
+
+func writeReflectStruct(b *strings.Builder, s structDef, scalarByType, structByType map[reflect.Type]string) error {
+	fmt.Fprintf(b, "typedef struct %s {\n", s.cName)
+	if s.goType.Kind() != reflect.Struct {
+		cType, err := cBaseType(s.goType)
+		if err != nil {
+			return fmt.Errorf("struct %s: %w", s.cName, err)
+		}
+		fmt.Fprintf(b, "  %s _0;\n", cType)
+		fmt.Fprintf(b, "} %s;\n\n", s.cName)
+		return nil
+	}
+	for i := range s.goType.NumField() {
+		f := s.goType.Field(i)
+		cName := toSnakeCase(f.Name)
+		if f.Name == "Order" && f.Type.Kind() == reflect.Uint32 && f.Type.PkgPath() == "" {
+			fmt.Fprintf(b, "  DrawOrder %s;\n", cName)
+			continue
+		}
+		cType, dims, err := cFieldType(f.Type, scalarByType, structByType)
+		if err != nil {
+			return fmt.Errorf("struct %s.%s: %w", s.cName, f.Name, err)
+		}
+		fmt.Fprintf(b, "  %s %s%s;\n", cType, cName, dims)
+	}
+	fmt.Fprintf(b, "} %s;\n\n", s.cName)
+	return nil
+}
+
+func cFieldType(t reflect.Type, scalarByType, structByType map[reflect.Type]string) (string, string, error) {
+	var dims strings.Builder
+	for t.Kind() == reflect.Array {
+		fmt.Fprintf(&dims, "[%d]", t.Len())
+		t = t.Elem()
+	}
+	if name, ok := enumTypeNames[t]; ok {
+		return "enum " + name, dims.String(), nil
+	}
+	if name, ok := structByType[t]; ok {
+		return "struct " + name, dims.String(), nil
+	}
+	if name, ok := scalarByType[t]; ok {
+		return name, dims.String(), nil
+	}
+	base, err := cBaseType(t)
+	if err != nil {
+		return "", "", err
+	}
+	return base, dims.String(), nil
+}
+
+func cBaseType(t reflect.Type) (string, error) {
+	switch t.Kind() {
+	case reflect.Float32:
+		return "float", nil
+	case reflect.Int32:
+		return "int32_t", nil
+	case reflect.Uint32:
+		return "uint32_t", nil
+	default:
+		return "", fmt.Errorf("unsupported Go type %s", t)
+	}
+}
+
+func toSnakeCase(name string) string {
+	runes := []rune(name)
+	var b strings.Builder
+	for i, r := range runes {
+		if unicode.IsUpper(r) {
+			if i > 0 {
+				prev := runes[i-1]
+				nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+				if unicode.IsLower(prev) || unicode.IsDigit(prev) || nextLower {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteRune(unicode.ToLower(r))
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func parseRenderer(path string) ([]enumDef, []astField, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	consts := map[string]int64{}
+	enumItems := make(map[string][]enumItem, len(rendererEnumSpecs))
+	var surfaceFields []astField
+
+	for _, decl := range file.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		switch gd.Tok {
+		case token.CONST:
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, ident := range vs.Names {
+					if i >= len(vs.Values) {
+						continue
+					}
+					val, ok := evalConstInt(vs.Values[i], consts)
+					if !ok {
+						continue
+					}
+					consts[ident.Name] = val
+					for _, es := range rendererEnumSpecs {
+						if suffix, found := strings.CutPrefix(ident.Name, es.prefix); found && suffix != "" {
+							enumItems[es.enumName] = append(enumItems[es.enumName], enumItem{name: suffix, value: val})
+						}
+					}
+				}
+			}
+		case token.TYPE:
+			for _, spec := range gd.Specs {
+				ts := spec.(*ast.TypeSpec)
+				if ts.Name.Name != "SurfaceBounds" {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok {
+					return nil, nil, fmt.Errorf("%s: SurfaceBounds is not a struct", path)
+				}
+				for _, field := range st.Fields.List {
+					cTyp, err := astTypeToC(field.Type)
+					if err != nil {
+						return nil, nil, fmt.Errorf("%s: SurfaceBounds field: %w", path, err)
+					}
+					for _, name := range field.Names {
+						surfaceFields = append(surfaceFields, astField{name: toSnakeCase(name.Name), typ: cTyp})
+					}
+				}
+			}
+		}
+	}
+
+	enums := make([]enumDef, 0, len(rendererEnumSpecs))
+	for _, es := range rendererEnumSpecs {
+		items := enumItems[es.enumName]
+		if len(items) == 0 {
+			return nil, nil, fmt.Errorf("%s: no constants found for %s (prefix %s)", path, es.enumName, es.prefix)
+		}
+		enums = append(enums, enumDef{name: es.enumName, items: items})
+	}
+	if len(surfaceFields) == 0 {
+		return nil, nil, fmt.Errorf("%s: SurfaceBounds struct not found", path)
+	}
+	return enums, surfaceFields, nil
+}
+
+func evalConstInt(expr ast.Expr, consts map[string]int64) (int64, bool) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind != token.INT {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(e.Value, 0, 64)
+		return v, err == nil
+	case *ast.Ident:
+		v, ok := consts[e.Name]
+		return v, ok
+	case *ast.BinaryExpr:
+		l, lok := evalConstInt(e.X, consts)
+		r, rok := evalConstInt(e.Y, consts)
+		if !lok || !rok {
+			return 0, false
+		}
+		switch e.Op {
+		case token.ADD:
+			return l + r, true
+		case token.SUB:
+			return l - r, true
+		}
+	}
+	return 0, false
+}
+
+func astTypeToC(expr ast.Expr) (string, error) {
+	switch e := expr.(type) {
+	case *ast.IndexExpr:
+		base, err := astIdentName(e.X)
 		if err != nil {
 			return "", err
 		}
-		for line := range strings.SplitAfterSeq(string(data), "\n") {
-			if !innerAttribute.MatchString(line) {
-				source.WriteString(line)
-			}
+		arg, err := astIdentName(e.Index)
+		if err != nil {
+			return "", err
 		}
-		source.WriteString("\n")
+		return "struct " + base + "_" + arg, nil
+	default:
+		name, err := astIdentName(expr)
+		if err != nil {
+			return "", err
+		}
+		return "struct " + name, nil
 	}
-	srcPath := filepath.Join(dir, "scene.rs")
-	if err := os.WriteFile(srcPath, source.Bytes(), 0o644); err != nil {
-		return "", err
-	}
-	cfgPath := filepath.Join(dir, "cbindgen.toml")
-	if err := os.WriteFile(cfgPath, []byte(config()), 0o644); err != nil {
-		return "", err
-	}
-	outPath := filepath.Join(dir, "scene.h")
-	cmd := exec.Command(path, "-q", "-c", cfgPath, "-o", outPath, srcPath)
-	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("cbindgen: %w: %s", err, stderr.String())
-	}
-	header, err := os.ReadFile(outPath)
-	if err != nil {
-		return "", err
-	}
-	return applyFieldOverrides(string(header), fieldOverrides)
 }
 
-func applyFieldOverrides(header string, overrides []fieldOverride) (string, error) {
-	for _, ov := range overrides {
-		quotedName := regexp.QuoteMeta(ov.structName)
-		structRe := regexp.MustCompile(`(?s)typedef\s+struct\s+` + quotedName + `\s*\{(.*?)\}\s*` + quotedName + `\s*;`)
-		structMatches := structRe.FindAllStringSubmatchIndex(header, -1)
-		if len(structMatches) != 1 {
-			return "", fmt.Errorf("field override %s.%s (%s): struct %s matched %d times, want 1",
-				ov.structName, ov.oldFieldName, ov.oldType, ov.structName, len(structMatches))
-		}
-		bodyStart, bodyEnd := structMatches[0][2], structMatches[0][3]
-		body := header[bodyStart:bodyEnd]
-		fieldRe := regexp.MustCompile(`(?m)^([ \t]*)` + regexp.QuoteMeta(ov.oldType) + `([ \t]+)` + regexp.QuoteMeta(ov.oldFieldName) + `([ \t]*;[ \t]*)\r?$`)
-		fieldMatches := fieldRe.FindAllStringSubmatchIndex(body, -1)
-		if len(fieldMatches) != 1 {
-			return "", fmt.Errorf("field override %s.%s (%s): matched %d times in struct %s, want 1",
-				ov.structName, ov.oldFieldName, ov.oldType, len(fieldMatches), ov.structName)
-		}
-		m := fieldMatches[0]
-		newBody := body[:m[0]] +
-			body[m[2]:m[3]] + ov.newType + body[m[4]:m[5]] + ov.newFieldName + body[m[6]:m[7]] +
-			body[m[1]:]
-		header = header[:bodyStart] + newBody + header[bodyEnd:]
+func astIdentName(expr ast.Expr) (string, error) {
+	switch e := expr.(type) {
+	case *ast.Ident:
+		return e.Name, nil
+	case *ast.SelectorExpr:
+		return e.Sel.Name, nil
+	default:
+		return "", fmt.Errorf("unsupported AST type %T", expr)
 	}
-	return header, nil
-}
-
-func config() string {
-	var b strings.Builder
-	b.WriteString("language = \"C\"\ninclude_guard = \"SCENE_H\"\nno_includes = true\n\n[export]\ninclude = [")
-	for i, name := range exportInclude {
-		if i > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(strconv.Quote(name))
-	}
-	b.WriteString("]\n\n[enum]\nprefix_with_name = true\n")
-	return b.String()
 }
 
 func render(header string) ([]byte, error) {

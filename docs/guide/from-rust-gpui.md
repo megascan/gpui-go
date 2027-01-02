@@ -71,7 +71,7 @@ func runExample() {
 | `.when(c, \|this\| ..)`, `.when_some(o, \|this, v\| ..)` | `.When(c, func(this *gpui.Div) *gpui.Div {..})`, `.WhenSome(o, ...)` |
 | `.id("x")` | `.ID("x")`, which returns `*gpui.Stateful[...]` |
 | `.on_click(cx.listener(\|this, ev, window, cx\| ..))` | `.OnClick(cx.Listener(func(this *T, ev *gpui.ClickEvent, window *gpui.Window, cx *gpui.Context[T]) {..}))` |
-| `.on_action(cx.listener(Self::f))` | `.OnAction(actionListener(cx.Listener((*T).f)))`, with a small adapter (see [actions guide](actions-keymaps-focus.md#handle-actions)) |
+| `.on_action(cx.listener(Self::f))` | `.OnAction(cx.ListenerValue((*T).f))`, with `f` taking the action by value (see [actions guide](actions-keymaps-focus.md#handle-actions)) |
 | `cx.processor(..)` | `cx.Processor(..)`, but prefer a weak version (see [lists guide](lists-and-scrolling.md#reading-view-state-from-the-row-callback)) |
 | `.w_1_2()`, `.size_full()` | `.W1_2()`, `.SizeFull()` |
 | `cx.notify()`, `cx.emit(e)` | `cx.Notify()`, `cx.Emit(e)` |
