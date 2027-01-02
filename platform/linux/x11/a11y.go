@@ -37,7 +37,7 @@ func (h trivialDeactivationHandler) DeactivateAccessibility() {
 	h.callback()
 }
 
-func newA11yAdapter(callbacks gpui.A11yCallbacks) a11yAdapter {
+var newA11yAdapter = func(callbacks gpui.A11yCallbacks) a11yAdapter {
 	activationHandler := trivialActivationHandler{callback: callbacks.Activation}
 	actionHandler := trivialActionHandler(callbacks.Action)
 	deactivationHandler := trivialDeactivationHandler{callback: callbacks.Deactivation}

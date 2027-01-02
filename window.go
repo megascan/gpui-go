@@ -2141,6 +2141,7 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 				logErrContext(deactivationSender.TrySend(struct{}{}), "queuing accessibility deactivation for window %#v", handle.WindowID())
 			},
 		})
+		platformWindow.A11yUpdateWindowBounds()
 
 		activationCx := cx.ToAsync()
 		cx.ForegroundExecutor().Spawn(func(s *scheduler.Scope) (struct{}, error) {
@@ -2354,7 +2355,10 @@ func newWindow(handle AnyWindowHandle, options WindowOptions, cx *App) (*Window,
 	{
 		insetsCx := cx.ToAsync()
 		platformWindow.OnInsetsChanged(func(WindowInsets) {
-			logErrContext(handle.Update(insetsCx, func(_ AnyView, window *Window, _ *App) { window.Refresh() }), "handling insets change for window %#v", handle.WindowID())
+			logErrContext(handle.Update(insetsCx, func(_ AnyView, window *Window, _ *App) {
+				window.platformWindow.A11yUpdateWindowBounds()
+				window.Refresh()
+			}), "handling insets change for window %#v", handle.WindowID())
 		})
 	}
 	{

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	gpui "github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 func TestWindowPresentationStateTests_FailureTracksWhetherTheSurfaceHasPresented(t *testing.T) {
@@ -144,5 +145,94 @@ func TestWindowPopupPlacement_UnchangedConfigureSkipsRedraw(t *testing.T) {
 	ptr.HandlePopupEvent(XdgPopupEventConfigure{X: -300, Y: 0, Width: 300, Height: 712})
 	if popup.unchanged || !state.inProgressConfigure.IsSome() {
 		t.Fatal("moved popup did not queue a configure")
+	}
+}
+
+type mockWaylandA11yAdapter struct {
+	focusCalls  []bool
+	boundsCalls [][2]a11y.Rect
+}
+
+func (m *mockWaylandA11yAdapter) UpdateWindowFocusState(isFocused bool) {
+	m.focusCalls = append(m.focusCalls, isFocused)
+}
+
+func (m *mockWaylandA11yAdapter) UpdateIfActive(func() a11y.TreeUpdate) {}
+
+func (m *mockWaylandA11yAdapter) SetRootWindowBounds(outer, inner a11y.Rect) {
+	m.boundsCalls = append(m.boundsCalls, [2]a11y.Rect{outer, inner})
+}
+
+func (m *mockWaylandA11yAdapter) Release() {}
+
+func TestWindow_A11yInitSyncsFocusAndBounds(t *testing.T) {
+	origFactory := newA11yAdapter
+	t.Cleanup(func() { newA11yAdapter = origFactory })
+
+	for _, active := range []bool{true, false} {
+		mock := &mockWaylandA11yAdapter{}
+		newA11yAdapter = func(gpui.A11yCallbacks) a11yAdapter { return mock }
+
+		state := &WaylandWindowState{
+			active: active,
+			scale:  2.0,
+			bounds: gpui.NewBounds(
+				gpui.NewPoint(gpui.Px(999), gpui.Px(888)),
+				gpui.NewSize(gpui.Px(800), gpui.Px(600)),
+			),
+			decorations: gpui.WindowDecorationsClient,
+			clientInset: gpui.Some(gpui.Px(10)),
+		}
+		w := &WaylandWindow{ptr: WaylandWindowStatePtr{state: state}}
+		w.A11yInit(gpui.A11yCallbacks{})
+
+		if len(mock.focusCalls) != 1 || mock.focusCalls[0] != active {
+			t.Fatalf("active=%v: focusCalls = %v, want [%v]", active, mock.focusCalls, active)
+		}
+		if len(mock.boundsCalls) != 1 {
+			t.Fatalf("active=%v: boundsCalls len = %d, want 1", active, len(mock.boundsCalls))
+		}
+		wantOuter := a11y.Rect{X0: 0, Y0: 0, X1: 1600, Y1: 1200}
+		wantInner := a11y.Rect{X0: 20, Y0: 20, X1: 1580, Y1: 1180}
+		if mock.boundsCalls[0][0] != wantOuter || mock.boundsCalls[0][1] != wantInner {
+			t.Fatalf("active=%v: bounds = (%+v, %+v), want (%+v, %+v)", active, mock.boundsCalls[0][0], mock.boundsCalls[0][1], wantOuter, wantInner)
+		}
+	}
+}
+
+func TestWindow_A11yUpdateWindowBoundsHandlesTilingDecorationsAndEmpty(t *testing.T) {
+	mock := &mockWaylandA11yAdapter{}
+	state := &WaylandWindowState{
+		scale: 1.5,
+		bounds: gpui.NewBounds(
+			gpui.Point[gpui.Pixels]{},
+			gpui.NewSize(gpui.Px(400), gpui.Px(300)),
+		),
+		decorations:      gpui.WindowDecorationsClient,
+		clientInset:      gpui.Some(gpui.Px(10)),
+		tiling:           gpui.Tiling{Left: true, Top: true},
+		accesskitAdapter: mock,
+	}
+	w := &WaylandWindow{ptr: WaylandWindowStatePtr{state: state}}
+	w.A11yUpdateWindowBounds()
+
+	wantOuter := a11y.Rect{X0: 0, Y0: 0, X1: 600, Y1: 450}
+	wantInner := a11y.Rect{X0: 0, Y0: 0, X1: 585, Y1: 435}
+	if mock.boundsCalls[0][0] != wantOuter || mock.boundsCalls[0][1] != wantInner {
+		t.Fatalf("tiled bounds = (%+v, %+v), want (%+v, %+v)", mock.boundsCalls[0][0], mock.boundsCalls[0][1], wantOuter, wantInner)
+	}
+
+	state.decorations = gpui.WindowDecorationsServer
+	w.A11yUpdateWindowBounds()
+	if mock.boundsCalls[1][0] != wantOuter || mock.boundsCalls[1][1] != wantOuter {
+		t.Fatalf("server decoration bounds = (%+v, %+v), want (%+v, %+v)", mock.boundsCalls[1][0], mock.boundsCalls[1][1], wantOuter, wantOuter)
+	}
+
+	state.decorations = gpui.WindowDecorationsClient
+	state.tiling = gpui.Tiling{}
+	state.bounds.Size = gpui.Size[gpui.Pixels]{}
+	w.A11yUpdateWindowBounds()
+	if !mock.boundsCalls[2][1].IsEmpty() {
+		t.Fatalf("zero-size inner bounds should be empty, got %+v", mock.boundsCalls[2][1])
 	}
 }

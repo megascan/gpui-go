@@ -2016,6 +2016,7 @@ func (w *WaylandWindow) SetClientInset(inset gpui.Pixels) {
 		state.clientInset = gpui.Some(inset)
 		state.applyFixedSize()
 		updateWindow(state)
+		w.A11yUpdateWindowBounds()
 		w.ptr.requestRedraw()
 	}
 }
@@ -2062,7 +2063,12 @@ func (w *WaylandWindow) PlaySystemBell() {
 
 // A11yInit creates the window's accessibility adapter.
 func (w *WaylandWindow) A11yInit(callbacks gpui.A11yCallbacks) {
-	w.ptr.state.accesskitAdapter = newA11yAdapter(callbacks)
+	adapter := newA11yAdapter(callbacks)
+	w.ptr.state.accesskitAdapter = adapter
+	if adapter != nil {
+		adapter.UpdateWindowFocusState(w.IsActive())
+	}
+	w.A11yUpdateWindowBounds()
 }
 
 // A11yTreeUpdate sends treeUpdate to the adapter when a screen reader is active.
@@ -2072,8 +2078,33 @@ func (w *WaylandWindow) A11yTreeUpdate(treeUpdate a11y.TreeUpdate) {
 	}
 }
 
-// A11yUpdateWindowBounds does nothing: Wayland does not expose window positions.
-func (w *WaylandWindow) A11yUpdateWindowBounds() {}
+// A11yUpdateWindowBounds reports the zero-origin outer and inner window bounds to the adapter.
+func (w *WaylandWindow) A11yUpdateWindowBounds() {
+	state := w.ptr.state
+	adapter := state.accesskitAdapter
+	if adapter == nil {
+		return
+	}
+	scale := state.scale
+	outerSize := gpui.NewSize(max(state.bounds.Size.Width, 0), max(state.bounds.Size.Height, 0))
+	outerBounds := gpui.NewBounds(gpui.Point[gpui.Pixels]{}, outerSize)
+	innerBounds := insetByTiling(outerBounds, state.Inset(), state.tiling)
+	innerBounds.Size.Width = max(innerBounds.Size.Width, 0)
+	innerBounds.Size.Height = max(innerBounds.Size.Height, 0)
+	outer := a11y.Rect{
+		X0: 0,
+		Y0: 0,
+		X1: float64(float32(outerBounds.Size.Width) * scale),
+		Y1: float64(float32(outerBounds.Size.Height) * scale),
+	}
+	inner := a11y.Rect{
+		X0: float64(float32(innerBounds.Origin.X) * scale),
+		Y0: float64(float32(innerBounds.Origin.Y) * scale),
+		X1: float64(float32(innerBounds.Origin.X+innerBounds.Size.Width) * scale),
+		Y1: float64(float32(innerBounds.Origin.Y+innerBounds.Size.Height) * scale),
+	}
+	adapter.SetRootWindowBounds(outer, inner)
+}
 
 func addRoundedRect(area gpui.Bounds[int32], radii gpui.Corners[gpui.Pixels], addRectangle func(x, y, width, height int32)) {
 	if area.Size.Width <= 0 || area.Size.Height <= 0 {

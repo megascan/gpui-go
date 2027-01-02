@@ -13,6 +13,7 @@ import (
 
 	"github.com/godbus/dbus/v5"
 	"github.com/megascan/gpui-go/a11y"
+	"github.com/megascan/gpui-go/a11y/atspi"
 	"github.com/megascan/gpui-go/gpuiutil"
 )
 
@@ -515,6 +516,106 @@ func TestBus_AdapterOnPrivateBus(t *testing.T) {
 	adapter.state.mu.Unlock()
 	if kind != adapterStateInactive {
 		t.Fatalf("state after deactivation = %v", kind)
+	}
+}
+
+func TestBus_InitialFocusAndBoundsPropagateToAtspi(t *testing.T) {
+	adapter := &Adapter{
+		id: 99,
+		state: &adapterState{
+			kind:          adapterStatePending,
+			actionHandler: atspi.NewActionHandlerWrapper(&testAction{requests: make(chan a11y.ActionRequest, 1)}),
+		},
+	}
+	defer adapter.state.release()
+
+	adapter.UpdateWindowFocusState(true)
+	adapter.SetRootWindowBounds(
+		a11y.Rect{X0: 100, Y0: 50, X1: 900, Y1: 650},
+		a11y.Rect{X0: 110, Y0: 60, X1: 890, Y1: 640},
+	)
+
+	btn := a11y.NewNode(a11y.RoleButton)
+	btn.SetBounds(a11y.Rect{X0: 20, Y0: 30, X1: 120, Y1: 70})
+	rootNode := withChildren(a11y.RoleWindow, []a11y.NodeID{1})
+	adapter.UpdateIfActive(func() a11y.TreeUpdate {
+		return a11y.TreeUpdate{
+			Nodes: []a11y.NodeEntry{
+				{ID: 0, Node: rootNode},
+				{ID: 1, Node: btn},
+			},
+			Tree:   gpuiutil.Some(a11y.NewTree(0)),
+			TreeID: a11y.TreeIDRoot(),
+			Focus:  0,
+		}
+	})
+
+	adapter.state.mu.Lock()
+	impl := adapter.state.impl
+	adapter.state.mu.Unlock()
+	if impl == nil {
+		t.Fatal("expected active impl after UpdateIfActive")
+	}
+	if !impl.IsWindowFocused() {
+		t.Fatal("IsWindowFocused() = false, want true")
+	}
+
+	root := impl.PlatformNode(impl.RootID())
+	screenExtents, err := root.Extents(atspi.CoordTypeScreen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantScreen := atspi.Rect{X: 110, Y: 60, Width: 780, Height: 580}
+	if screenExtents != wantScreen {
+		t.Fatalf("root screen extents = %+v, want %+v", screenExtents, wantScreen)
+	}
+
+	windowExtents, err := root.Extents(atspi.CoordTypeWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWindow := atspi.Rect{X: 0, Y: 0, Width: 780, Height: 580}
+	if windowExtents != wantWindow {
+		t.Fatalf("root window extents = %+v, want %+v", windowExtents, wantWindow)
+	}
+
+	adapter.SetRootWindowBounds(
+		a11y.Rect{X0: 300, Y0: 200, X1: 1100, Y1: 800},
+		a11y.Rect{X0: 310, Y0: 210, X1: 1090, Y1: 790},
+	)
+	movedExtents, err := root.Extents(atspi.CoordTypeScreen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMoved := atspi.Rect{X: 310, Y: 210, Width: 780, Height: 580}
+	if movedExtents != wantMoved {
+		t.Fatalf("moved screen extents = %+v, want %+v", movedExtents, wantMoved)
+	}
+	containsOld, err := root.Contains(150, 100, atspi.CoordTypeScreen)
+	if err != nil || containsOld {
+		t.Fatalf("Contains(old) = %v, %v; want false", containsOld, err)
+	}
+	containsNew, err := root.Contains(350, 260, atspi.CoordTypeScreen)
+	if err != nil || !containsNew {
+		t.Fatalf("Contains(new) = %v, %v; want true", containsNew, err)
+	}
+	hitID, ok, err := root.AccessibleAtPoint(350, 260, atspi.CoordTypeScreen)
+	hitLocal, _ := hitID.ToU128()
+	if err != nil || !ok || hitLocal != 1 {
+		t.Fatalf("AccessibleAtPoint(new) = %v, %v, %v; want button id 1", hitID, ok, err)
+	}
+
+	adapter.SetRootWindowBounds(
+		a11y.Rect{X0: 0, Y0: 0, X1: 800, Y1: 600},
+		a11y.Rect{X0: 0, Y0: 0, X1: 800, Y1: 600},
+	)
+	waylandExtents, err := root.Extents(atspi.CoordTypeWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWayland := atspi.Rect{X: 0, Y: 0, Width: 800, Height: 600}
+	if waylandExtents != wantWayland {
+		t.Fatalf("wayland window extents = %+v, want %+v", waylandExtents, wantWayland)
 	}
 }
 
