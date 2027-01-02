@@ -725,18 +725,48 @@ func texelCopyTexture(tex *texture, t gpu.TexelCopyTextureInfo) *wgpu.TexelCopyT
 }
 
 func (q *queue) Submit(commands ...gpu.CommandBuffer) gpu.SubmissionIndex {
+	if q.raw == nil {
+		q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "Queue is invalid"})
+		return 0
+	}
 	raw := make([]*wgpu.CommandBuffer, 0, len(commands))
+	cbs := make([]*commandBuffer, 0, len(commands))
+	seen := make(map[*commandBuffer]struct{}, len(commands))
 	for _, c := range commands {
 		cb, _ := c.(*commandBuffer)
-		if cb == nil || cb.raw == nil {
+		if cb == nil {
 			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer is invalid"})
 			return 0
 		}
+		if cb.released {
+			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer has been released"})
+			return 0
+		}
+		if cb.submitted {
+			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer has already been submitted"})
+			return 0
+		}
+		if cb.raw == nil {
+			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer is invalid"})
+			return 0
+		}
+		if cb.device != nil && cb.device != q.device {
+			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer belongs to a different device"})
+			return 0
+		}
+		if _, dup := seen[cb]; dup {
+			q.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandBuffer is duplicated in submit"})
+			return 0
+		}
+		seen[cb] = struct{}{}
 		raw = append(raw, cb.raw)
+		cbs = append(cbs, cb)
 	}
 	index := q.raw.Submit(raw...)
-	for _, cb := range raw {
-		cb.Release()
+	for _, cb := range cbs {
+		cb.raw.Release()
+		cb.raw = nil
+		cb.submitted = true
 	}
 	return gpu.SubmissionIndex(index)
 }
@@ -752,7 +782,7 @@ type surface struct {
 
 func (s *surface) GetCapabilities(a gpu.Adapter) gpu.SurfaceCapabilities {
 	ad, _ := a.(*adapter)
-	if ad == nil {
+	if ad == nil || s.raw == nil {
 		return gpu.SurfaceCapabilities{}
 	}
 	caps := s.raw.GetCapabilities(ad.raw)
@@ -778,6 +808,10 @@ func (s *surface) Configure(dev gpu.Device, config *gpu.SurfaceConfiguration) {
 		d.reportErr(err)
 		return
 	}
+	if s.raw == nil {
+		d.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "Surface is invalid"})
+		return
+	}
 	s.device = d
 	viewFormats := make([]wgpu.TextureFormat, len(config.ViewFormats))
 	for i, f := range config.ViewFormats {
@@ -795,8 +829,33 @@ func (s *surface) Configure(dev gpu.Device, config *gpu.SurfaceConfiguration) {
 	})
 }
 
+const knownTextureUsages = gpu.TextureUsagesCopySrc |
+	gpu.TextureUsagesCopyDst |
+	gpu.TextureUsagesTextureBinding |
+	gpu.TextureUsagesStorageBinding |
+	gpu.TextureUsagesRenderAttachment |
+	gpu.TextureUsagesTransientAttachment
+
 func validateSurfaceConfiguration(config *gpu.SurfaceConfiguration, caps gpu.SurfaceCapabilities, maxTextureDimension2D uint32) error {
+	if config == nil {
+		return errors.New("SurfaceConfiguration is nil")
+	}
+	if config.Usage == 0 {
+		return errors.New("Surface usage must not be empty")
+	}
+	if config.Usage&gpu.TextureUsagesTransientAttachment != 0 && !SupportsTransientAttachment {
+		return errors.New("TRANSIENT_ATTACHMENT is not supported by wgpu-native v29")
+	}
+	if config.Usage&^knownTextureUsages != 0 {
+		return fmt.Errorf("Requested usage %s contains unsupported usage flags", config.Usage)
+	}
+	if !caps.Usages.Contains(config.Usage) {
+		return fmt.Errorf("Requested usage %s is not in the list of supported usages: %s", config.Usage, caps.Usages)
+	}
 	for _, format := range config.ViewFormats {
+		if format == gpu.TextureFormatUndefined {
+			return errors.New("View format must not be Undefined")
+		}
 		if format == config.Format {
 			continue
 		}
@@ -1038,11 +1097,18 @@ func (p *renderPipeline) Release() {
 	}
 }
 
-type commandBuffer struct{ raw *wgpu.CommandBuffer }
+type commandBuffer struct {
+	device    *device
+	raw       *wgpu.CommandBuffer
+	released  bool
+	submitted bool
+}
 
 func (c *commandBuffer) Release() {
+	c.released = true
 	if c.raw != nil {
 		c.raw.Release()
+		c.raw = nil
 	}
 }
 
@@ -1118,11 +1184,11 @@ func (e *commandEncoder) CopyTextureToBuffer(source gpu.TexelCopyTextureInfo, de
 func (e *commandEncoder) Finish() gpu.CommandBuffer {
 	if e.raw == nil {
 		e.device.report(&gpu.Error{Filter: gpu.ErrorFilterValidation, Message: "CommandEncoder is invalid"})
-		return &commandBuffer{}
+		return &commandBuffer{device: e.device}
 	}
 	raw, err := e.raw.TryFinish(nil)
 	e.device.reportErr(err)
-	return &commandBuffer{raw: raw}
+	return &commandBuffer{device: e.device, raw: raw}
 }
 
 func (e *commandEncoder) Release() {
