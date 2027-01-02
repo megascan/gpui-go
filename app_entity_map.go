@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1067,9 +1068,50 @@ func formatLeakBacktrace(pcs []uintptr) string {
 func writeLeakFrame(out *strings.Builder, frame runtime.Frame, cwd string, cwdErr error) {
 	file := frame.File
 	if cwdErr == nil {
-		if rel, err := filepath.Rel(cwd, file); err == nil && !strings.HasPrefix(rel, "..") {
-			file = rel
-		}
+		file = relativeLeakFile(cwd, file)
 	}
 	fmt.Fprintf(out, "  %s\n      at %s:%d\n", frame.Function, file, frame.Line)
+}
+
+func relativeLeakFile(cwd, file string) string {
+	if rel, err := filepath.Rel(cwd, file); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	normCwd, cwdDrive := stripWindowsDrive(strings.ReplaceAll(cwd, `\`, "/"))
+	normFile, fileDrive := stripWindowsDrive(strings.ReplaceAll(file, `\`, "/"))
+	if !strings.HasPrefix(normCwd, "/") || !strings.HasPrefix(normFile, "/") {
+		return file
+	}
+	if cwdDrive != 0 && fileDrive != 0 && !equalASCIIFoldByte(cwdDrive, fileDrive) {
+		return file
+	}
+	normCwd = path.Clean(normCwd)
+	normFile = path.Clean(normFile)
+	if normCwd == "/" {
+		return filepath.FromSlash(strings.TrimPrefix(normFile, "/"))
+	}
+	if strings.HasPrefix(normFile, normCwd+"/") {
+		return filepath.FromSlash(normFile[len(normCwd)+1:])
+	}
+	if (cwdDrive != 0 || fileDrive != 0) && len(normFile) > len(normCwd) && normFile[len(normCwd)] == '/' && strings.EqualFold(normFile[:len(normCwd)], normCwd) {
+		return filepath.FromSlash(normFile[len(normCwd)+1:])
+	}
+	return file
+}
+
+func stripWindowsDrive(p string) (string, byte) {
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) {
+		return p[2:], p[0]
+	}
+	return p, 0
+}
+
+func equalASCIIFoldByte(a, b byte) bool {
+	if a >= 'A' && a <= 'Z' {
+		a += 'a' - 'A'
+	}
+	if b >= 'A' && b <= 'Z' {
+		b += 'a' - 'A'
+	}
+	return a == b
 }
