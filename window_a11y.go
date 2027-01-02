@@ -34,6 +34,7 @@ type windowA11y struct {
 	nodes                a11yNodeBuilder
 	focusIDs             map[a11y.NodeID]FocusID
 	nodeBounds           map[a11y.NodeID]Bounds[Pixels]
+	scrollTargets        map[a11y.NodeID]focusTarget
 	nodeExpanded         map[a11y.NodeID]bool
 	actionListeners      map[a11y.NodeID][]a11yActionEntry
 	windowTitle          Option[SharedString]
@@ -50,6 +51,7 @@ func newWindowA11y(activeFlag *atomic.Bool, forceDisabled bool, windowTitle Opti
 		nodes:           newA11yNodeBuilder(),
 		focusIDs:        make(map[a11y.NodeID]FocusID),
 		nodeBounds:      make(map[a11y.NodeID]Bounds[Pixels]),
+		scrollTargets:   make(map[a11y.NodeID]focusTarget),
 		nodeExpanded:    make(map[a11y.NodeID]bool),
 		actionListeners: make(map[a11y.NodeID][]a11yActionEntry),
 		windowTitle:     windowTitle,
@@ -117,6 +119,7 @@ func (a *windowA11y) setActiveDescendant(nodeID a11y.NodeID) {
 func (a *windowA11y) beginFrame() {
 	clear(a.focusIDs)
 	clear(a.nodeBounds)
+	clear(a.scrollTargets)
 	clear(a.nodeExpanded)
 	clear(a.actionListeners)
 	a.activeElement = activeA11yElement{}

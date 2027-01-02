@@ -654,10 +654,12 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 										trapID = window.nextFrame.tabStops.trapCount()
 									}
 									window.WithFocusTrap(focusTrap, func(window *Window) struct{} {
+										var clickListeners []clickListener
 										if ex != nil {
 											if focusHandle, ok := ex.trackedFocusHandle.Get(); ok && !window.IsInert() && !window.IsPresentationOnly() {
 												window.nextFrame.tabStops.insert(&focusHandle)
 											}
+											clickListeners = ex.clickListeners
 										}
 										if hitbox != nil {
 											if gpuiutil.DebugAssertions {
@@ -692,13 +694,28 @@ func (i *Interactivity) paintWithStyle(globalID *GlobalElementID, inspectorID *I
 
 										if ex != nil && window.a11y.isActive() && !window.IsInert() && !window.IsPresentationOnly() {
 											if globalID != nil {
+												nodeID := globalID.accesskitNodeID()
+												hasExplicitClick := false
 												if len(ex.a11yActionListeners) != 0 {
-													nodeID := globalID.accesskitNodeID()
 													listeners := ex.a11yActionListeners
 													ex.a11yActionListeners = nil
 													for _, entry := range listeners {
+														if entry.action == a11y.ActionClick {
+															hasExplicitClick = true
+														}
 														window.OnA11yAction(nodeID, entry.action, entry.listener)
 													}
+												}
+												if len(clickListeners) != 0 && !hasExplicitClick {
+													window.OnA11yAction(nodeID, a11y.ActionClick, func(_ a11y.ActionData, window *Window, cx *App) {
+														event := ClickEventKeyboard(KeyboardClickEvent{
+															Button: KeyboardButtonEnter,
+															Bounds: bounds,
+														})
+														for _, listener := range clickListeners {
+															listener(&event, window, cx)
+														}
+													})
 												}
 											}
 										}

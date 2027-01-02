@@ -3,6 +3,7 @@ package gpui
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -431,12 +432,21 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 					}
 					node.SetBounds(a11yRectFromBounds(effectiveBounds, scale))
 					withA11y.WriteA11yInfo(&node)
+					if len(window.revealScrollers) != 0 {
+						node.AddAction(a11y.ActionScrollIntoView)
+					}
 					window.a11y.nodeBounds[nodeID] = effectiveBounds
 					if expanded, ok := node.IsExpanded(); ok {
 						window.a11y.nodeExpanded[nodeID] = expanded
 					}
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
 					if pushedA11yNode {
+						if len(window.revealScrollers) != 0 {
+							window.a11y.scrollTargets[nodeID] = focusTarget{
+								bounds:    bounds,
+								scrollers: slices.Clone(window.revealScrollers),
+							}
+						}
 						window.a11y.activeElement = activeA11yElement{
 							hasNode:      true,
 							nodeID:       nodeID,

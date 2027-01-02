@@ -1714,12 +1714,24 @@ func (w *Window) handleA11yAction(request a11y.ActionRequest, cx *App) {
 	case a11y.ActionFocus:
 		if focusID, ok := w.a11y.focusIDs[request.TargetNode]; ok {
 			if handle, ok := focusHandleForID(focusID, cx.focusHandles); ok {
+				if w.lastInputModality != inputModalityKeyboard {
+					w.lastInputModality = inputModalityKeyboard
+					w.Refresh()
+				}
 				w.Focus(handle, cx)
 				handle.Release()
 			}
 		}
 	case a11y.ActionBlur:
 		w.Blur(cx)
+	case a11y.ActionScrollIntoView:
+		if target, ok := w.a11y.scrollTargets[request.TargetNode]; ok {
+			target.reveal()
+			w.Refresh()
+		} else if focusID, ok := w.a11y.focusIDs[request.TargetNode]; ok {
+			w.scrollIntoView(focusID)
+			w.Refresh()
+		}
 	default:
 		slog.Debug(fmt.Sprintf("Unhandled a11y action: %v on %v", request.Action, request.TargetNode))
 	}
@@ -1727,6 +1739,7 @@ func (w *Window) handleA11yAction(request a11y.ActionRequest, cx *App) {
 
 func (w *Window) synthesizeA11yClick(targetNode a11y.NodeID, cx *App) {
 	if bounds, ok := w.a11y.nodeBounds[targetNode]; ok {
+		oldModality := w.lastInputModality
 		center := bounds.Center()
 		mouseDown := MouseDownEvent{
 			Button:     MouseButtonLeft,
@@ -1743,6 +1756,10 @@ func (w *Window) synthesizeA11yClick(targetNode a11y.NodeID, cx *App) {
 		}
 		w.DispatchEvent(mouseDown, cx)
 		w.DispatchEvent(mouseUp, cx)
+		if w.lastInputModality != oldModality {
+			w.lastInputModality = oldModality
+			w.Refresh()
+		}
 	}
 }
 
