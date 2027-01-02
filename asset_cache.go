@@ -39,7 +39,14 @@ func newObservedCachedLoad[T any](future func(s *scheduler.Scope) T, cx *App, on
 	task := cx.BackgroundExecutor().Spawn(func(s *scheduler.Scope) (T, error) {
 		return future(s), nil
 	})
-	fg := cx.Spawn(func(cx *AsyncApp) (struct{}, error) {
+	load := &cachedLoad[T]{state: state, background: task}
+	load.task = cx.Spawn(func(cx *AsyncApp) (struct{}, error) {
+		defer func() {
+			if load.task != nil {
+				load.task.Detach()
+				load.task = nil
+			}
+		}()
 		result, err := task.Await(cx)
 		if state.evicted {
 			return struct{}{}, nil
@@ -64,7 +71,7 @@ func newObservedCachedLoad[T any](future func(s *scheduler.Scope) T, cx *App, on
 		})
 		return struct{}{}, nil
 	})
-	return &cachedLoad[T]{state: state, task: fg, background: task}
+	return load
 }
 
 var errorType = reflect.TypeFor[error]()
@@ -101,9 +108,15 @@ func (l *cachedLoad[T]) useBy(view EntityID) (T, bool) {
 
 func (l *cachedLoad[T]) release() {
 	l.state.evicted = true
-	l.task.Cancel()
+	if l.task != nil {
+		task := l.task
+		l.task = nil
+		task.Cancel()
+	}
 	if l.background != nil {
-		l.background.Cancel()
+		bg := l.background
+		l.background = nil
+		bg.Cancel()
 	}
 }
 

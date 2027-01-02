@@ -530,7 +530,7 @@ func (b *a11yNodeBuilder) finalize() a11y.TreeUpdate {
 	return repairTreeUpdate(update, b.seenIDs)
 }
 
-func resolveAuthorIDs(ids []SharedString, authorMap map[string]a11y.NodeID) []a11y.NodeID {
+func resolveAuthorIDs(selfID a11y.NodeID, ids []SharedString, authorMap map[string]a11y.NodeID) []a11y.NodeID {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -540,7 +540,7 @@ func resolveAuthorIDs(ids []SharedString, authorMap map[string]a11y.NodeID) []a1
 			continue
 		}
 		targetID, ok := authorMap[string(authorID)]
-		if !ok || slices.Contains(resolved, targetID) {
+		if !ok || targetID == selfID || slices.Contains(resolved, targetID) {
 			continue
 		}
 		resolved = append(resolved, targetID)
@@ -580,20 +580,20 @@ func (b *a11yNodeBuilder) resolveRelations() {
 				continue
 			}
 			node := &b.allNodes[idx].Node
-			if ids := resolveAuthorIDs(rel.describedBy, authorIDToNodeID); len(ids) > 0 {
+			if ids := resolveAuthorIDs(rel.nodeID, rel.describedBy, authorIDToNodeID); len(ids) > 0 {
 				node.SetDescribedBy(ids)
 			}
-			if ids := resolveAuthorIDs(rel.labelledBy, authorIDToNodeID); len(ids) > 0 {
+			if ids := resolveAuthorIDs(rel.nodeID, rel.labelledBy, authorIDToNodeID); len(ids) > 0 {
 				node.SetLabelledBy(ids)
 			}
-			if ids := resolveAuthorIDs(rel.controls, authorIDToNodeID); len(ids) > 0 {
+			if ids := resolveAuthorIDs(rel.nodeID, rel.controls, authorIDToNodeID); len(ids) > 0 {
 				node.SetControls(ids)
 			}
-			if ids := resolveAuthorIDs(rel.owns, authorIDToNodeID); len(ids) > 0 {
+			if ids := resolveAuthorIDs(rel.nodeID, rel.owns, authorIDToNodeID); len(ids) > 0 {
 				node.SetOwns(ids)
 			}
 			if authorID, ok := rel.errorMessage.Get(); ok && authorID != "" {
-				if targetID, ok := authorIDToNodeID[string(authorID)]; ok {
+				if targetID, ok := authorIDToNodeID[string(authorID)]; ok && targetID != rel.nodeID {
 					node.SetErrorMessage(targetID)
 				}
 			}
@@ -644,7 +644,6 @@ func filterValidNodeIDs(ids []a11y.NodeID, contains func(a11y.NodeID) bool) ([]a
 	}
 	return valid, true
 }
-
 func repairTreeUpdate(update a11y.TreeUpdate, nodeIDs map[a11y.NodeID]struct{}) a11y.TreeUpdate {
 	if nodeIDs == nil {
 		nodeIDs = make(map[a11y.NodeID]struct{}, len(update.Nodes))

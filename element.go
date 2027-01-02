@@ -402,7 +402,7 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 		prevA11yElement = window.a11y.activeElement
 		window.a11y.activeElement = activeA11yElement{}
 	}
-	if a11yActive && !window.IsPresentationOnly() {
+	if a11yActive && !window.IsInert() && !window.IsPresentationOnly() {
 		if globalID != nil {
 			if withA11y, ok := any(d.Element).(ElementA11y); ok {
 				if role, ok := withA11y.A11yRole(); ok {

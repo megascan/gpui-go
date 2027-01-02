@@ -1,11 +1,58 @@
 package ui
 
 import (
+	"math"
 	"testing"
 
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/a11y"
 )
+
+func srgbToLinear(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func relativeLuminance(c gpui.Rgba) float64 {
+	return 0.2126*srgbToLinear(float64(c.R)) +
+		0.7152*srgbToLinear(float64(c.G)) +
+		0.0722*srgbToLinear(float64(c.B))
+}
+
+func wcagContrast(fg, bg gpui.Rgba) float64 {
+	if fg.A < 1 {
+		fg = bg.Blend(fg)
+	}
+	l1 := relativeLuminance(fg)
+	l2 := relativeLuminance(bg)
+	if l1 < l2 {
+		l1, l2 = l2, l1
+	}
+	return (l1 + 0.05) / (l2 + 0.05)
+}
+
+func divSolidBg(t *testing.T, el gpui.IntoElement) gpui.Rgba {
+	t.Helper()
+	div, ok := el.(*gpui.Div)
+	if !ok {
+		t.Fatalf("expected *gpui.Div, got %T", el)
+	}
+	fill, ok := div.Style().Background.Get()
+	if !ok {
+		t.Fatal("div has no background fill")
+	}
+	bg, ok := fill.Color()
+	if !ok {
+		t.Fatal("background fill has no color")
+	}
+	hsla, ok := bg.AsSolid()
+	if !ok {
+		t.Fatal("background is not a solid color")
+	}
+	return hsla.ToRgb()
+}
 
 func simulateKeyPress(cx *gpui.VisualTestContext, key string) {
 	ks := gpui.Keystroke{Key: key}
