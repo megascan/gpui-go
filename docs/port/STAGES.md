@@ -112,6 +112,7 @@ cd /home/strange/Projects/gpui-go-wt/port && GOOS=js GOARCH=wasm go build -o /de
 cd /home/strange/Projects/gpui-go-wt/port && env -i PATH="$PATH" HOME="$HOME" GOCACHE="$(go env GOCACHE)" GOPATH="$(go env GOPATH)" GOMODCACHE="$(go env GOMODCACHE)" GOFLAGS="$GOFLAGS" GOOS=js GOARCH=wasm go test -exec "$(go env GOROOT)/lib/wasm/go_js_wasm_exec" ./platform/web/... ./render/wgpu/internal/gpu/webgl2/...
 cd /home/strange/Projects/gpui-go-wt/port && go build -o /dev/null ./examples/...
 cd /home/strange/Projects/gpui-go-wt/port && go run ./internal/cmd/paritycheck -all-done -rescan -lint
+cd /home/strange/Projects/gpui-go-wt/port && sh docs/port/security-check.sh
 cd /home/strange/Projects/gpui-go-wt/port && test ! -e stubs.go && test ! -e DOCS
 cd /home/strange/Projects/gpui-go-wt/port && gh pr checks feat/port
 ```

@@ -532,6 +532,7 @@ final)
   ( go build -o /dev/null ./examples/... ) || exit 1
   ( go run ./internal/cmd/paritycheck -all-done -rescan -lint ) || exit 1
   ( go run ./internal/cmd/wgpuverify -mode offline ) || exit 1
+  ( sh docs/port/security-check.sh ) || exit 1
   ( test ! -e stubs.go && test ! -e DOCS ) || exit 1
   ( gh pr checks feat/port ) || exit 1
   ;;
