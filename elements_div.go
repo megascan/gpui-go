@@ -531,6 +531,11 @@ func (i *Interactivity) AriaReadOnly(readOnly bool) {
 	i.aria.readOnly = Some(readOnly)
 }
 
+// HasAriaDescription reports whether an accessible description has been set.
+func (i *Interactivity) HasAriaDescription() bool {
+	return i.aria.description.IsSome()
+}
+
 // AriaDescribedBy sets the author accessibility ids of elements that describe this element.
 func (i *Interactivity) AriaDescribedBy(ids ...SharedString) {
 	i.aria.describedBy = slices.Clone(ids)
