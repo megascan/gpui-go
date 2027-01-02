@@ -73,7 +73,23 @@ type imeMirror struct {
 	selectionImportRejected bool
 }
 
-func newImeMirror(document js.Value, body js.Value, touchInput bool) (*imeMirror, error) {
+func insertMirrorElement(canvas, body, element js.Value) error {
+	if !jsIsNullish(canvas) {
+		if parent := jsGet(canvas, "parentNode"); !jsIsNullish(parent) {
+			nextSibling := jsGet(canvas, "nextSibling")
+			if _, err := jsCall(parent, "insertBefore", element, nextSibling); err != nil {
+				return fmt.Errorf("Failed to insert input adjacent to canvas: %s", jsErrorDebug(err))
+			}
+			return nil
+		}
+	}
+	if _, err := jsCall(body, "appendChild", element); err != nil {
+		return fmt.Errorf("Failed to append input to body: %s", jsErrorDebug(err))
+	}
+	return nil
+}
+
+func newImeMirror(document js.Value, canvas js.Value, body js.Value, touchInput bool) (*imeMirror, error) {
 	element, err := jsCall(document, "createElement", "textarea")
 	if err != nil {
 		return nil, fmt.Errorf("Failed to create textarea element: %s", jsErrorDebug(err))
@@ -81,6 +97,8 @@ func newImeMirror(document js.Value, body js.Value, touchInput bool) (*imeMirror
 	if !jsInstanceOf(element, "HTMLTextAreaElement") {
 		return nil, fmt.Errorf("Created element is not a textarea: %s", jsDebug(element))
 	}
+	element.Set("tabIndex", -1)
+	_, _ = jsCall(element, "setAttribute", "aria-hidden", "true")
 	style := jsGet(element, "style")
 	for _, pv := range [...][2]string{
 		{"position", "fixed"},
@@ -93,10 +111,9 @@ func newImeMirror(document js.Value, body js.Value, touchInput bool) (*imeMirror
 	} {
 		_, _ = jsCall(style, "setProperty", pv[0], pv[1])
 	}
-	if _, err := jsCall(body, "appendChild", element); err != nil {
-		return nil, fmt.Errorf("Failed to append input to body: %s", jsErrorDebug(err))
+	if err := insertMirrorElement(canvas, body, element); err != nil {
+		return nil, err
 	}
-	focusMirrorElement(element)
 	if touchInput {
 		if _, err := jsCall(element, "setAttribute", "inputmode", "none"); err != nil {
 			return nil, fmt.Errorf("Failed to configure input mode: %s", jsErrorDebug(err))
@@ -198,6 +215,22 @@ func (m *imeMirror) virtualKeyboardEnabled() bool {
 
 func (m *imeMirror) setReadOnly(readOnly bool) {
 	_ = jsTry(func() { m.element.Set("readOnly", readOnly) })
+}
+
+func (m *imeMirror) setAriaHidden(hidden bool) {
+	if hidden {
+		_, _ = jsCall(m.element, "setAttribute", "aria-hidden", "true")
+	} else {
+		_, _ = jsCall(m.element, "removeAttribute", "aria-hidden")
+	}
+}
+
+func (m *imeMirror) setAriaLabel(label string) {
+	if label == "" {
+		_, _ = jsCall(m.element, "removeAttribute", "aria-label")
+	} else {
+		_, _ = jsCall(m.element, "setAttribute", "aria-label", label)
+	}
 }
 
 func (m *imeMirror) setVirtualKeyboardEnabled(enabled bool) {

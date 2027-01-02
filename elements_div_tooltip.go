@@ -74,9 +74,10 @@ type TooltipAnchor struct {
 
 // TooltipOptions sets how the element's tooltip opens, closes and is placed (D-TOOLTIPOPTS).
 func (i *Interactivity) TooltipOptions(options TooltipOptions) {
-	i.tooltipOptions = options
+	ex := i.ensureExtra()
+	ex.tooltipOptions = options
 	if delay, ok := options.ShowDelay.Get(); ok {
-		i.tooltipShowDelay = Some(delay)
+		ex.tooltipShowDelay = Some(delay)
 	}
 }
 
