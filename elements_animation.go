@@ -181,9 +181,57 @@ func extendAnimated[E any](element *Option[E], elements []AnyElement) {
 	parent.Extend(elements)
 }
 
+func appendChildAnimated[E any](element *Option[E], child AnyElement) {
+	inner := element.AsMut()
+	if inner == nil {
+		return
+	}
+	if appender, ok := any(*inner).(parentChildAppender); ok {
+		appender.appendChild(child)
+		return
+	}
+	parent, ok := any(*inner).(ParentElement)
+	if !ok {
+		panic(fmt.Sprintf("gpui: %T does not implement ParentElement", *inner))
+	}
+	parent.Extend([]AnyElement{child})
+}
+
+func appendChildrenAnimated[E any](element *Option[E], children []IntoElement) {
+	inner := element.AsMut()
+	if inner == nil {
+		return
+	}
+	if appender, ok := any(*inner).(parentChildAppender); ok {
+		appender.appendChildren(children)
+		return
+	}
+	parent, ok := any(*inner).(ParentElement)
+	if !ok {
+		panic(fmt.Sprintf("gpui: %T does not implement ParentElement", *inner))
+	}
+	if len(children) == 0 {
+		parent.Extend(nil)
+		return
+	}
+	elements := make([]AnyElement, 0, len(children))
+	for _, child := range children {
+		elements = append(elements, child.IntoAnyElement())
+	}
+	parent.Extend(elements)
+}
+
 // Extend adds child elements to the animated element, which must implement ParentElement.
 func (s *SpringAnimationElement[E]) Extend(elements []AnyElement) {
 	extendAnimated(&s.element, elements)
+}
+
+func (s *SpringAnimationElement[E]) appendChild(element AnyElement) {
+	appendChildAnimated(&s.element, element)
+}
+
+func (s *SpringAnimationElement[E]) appendChildren(children []IntoElement) {
+	appendChildrenAnimated(&s.element, children)
 }
 
 // MapElement applies f to the element being animated.
@@ -197,6 +245,14 @@ func (s *SpringAnimationElement[E]) MapElement(f func(element E) E) *SpringAnima
 // Extend adds child elements to the animated element, which must implement ParentElement.
 func (a *AnimationElement[E]) Extend(elements []AnyElement) {
 	extendAnimated(&a.element, elements)
+}
+
+func (a *AnimationElement[E]) appendChild(element AnyElement) {
+	appendChildAnimated(&a.element, element)
+}
+
+func (a *AnimationElement[E]) appendChildren(children []IntoElement) {
+	appendChildrenAnimated(&a.element, children)
 }
 
 // MapElement applies f to the element being animated.

@@ -1,10 +1,71 @@
 package textinput
 
 import (
+	"sort"
 	"strings"
 
 	"github.com/megascan/gpui-go"
 )
+
+type multilineLayoutKey struct {
+	renderText   string
+	fontID       gpui.FontID
+	fontSize     gpui.Pixels
+	lineHeight   gpui.Pixels
+	color        gpui.Hsla
+	hasWrapWidth bool
+	wrapWidth    gpui.Pixels
+	scaleFactor  float32
+	hasMarked    bool
+	markedStart  int
+	markedEnd    int
+}
+
+type multilineLayoutCache struct {
+	valid              bool
+	key                multilineLayoutKey
+	wrappedLines       []gpui.WrappedLine
+	visLines           []visualLine
+	paraY              []gpui.Pixels
+	contentW           gpui.Pixels
+	contentH           gpui.Pixels
+	shapeCount         int
+	buildVisCount      int
+	lastPaintedFirst   int
+	lastPaintedEnd     int
+	lastSelectionCount int
+}
+
+func (c *multilineLayoutCache) getOrBuild(key multilineLayoutKey, font gpui.Font, window *gpui.Window) ([]gpui.WrappedLine, []visualLine, []gpui.Pixels, gpui.Pixels, gpui.Pixels) {
+	if c.valid && c.key == key {
+		return c.wrappedLines, c.visLines, c.paraY, c.contentW, c.contentH
+	}
+	var runs []gpui.TextRun
+	if key.renderText != "" {
+		run := gpui.TextRun{Len: len(key.renderText), Font: font, Color: key.color}
+		if key.hasMarked {
+			runs = markedRuns(len(key.renderText), key.markedStart, key.markedEnd, run)
+		} else {
+			runs = []gpui.TextRun{run}
+		}
+	}
+	wrapWidth := gpui.None[gpui.Pixels]()
+	if key.hasWrapWidth {
+		wrapWidth = gpui.Some(key.wrapWidth)
+	}
+	c.shapeCount++
+	wrapped, _ := window.TextSystem().ShapeText(gpui.SharedString(key.renderText), key.fontSize, runs, wrapWidth, gpui.None[int]())
+	c.buildVisCount++
+	visLines, paraY, contentW, contentH := buildVisualLines(wrapped, key.lineHeight)
+	c.valid = true
+	c.key = key
+	c.wrappedLines = wrapped
+	c.visLines = visLines
+	c.paraY = paraY
+	c.contentW = contentW
+	c.contentH = contentH
+	return wrapped, visLines, paraY, contentW, contentH
+}
 
 type visualLine struct {
 	paraIdx    int
@@ -19,24 +80,26 @@ type visualLine struct {
 }
 
 type frameSnapshot struct {
-	ok           bool
-	multiline    bool
-	rawText      string
-	displayText  string
-	dmap         displayMap
-	line         gpui.ShapedLine
-	wrappedLines []gpui.WrappedLine
-	visLines     []visualLine
-	lineHeight   gpui.Pixels
-	bounds       gpui.Bounds[gpui.Pixels]
-	scroll       gpui.Pixels
-	scrollY      gpui.Pixels
-	contentW     gpui.Pixels
-	contentH     gpui.Pixels
-	scaleFactor  float32
-	anchor       int
-	head         int
-	a11yRuns     []a11yRunEntry
+	ok             bool
+	multiline      bool
+	rawText        string
+	displayText    string
+	dmap           displayMap
+	line           gpui.ShapedLine
+	wrappedLines   []gpui.WrappedLine
+	visLines       []visualLine
+	paraY          []gpui.Pixels
+	multilineCache *multilineLayoutCache
+	lineHeight     gpui.Pixels
+	bounds         gpui.Bounds[gpui.Pixels]
+	scroll         gpui.Pixels
+	scrollY        gpui.Pixels
+	contentW       gpui.Pixels
+	contentH       gpui.Pixels
+	scaleFactor    float32
+	anchor         int
+	head           int
+	a11yRuns       []a11yRunEntry
 }
 
 type textElement struct {
@@ -61,28 +124,50 @@ func (*textElement) SourceLocation() *gpui.SourceLocation { return nil }
 
 func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorElementID, window *gpui.Window, cx *gpui.App) (gpui.LayoutID, struct{}) {
 	type layoutInfo struct {
-		multiline   bool
-		noSoftWrap  bool
-		mask        rune
-		rawText     string
-		displayText string
-		placeholder string
-		caretW      gpui.Pixels
+		multiline        bool
+		noSoftWrap       bool
+		mask             rune
+		rawText          string
+		displayText      string
+		placeholder      string
+		caretW           gpui.Pixels
+		textColor        gpui.Option[gpui.Hsla]
+		placeholderColor gpui.Option[gpui.Hsla]
+		hasMarked        bool
+		markedStart      int
+		markedEnd        int
+		cache            *multilineLayoutCache
 	}
 	info, err := e.input.ReadWith(cx, func(t *TextInput, _ *gpui.App) layoutInfo {
 		raw := t.model.Text()
 		disp := ""
-		if t.multiline && raw != "" && t.mask != 0 {
-			disp, _ = t.cachedDisplay(raw)
+		var dmap displayMap
+		if t.multiline && raw != "" {
+			disp, dmap = t.cachedDisplay(raw)
+		}
+		hasMarked := false
+		markedStart, markedEnd := 0, 0
+		if t.multiline && raw != "" {
+			if s, end, ok := t.model.Marked(); ok {
+				hasMarked = true
+				markedStart = dmap.rawToDisplay(s)
+				markedEnd = dmap.rawToDisplay(end)
+			}
 		}
 		return layoutInfo{
-			multiline:   t.multiline,
-			noSoftWrap:  t.noSoftWrap,
-			mask:        t.mask,
-			rawText:     raw,
-			displayText: disp,
-			placeholder: t.placeholder,
-			caretW:      t.caretWidth(),
+			multiline:        t.multiline,
+			noSoftWrap:       t.noSoftWrap,
+			mask:             t.mask,
+			rawText:          raw,
+			displayText:      disp,
+			placeholder:      t.placeholder,
+			caretW:           t.caretWidth(),
+			textColor:        t.style.TextColor,
+			placeholderColor: t.style.PlaceholderColor,
+			hasMarked:        hasMarked,
+			markedStart:      markedStart,
+			markedEnd:        markedEnd,
+			cache:            t.multilineCache,
 		}
 	})
 	style := gpui.DefaultStyle()
@@ -97,12 +182,31 @@ func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorEl
 	textStyle := window.TextStyle()
 	fontSize := textStyle.FontSize.ToPixels(window.RemSize())
 	font := textStyle.Font()
+	fontID := window.TextSystem().ResolveFont(font)
 	lineHeight := window.LineHeight()
+	scaleFactor := window.ScaleFactor()
+	textColor := textStyle.Color
+	if c, ok := info.textColor.Get(); ok {
+		textColor = c
+	}
 	renderText := info.rawText
+	color := textColor
 	if renderText == "" {
 		renderText = info.placeholder
+		color = info.placeholderColor.UnwrapOr(textColor.Opacity(0.5))
 	} else if info.mask != 0 {
 		renderText = info.displayText
+	}
+	baseKey := multilineLayoutKey{
+		renderText:  renderText,
+		fontID:      fontID,
+		fontSize:    fontSize,
+		lineHeight:  lineHeight,
+		color:       color,
+		scaleFactor: scaleFactor,
+		hasMarked:   info.hasMarked,
+		markedStart: info.markedStart,
+		markedEnd:   info.markedEnd,
 	}
 	return window.RequestMeasuredLayout(style, func(knownDimensions gpui.SizeOf[gpui.Option[gpui.Pixels]], availableSpace gpui.SizeOf[gpui.AvailableSpace], window *gpui.Window, _ *gpui.App) gpui.Size[gpui.Pixels] {
 		width, hasW := knownDimensions.Width.Get()
@@ -115,16 +219,19 @@ func (e *textElement) RequestLayout(_ *gpui.GlobalElementID, _ *gpui.InspectorEl
 		if h, ok := knownDimensions.Height.Get(); ok {
 			return gpui.NewSize(width, h)
 		}
-		totalLines := strings.Count(renderText, "\n") + 1
-		if !info.noSoftWrap && hasW && width > info.caretW && renderText != "" {
-			runs := []gpui.TextRun{{Len: len(renderText), Font: font, Color: textStyle.Color}}
-			if wrapped, shapeErr := window.TextSystem().ShapeText(gpui.SharedString(renderText), fontSize, runs, gpui.Some(width-info.caretW), gpui.None[int]()); shapeErr == nil && len(wrapped) > 0 {
-				totalLines = 0
-				for _, wl := range wrapped {
-					totalLines += len(wl.WrapBoundaries) + 1
-				}
+		if !info.noSoftWrap && hasW && width > info.caretW && renderText != "" && info.cache != nil {
+			key := baseKey
+			key.hasWrapWidth = true
+			key.wrapWidth = width - info.caretW
+			wrapped, _, _, _, contentH := info.cache.getOrBuild(key, font, window)
+			if len(wrapped) > 0 {
+				return gpui.NewSize(width, max(lineHeight, contentH))
 			}
 		}
+		if info.noSoftWrap && info.cache != nil && info.cache.valid && info.cache.key == baseKey {
+			return gpui.NewSize(width, max(lineHeight, info.cache.contentH))
+		}
+		totalLines := strings.Count(renderText, "\n") + 1
 		height := max(lineHeight, lineHeight*gpui.Pixels(float32(max(1, totalLines))))
 		return gpui.NewSize(width, height)
 	}), struct{}{}
@@ -174,11 +281,17 @@ func scrollYFor(caretY, lineHeight, contentH, viewH, scrollY gpui.Pixels, follow
 	return max(0, min(scrollY, contentH-viewH))
 }
 
-func buildVisualLines(wrappedLines []gpui.WrappedLine, lineHeight gpui.Pixels) ([]visualLine, gpui.Pixels, gpui.Pixels) {
-	var vis []visualLine
+func buildVisualLines(wrappedLines []gpui.WrappedLine, lineHeight gpui.Pixels) ([]visualLine, []gpui.Pixels, gpui.Pixels, gpui.Pixels) {
+	totalVis := 0
+	for _, wl := range wrappedLines {
+		totalVis += len(wl.WrapBoundaries) + 1
+	}
+	vis := make([]visualLine, 0, totalVis)
+	paraY := make([]gpui.Pixels, len(wrappedLines)+1)
 	var maxW gpui.Pixels
 	dispOff := 0
 	for p, wl := range wrappedLines {
+		paraY[p] = lineHeight * gpui.Pixels(float32(len(vis)))
 		unwrapped := wl.UnwrappedLayout
 		numVis := len(wl.WrapBoundaries) + 1
 		for v := range numVis {
@@ -222,8 +335,9 @@ func buildVisualLines(wrappedLines []gpui.WrappedLine, lineHeight gpui.Pixels) (
 			dispOff++
 		}
 	}
+	paraY[len(wrappedLines)] = lineHeight * gpui.Pixels(float32(len(vis)))
 	totalH := lineHeight * gpui.Pixels(float32(max(1, len(vis))))
-	return vis, maxW, totalH
+	return vis, paraY, maxW, totalH
 }
 
 func xInVisualLine(vl visualLine, wrappedLines []gpui.WrappedLine, dispIdx int) gpui.Pixels {
@@ -239,11 +353,13 @@ func posForDispIndex(visLines []visualLine, wrappedLines []gpui.WrappedLine, dis
 	if len(visLines) == 0 {
 		return 0, 0
 	}
-	for i, vl := range visLines {
+	i := sort.Search(len(visLines), func(i int) bool {
+		vl := visLines[i]
 		isParaEnd := vl.hasNewline || i == len(visLines)-1 || visLines[i+1].paraIdx != vl.paraIdx
-		if dispIdx < vl.dispEnd || (dispIdx == vl.dispEnd && isParaEnd) {
-			return i, xInVisualLine(vl, wrappedLines, dispIdx)
-		}
+		return dispIdx < vl.dispEnd || (dispIdx == vl.dispEnd && isParaEnd)
+	})
+	if i < len(visLines) {
+		return i, xInVisualLine(visLines[i], wrappedLines, dispIdx)
 	}
 	last := len(visLines) - 1
 	return last, visLines[last].width
@@ -287,14 +403,7 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 		renderText = t.placeholder
 		color = t.style.PlaceholderColor.UnwrapOr(textColor.Opacity(0.5))
 	}
-	run := gpui.TextRun{Len: len(renderText), Font: style.Font(), Color: color}
-	runs := []gpui.TextRun{run}
-	if s, end, marked := t.model.Marked(); marked && raw != "" {
-		runs = markedRuns(len(display), dmap.rawToDisplay(s), dmap.rawToDisplay(end), run)
-	}
-	if renderText == "" {
-		runs = nil
-	}
+	font := style.Font()
 	fontSize := style.FontSize.ToPixels(window.RemSize())
 	lineHeight := window.LineHeight()
 	focused := !t.disabled && t.focus.IsFocused(window)
@@ -316,7 +425,23 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 	}
 
 	if t.multiline {
-		return t.prepaintMultiline(bounds, renderText, fontSize, runs, textColor, lineHeight, caretW, focused, window, cx, snap)
+		hasMarked := false
+		markedStart, markedEnd := 0, 0
+		if s, end, marked := t.model.Marked(); marked && raw != "" {
+			hasMarked = true
+			markedStart = dmap.rawToDisplay(s)
+			markedEnd = dmap.rawToDisplay(end)
+		}
+		return t.prepaintMultiline(bounds, renderText, font, fontSize, color, textColor, lineHeight, caretW, hasMarked, markedStart, markedEnd, focused, window, cx, snap)
+	}
+
+	run := gpui.TextRun{Len: len(renderText), Font: font, Color: color}
+	runs := []gpui.TextRun{run}
+	if s, end, marked := t.model.Marked(); marked && raw != "" {
+		runs = markedRuns(len(display), dmap.rawToDisplay(s), dmap.rawToDisplay(end), run)
+	}
+	if renderText == "" {
+		runs = nil
 	}
 
 	line := window.TextSystem().ShapeLine(gpui.SharedString(renderText), fontSize, runs, gpui.None[gpui.Pixels]())
@@ -366,22 +491,40 @@ func (t *TextInput) prepaint(bounds gpui.Bounds[gpui.Pixels], window *gpui.Windo
 func (t *TextInput) prepaintMultiline(
 	bounds gpui.Bounds[gpui.Pixels],
 	renderText string,
+	font gpui.Font,
 	fontSize gpui.Pixels,
-	runs []gpui.TextRun,
+	color gpui.Hsla,
 	textColor gpui.Hsla,
 	lineHeight gpui.Pixels,
 	caretW gpui.Pixels,
+	hasMarked bool,
+	markedStart int,
+	markedEnd int,
 	focused bool,
 	window *gpui.Window,
 	cx *gpui.App,
 	snap *frameSnapshot,
 ) textPrepaint {
-	wrapWidth := gpui.None[gpui.Pixels]()
-	if !t.noSoftWrap && bounds.Size.Width > caretW {
-		wrapWidth = gpui.Some(bounds.Size.Width - caretW)
+	cache := t.multilineCache
+	if cache == nil {
+		cache = &multilineLayoutCache{}
 	}
-	wrapped, _ := window.TextSystem().ShapeText(gpui.SharedString(renderText), fontSize, runs, wrapWidth, gpui.None[int]())
-	visLines, contentW, contentH := buildVisualLines(wrapped, lineHeight)
+	key := multilineLayoutKey{
+		renderText:  renderText,
+		fontID:      window.TextSystem().ResolveFont(font),
+		fontSize:    fontSize,
+		lineHeight:  lineHeight,
+		color:       color,
+		scaleFactor: snap.scaleFactor,
+		hasMarked:   hasMarked,
+		markedStart: markedStart,
+		markedEnd:   markedEnd,
+	}
+	if !t.noSoftWrap && bounds.Size.Width > caretW {
+		key.hasWrapWidth = true
+		key.wrapWidth = bounds.Size.Width - caretW
+	}
+	wrapped, visLines, paraY, contentW, contentH := cache.getOrBuild(key, font, window)
 
 	caretX := gpui.PixelsZero
 	caretY := gpui.PixelsZero
@@ -402,6 +545,8 @@ func (t *TextInput) prepaintMultiline(
 
 	snap.wrappedLines = wrapped
 	snap.visLines = visLines
+	snap.paraY = paraY
+	snap.multilineCache = cache
 	snap.scroll = scrollX
 	snap.scrollY = scrollY
 	snap.contentW = contentW
@@ -416,32 +561,48 @@ func (t *TextInput) prepaintMultiline(
 		selecting: t.selecting,
 	}
 	if !focused {
+		cache.lastSelectionCount = 0
 		return state
 	}
 	originX := bounds.Left() - scrollX
 	originY := bounds.Top() - scrollY
-	if s, end := t.model.Selection(); s < end && snap.rawText != "" {
+	if s, end := t.model.Selection(); s < end && snap.rawText != "" && len(visLines) > 0 {
 		selColor := t.style.SelectionColor.UnwrapOr(textColor.Opacity(0.25))
 		ds, de := snap.dmap.rawToDisplay(s), snap.dmap.rawToDisplay(end)
-		for _, vl := range visLines {
-			if de <= vl.dispStart {
-				break
+		clipBounds := bounds.Intersect(window.ContentMask().Bounds)
+		if clipBounds.Size.Height > 0 {
+			viewTop := clipBounds.Top() - originY
+			viewBottom := clipBounds.Bottom() - originY
+			firstVis := 0
+			if lineHeight > 0 {
+				firstVis = sort.Search(len(visLines), func(i int) bool {
+					return visLines[i].y+lineHeight > viewTop
+				})
 			}
-			if ds > vl.dispEnd || (ds == vl.dispEnd && !(vl.hasNewline && de > vl.dispEnd)) {
-				continue
-			}
-			ls := max(ds, vl.dispStart)
-			le := min(de, vl.dispEnd)
-			x0 := xInVisualLine(vl, wrapped, ls)
-			x1 := xInVisualLine(vl, wrapped, le)
-			if vl.hasNewline && de > vl.dispEnd {
-				x1 += gpui.Px(6)
-			}
-			if x1 > x0 {
-				state.selections = append(state.selections, gpui.NewFill(gpui.BoundsFromCorners(
-					gpui.NewPoint(originX+x0, originY+vl.y),
-					gpui.NewPoint(originX+x1, originY+vl.y+lineHeight),
-				), selColor.ToBackground()))
+			for i := firstVis; i < len(visLines); i++ {
+				vl := visLines[i]
+				if lineHeight > 0 && vl.y >= viewBottom {
+					break
+				}
+				if de <= vl.dispStart {
+					break
+				}
+				if ds > vl.dispEnd || (ds == vl.dispEnd && !(vl.hasNewline && de > vl.dispEnd)) {
+					continue
+				}
+				ls := max(ds, vl.dispStart)
+				le := min(de, vl.dispEnd)
+				x0 := xInVisualLine(vl, wrapped, ls)
+				x1 := xInVisualLine(vl, wrapped, le)
+				if vl.hasNewline && de > vl.dispEnd {
+					x1 += gpui.Px(6)
+				}
+				if x1 > x0 {
+					state.selections = append(state.selections, gpui.NewFill(gpui.BoundsFromCorners(
+						gpui.NewPoint(originX+x0, originY+vl.y),
+						gpui.NewPoint(originX+x1, originY+vl.y+lineHeight),
+					), selColor.ToBackground()))
+				}
 			}
 		}
 	} else if t.caretOn || cx.ReduceMotion() {
@@ -452,6 +613,7 @@ func (t *TextInput) prepaintMultiline(
 			gpui.NewSize(caretW, lineHeight),
 		), caretColor.ToBackground()))
 	}
+	cache.lastSelectionCount = len(state.selections)
 	return state
 }
 
@@ -477,10 +639,47 @@ func (e *textElement) Paint(_ *gpui.GlobalElementID, _ *gpui.InspectorElementID,
 			window.PaintQuad(q)
 		}
 		if snap.multiline {
-			y := originY
-			for _, wl := range snap.wrappedLines {
-				_ = wl.Paint(gpui.NewPoint(originX, y), snap.lineHeight, gpui.TextAlignLeft, gpui.None[gpui.Bounds[gpui.Pixels]](), window, cx)
-				y += snap.lineHeight * gpui.Pixels(float32(len(wl.WrapBoundaries)+1))
+			clipBounds := window.ContentMask().Bounds
+			first, end := 0, 0
+			if clipBounds.Size.Height > 0 && len(snap.wrappedLines) > 0 {
+				if snap.lineHeight > 0 && len(snap.paraY) == len(snap.wrappedLines)+1 {
+					first = sort.Search(len(snap.wrappedLines), func(i int) bool {
+						return originY+snap.paraY[i+1] > clipBounds.Top()
+					})
+					end = first
+					for p := first; p < len(snap.wrappedLines); p++ {
+						y := originY + snap.paraY[p]
+						if y >= clipBounds.Bottom() {
+							break
+						}
+						_ = snap.wrappedLines[p].Paint(gpui.NewPoint(originX, y), snap.lineHeight, gpui.TextAlignLeft, gpui.None[gpui.Bounds[gpui.Pixels]](), window, cx)
+						end = p + 1
+					}
+				} else {
+					y := originY
+					first = len(snap.wrappedLines)
+					for p, wl := range snap.wrappedLines {
+						paraH := snap.lineHeight * gpui.Pixels(float32(len(wl.WrapBoundaries)+1))
+						if y+paraH > clipBounds.Top() && (snap.lineHeight <= 0 || y < clipBounds.Bottom()) {
+							if first == len(snap.wrappedLines) {
+								first = p
+							}
+							_ = wl.Paint(gpui.NewPoint(originX, y), snap.lineHeight, gpui.TextAlignLeft, gpui.None[gpui.Bounds[gpui.Pixels]](), window, cx)
+							end = p + 1
+						}
+						y += paraH
+						if snap.lineHeight > 0 && y >= clipBounds.Bottom() {
+							break
+						}
+					}
+					if first > end {
+						first = end
+					}
+				}
+			}
+			if snap.multilineCache != nil {
+				snap.multilineCache.lastPaintedFirst = first
+				snap.multilineCache.lastPaintedEnd = end
 			}
 		} else {
 			_ = snap.line.Paint(gpui.NewPoint(originX, bounds.Top()), bounds.Size.Height, gpui.TextAlignLeft, gpui.None[gpui.Pixels](), window, cx)

@@ -684,9 +684,6 @@ func (n Node) SupportsToggle() bool {
 
 // SupportsExpandCollapse reports whether the node can be expanded or collapsed.
 func (n Node) SupportsExpandCollapse() bool {
-	if _, ok := n.HasPopup(); ok {
-		return true
-	}
 	if _, ok := n.Data().IsExpanded(); ok {
 		return true
 	}

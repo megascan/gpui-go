@@ -139,6 +139,7 @@ type MetalRenderer struct {
 	spriteAtlas                    *MetalAtlas
 	coreVideoTextureCache          uintptr
 	headlessRenderTarget           mtl.Texture
+	scratch                        instanceWriteScratch
 	destroyed                      bool
 }
 
@@ -428,6 +429,7 @@ func (r *MetalRenderer) Destroy() {
 	mtl.Release(r.headlessRenderTarget)
 	mtl.Release(r.commandQueue)
 	r.depthWriteState, r.depthTestState, r.depthTexture, r.headlessRenderTarget, r.commandQueue = 0, 0, 0, 0, 0
+	r.scratch.clear()
 	if r.spriteAtlas != nil {
 		r.spriteAtlas.Release()
 	}
@@ -506,7 +508,7 @@ func (r *MetalRenderer) renderFrameWithCleanup(scene *gpui.Scene, texture mtl.Te
 	if err != nil {
 		return 0, nil, err
 	}
-	instanceBindings, err := writeInstances(scene, writer)
+	instanceBindings, err := writeInstances(scene, writer, &r.scratch)
 	if err != nil {
 		writer.discard()
 		return 0, nil, fmt.Errorf("writing instance data: %d paths, %d shadows, %d quads, %d underlines, %d mono, %d poly, %d surfaces: %w",
@@ -670,12 +672,36 @@ func (r *MetalRenderer) drawPrimitivesToTexture(scene *gpui.Scene, instanceBindi
 		return 0, err
 	}
 	defer mtl.Release(commandEncoder)
-	depthScale := gpui.QuadDepthScale(len(scene.Quads))
-	commandEncoder.SetVertexBytes(unsafe.Pointer(&viewportSize), uint(unsafe.Sizeof(viewportSize)), globalInputIndexViewportSize)
-	commandEncoder.SetVertexBytes(unsafe.Pointer(&depthScale), uint(unsafe.Sizeof(depthScale)), globalInputIndexDepthScale)
 
-	r.drawOpaqueQuads(len(scene.Quads), instanceBindings, commandEncoder)
-	commandEncoder.SetDepthStencilState(r.depthTestState)
+	encoderState := newRenderEncoderState(commandEncoder, viewportSize)
+	atlasCache := passAtlasCache{atlas: r.spriteAtlas}
+	defer atlasCache.releaseAll()
+
+	if err := r.encodePrimitives(scene, instanceBindings, viewportSize, &encoderState, &atlasCache, surfaceTextures); err != nil {
+		commandEncoder.EndEncoding()
+		mtl.Release(commandBuffer)
+		return 0, err
+	}
+
+	commandEncoder.EndEncoding()
+
+	return commandBuffer, nil
+}
+
+func (r *MetalRenderer) encodePrimitives(
+	scene *gpui.Scene,
+	instanceBindings *instanceBindings,
+	viewportSize gpui.Size[gpui.DevicePixels],
+	encoder *renderEncoderState,
+	atlasCache *passAtlasCache,
+	surfaceTextures *[]uintptr,
+) error {
+	depthScale := gpui.QuadDepthScale(len(scene.Quads))
+	encoder.setVertexBytes(unsafe.Pointer(&viewportSize), uint(unsafe.Sizeof(viewportSize)), globalInputIndexViewportSize)
+	encoder.setVertexBytes(unsafe.Pointer(&depthScale), uint(unsafe.Sizeof(depthScale)), globalInputIndexDepthScale)
+
+	r.drawOpaqueQuads(len(scene.Quads), instanceBindings, encoder)
+	encoder.setDepthStencilState(r.depthTestState)
 
 	var quadCursor uint32
 	pathTileCursor := 0
@@ -685,49 +711,299 @@ func (r *MetalRenderer) drawPrimitivesToTexture(scene *gpui.Scene, instanceBindi
 			depth := float64(gpui.QuadDepth(quadCursor, depthScale))
 			znear, zfar = depth, depth
 		}
-		commandEncoder.SetViewport(mtl.Viewport{
-			OriginX: 0,
-			OriginY: 0,
-			Width:   float64(viewportSize.Width),
-			Height:  float64(viewportSize.Height),
-			ZNear:   znear,
-			ZFar:    zfar,
-		})
+		encoder.setViewportDepth(znear, zfar)
 
 		switch batch := batch.(type) {
 		case gpui.PrimitiveBatchShadows:
-			r.drawShadows(batch.Range, instanceBindings, commandEncoder)
+			r.drawShadows(batch.Range, instanceBindings, encoder)
 		case gpui.PrimitiveBatchQuads:
 			quadCursor += uint32(batch.End - batch.Start)
-			r.drawQuads(batch.Range, instanceBindings, commandEncoder)
+			r.drawQuads(batch.Range, instanceBindings, encoder)
 		case gpui.PrimitiveBatchPaths:
 			tilesStart := pathTileCursor
 			for _, path := range scene.Paths[batch.Start:batch.End] {
 				pathTileCursor += path.TileCount()
 			}
-			r.drawPathTiles(gpui.Range{Start: tilesStart, End: pathTileCursor}, instanceBindings, commandEncoder)
+			r.drawPathTiles(gpui.Range{Start: tilesStart, End: pathTileCursor}, instanceBindings, encoder)
 		case gpui.PrimitiveBatchUnderlines:
-			r.drawUnderlines(batch.Range, instanceBindings, commandEncoder)
+			r.drawUnderlines(batch.Range, instanceBindings, encoder)
 		case gpui.PrimitiveBatchMonochromeSprites:
-			r.drawMonochromeSprites(batch.TextureID, batch.Range, instanceBindings, commandEncoder)
+			r.drawMonochromeSprites(batch.TextureID, batch.Range, instanceBindings, encoder, atlasCache)
 		case gpui.PrimitiveBatchPolychromeSprites:
-			r.drawPolychromeSprites(batch.TextureID, batch.Range, instanceBindings, commandEncoder)
+			r.drawPolychromeSprites(batch.TextureID, batch.Range, instanceBindings, encoder, atlasCache)
 		case gpui.PrimitiveBatchSurfaces:
-			if err := r.drawSurfaces(scene.Surfaces[batch.Start:batch.End], batch.Start, instanceBindings, commandEncoder, surfaceTextures); err != nil {
-				commandEncoder.EndEncoding()
-				mtl.Release(commandBuffer)
-				return 0, err
+			if err := r.drawSurfaces(scene.Surfaces[batch.Start:batch.End], batch.Start, instanceBindings, encoder, surfaceTextures); err != nil {
+				return err
 			}
 		case gpui.PrimitiveBatchNativeViews:
-			r.drawNativeViews(batch.Range, instanceBindings, commandEncoder)
+			r.drawNativeViews(batch.Range, instanceBindings, encoder)
 		case gpui.PrimitiveBatchSubpixelSprites:
 			panic("internal error: entered unreachable code")
 		}
 	}
 
-	commandEncoder.EndEncoding()
+	return nil
+}
 
-	return commandBuffer, nil
+type renderCommandEncoder interface {
+	SetRenderPipelineState(state mtl.RenderPipelineState)
+	SetDepthStencilState(state mtl.DepthStencilState)
+	SetViewport(viewport mtl.Viewport)
+	SetVertexBuffer(buffer mtl.Buffer, offset, index uint)
+	SetVertexBytes(bytes unsafe.Pointer, length, index uint)
+	SetFragmentBuffer(buffer mtl.Buffer, offset, index uint)
+	SetFragmentTexture(texture mtl.Texture, index uint)
+	DrawPrimitives(primitive mtl.PrimitiveType, vertexStart, vertexCount, instanceCount, baseInstance uint)
+}
+
+const trackedSlotCount = 8
+
+type trackedBufferSlot struct {
+	buffer mtl.Buffer
+	offset uint
+	bound  bool
+}
+
+type trackedTextureSlot struct {
+	texture mtl.Texture
+	bound   bool
+}
+
+type renderEncoderState struct {
+	encoder                mtl.RenderCommandEncoder
+	sink                   renderCommandEncoder
+	viewportWidth          float64
+	viewportHeight         float64
+	viewportZNear          float64
+	viewportZFar           float64
+	pipelineState          mtl.RenderPipelineState
+	hasPipeline            bool
+	depthStencilState      mtl.DepthStencilState
+	hasDepthStencil        bool
+	vertexBuffers          [trackedSlotCount]trackedBufferSlot
+	fragmentBuffers        [trackedSlotCount]trackedBufferSlot
+	fragmentTextures       [trackedSlotCount]trackedTextureSlot
+	vertexTextureSize      gpui.Size[gpui.DevicePixels]
+	vertexTextureSizeIndex uint
+	hasVertexTextureSize   bool
+}
+
+func newRenderEncoderState(encoder mtl.RenderCommandEncoder, viewportSize gpui.Size[gpui.DevicePixels]) renderEncoderState {
+	return renderEncoderState{
+		encoder:        encoder,
+		viewportWidth:  float64(viewportSize.Width),
+		viewportHeight: float64(viewportSize.Height),
+		viewportZNear:  0.0,
+		viewportZFar:   1.0,
+	}
+}
+
+func (s *renderEncoderState) setViewportDepth(znear, zfar float64) {
+	if znear == s.viewportZNear && zfar == s.viewportZFar {
+		return
+	}
+	s.viewportZNear = znear
+	s.viewportZFar = zfar
+	viewport := mtl.Viewport{
+		OriginX: 0,
+		OriginY: 0,
+		Width:   s.viewportWidth,
+		Height:  s.viewportHeight,
+		ZNear:   znear,
+		ZFar:    zfar,
+	}
+	if s.sink != nil {
+		s.sink.SetViewport(viewport)
+		return
+	}
+	s.encoder.SetViewport(viewport)
+}
+
+func (s *renderEncoderState) setRenderPipelineState(state mtl.RenderPipelineState) {
+	if s.hasPipeline && s.pipelineState == state {
+		return
+	}
+	s.pipelineState = state
+	s.hasPipeline = true
+	if s.sink != nil {
+		s.sink.SetRenderPipelineState(state)
+		return
+	}
+	s.encoder.SetRenderPipelineState(state)
+}
+
+func (s *renderEncoderState) setDepthStencilState(state mtl.DepthStencilState) {
+	if s.hasDepthStencil && s.depthStencilState == state {
+		return
+	}
+	s.depthStencilState = state
+	s.hasDepthStencil = true
+	if s.sink != nil {
+		s.sink.SetDepthStencilState(state)
+		return
+	}
+	s.encoder.SetDepthStencilState(state)
+}
+
+func (s *renderEncoderState) setVertexBuffer(buffer mtl.Buffer, offset, index uint) {
+	if index < trackedSlotCount {
+		slot := &s.vertexBuffers[index]
+		if slot.bound && slot.buffer == buffer && slot.offset == offset {
+			return
+		}
+		*slot = trackedBufferSlot{buffer: buffer, offset: offset, bound: true}
+	}
+	if s.hasVertexTextureSize && s.vertexTextureSizeIndex == index {
+		s.hasVertexTextureSize = false
+	}
+	if s.sink != nil {
+		s.sink.SetVertexBuffer(buffer, offset, index)
+		return
+	}
+	s.encoder.SetVertexBuffer(buffer, offset, index)
+}
+
+func (s *renderEncoderState) setVertexBytes(bytes unsafe.Pointer, length, index uint) {
+	if index < trackedSlotCount {
+		s.vertexBuffers[index] = trackedBufferSlot{}
+	}
+	if s.hasVertexTextureSize && s.vertexTextureSizeIndex == index {
+		s.hasVertexTextureSize = false
+	}
+	if s.sink != nil {
+		s.sink.SetVertexBytes(bytes, length, index)
+		return
+	}
+	s.encoder.SetVertexBytes(bytes, length, index)
+}
+
+func (s *renderEncoderState) setVertexTextureSize(size gpui.Size[gpui.DevicePixels], index uint) {
+	if s.hasVertexTextureSize && s.vertexTextureSizeIndex == index && s.vertexTextureSize == size {
+		return
+	}
+	if index < trackedSlotCount {
+		s.vertexBuffers[index] = trackedBufferSlot{}
+	}
+	s.vertexTextureSize = size
+	s.vertexTextureSizeIndex = index
+	s.hasVertexTextureSize = true
+	if s.sink != nil {
+		s.sink.SetVertexBytes(unsafe.Pointer(&size), uint(unsafe.Sizeof(size)), index)
+		return
+	}
+	s.encoder.SetVertexBytes(unsafe.Pointer(&size), uint(unsafe.Sizeof(size)), index)
+}
+
+func (s *renderEncoderState) setFragmentBuffer(buffer mtl.Buffer, offset, index uint) {
+	if index < trackedSlotCount {
+		slot := &s.fragmentBuffers[index]
+		if slot.bound && slot.buffer == buffer && slot.offset == offset {
+			return
+		}
+		*slot = trackedBufferSlot{buffer: buffer, offset: offset, bound: true}
+	}
+	if s.sink != nil {
+		s.sink.SetFragmentBuffer(buffer, offset, index)
+		return
+	}
+	s.encoder.SetFragmentBuffer(buffer, offset, index)
+}
+
+func (s *renderEncoderState) setFragmentTexture(texture mtl.Texture, index uint) {
+	if index < trackedSlotCount {
+		slot := &s.fragmentTextures[index]
+		if slot.bound && slot.texture == texture {
+			return
+		}
+		*slot = trackedTextureSlot{texture: texture, bound: true}
+	}
+	if s.sink != nil {
+		s.sink.SetFragmentTexture(texture, index)
+		return
+	}
+	s.encoder.SetFragmentTexture(texture, index)
+}
+
+func (s *renderEncoderState) drawPrimitives(primitive mtl.PrimitiveType, vertexStart, vertexCount, instanceCount, baseInstance uint) {
+	if s.sink != nil {
+		s.sink.DrawPrimitives(primitive, vertexStart, vertexCount, instanceCount, baseInstance)
+		return
+	}
+	s.encoder.DrawPrimitives(primitive, vertexStart, vertexCount, instanceCount, baseInstance)
+}
+
+type passAtlasEntry struct {
+	id      gpui.AtlasTextureID
+	texture mtl.Texture
+	size    gpui.Size[gpui.DevicePixels]
+	ok      bool
+}
+
+type passAtlasCache struct {
+	atlas    *MetalAtlas
+	lookup   func(gpui.AtlasTextureID) (mtl.Texture, gpui.Size[gpui.DevicePixels], bool)
+	release  func(mtl.Texture)
+	inline   [8]passAtlasEntry
+	count    int
+	overflow []passAtlasEntry
+}
+
+func (c *passAtlasCache) get(id gpui.AtlasTextureID) (mtl.Texture, gpui.Size[gpui.DevicePixels], bool) {
+	for i := 0; i < c.count; i++ {
+		if c.inline[i].id == id {
+			return c.inline[i].texture, c.inline[i].size, c.inline[i].ok
+		}
+	}
+	for i := range c.overflow {
+		if c.overflow[i].id == id {
+			return c.overflow[i].texture, c.overflow[i].size, c.overflow[i].ok
+		}
+	}
+
+	var (
+		texture mtl.Texture
+		size    gpui.Size[gpui.DevicePixels]
+		ok      bool
+	)
+	if c.lookup != nil {
+		texture, size, ok = c.lookup(id)
+	} else if c.atlas != nil {
+		texture, size, ok = c.atlas.metalTextureWithSize(id)
+	}
+
+	entry := passAtlasEntry{id: id, texture: texture, size: size, ok: ok}
+	if c.count < len(c.inline) {
+		c.inline[c.count] = entry
+		c.count++
+	} else {
+		c.overflow = append(c.overflow, entry)
+	}
+	return texture, size, ok
+}
+
+func (c *passAtlasCache) releaseAll() {
+	release := c.release
+	for i := 0; i < c.count; i++ {
+		if c.inline[i].ok && c.inline[i].texture != 0 {
+			if release != nil {
+				release(c.inline[i].texture)
+			} else {
+				mtl.Release(c.inline[i].texture)
+			}
+		}
+		c.inline[i] = passAtlasEntry{}
+	}
+	c.count = 0
+	for i := range c.overflow {
+		if c.overflow[i].ok && c.overflow[i].texture != 0 {
+			if release != nil {
+				release(c.overflow[i].texture)
+			} else {
+				mtl.Release(c.overflow[i].texture)
+			}
+		}
+	}
+	c.overflow = nil
 }
 
 func (r *MetalRenderer) depthTextureMatching(target mtl.Texture) (mtl.Texture, error) {
@@ -754,113 +1030,108 @@ func (r *MetalRenderer) depthTextureMatching(target mtl.Texture) (mtl.Texture, e
 	return depthTexture, nil
 }
 
-func drawInstances(commandEncoder mtl.RenderCommandEncoder, r gpui.Range) {
-	commandEncoder.DrawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, uint(r.End-r.Start), uint(r.Start))
+func drawInstances(encoder *renderEncoderState, r gpui.Range) {
+	encoder.drawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, uint(r.End-r.Start), uint(r.Start))
 }
 
 func rangeIsEmpty(r gpui.Range) bool { return r.Start >= r.End }
 
-func (r *MetalRenderer) drawOpaqueQuads(quadCount int, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawOpaqueQuads(quadCount int, b *instanceBindings, encoder *renderEncoderState) {
 	if quadCount == 0 {
 		return
 	}
 	quadCountValue := uint32(quadCount)
 
-	commandEncoder.SetRenderPipelineState(r.opaqueQuadsPipelineState)
-	commandEncoder.SetDepthStencilState(r.depthWriteState)
-	commandEncoder.SetVertexBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
-	commandEncoder.SetVertexBytes(unsafe.Pointer(&quadCountValue), uint(unsafe.Sizeof(quadCountValue)), quadInputIndexQuadCount)
-	commandEncoder.DrawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, uint(quadCount), 0)
+	encoder.setRenderPipelineState(r.opaqueQuadsPipelineState)
+	encoder.setDepthStencilState(r.depthWriteState)
+	encoder.setVertexBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
+	encoder.setVertexBytes(unsafe.Pointer(&quadCountValue), uint(unsafe.Sizeof(quadCountValue)), quadInputIndexQuadCount)
+	encoder.drawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, uint(quadCount), 0)
 }
 
-func (r *MetalRenderer) drawNativeViews(nativeViews gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawNativeViews(nativeViews gpui.Range, b *instanceBindings, encoder *renderEncoderState) {
 	if rangeIsEmpty(nativeViews) {
 		return
 	}
-	commandEncoder.SetRenderPipelineState(r.nativeViewsPipelineState)
-	commandEncoder.SetVertexBuffer(b.nativeViews.buffer, b.nativeViews.offset, surfaceInputIndexSurfaces)
-	drawInstances(commandEncoder, nativeViews)
+	encoder.setRenderPipelineState(r.nativeViewsPipelineState)
+	encoder.setVertexBuffer(b.nativeViews.buffer, b.nativeViews.offset, surfaceInputIndexSurfaces)
+	drawInstances(encoder, nativeViews)
 }
 
-func (r *MetalRenderer) drawPathTiles(tiles gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawPathTiles(tiles gpui.Range, b *instanceBindings, encoder *renderEncoderState) {
 	if rangeIsEmpty(tiles) {
 		return
 	}
-	commandEncoder.SetRenderPipelineState(r.pathTilesPipelineState)
-	commandEncoder.SetVertexBuffer(b.pathTiles.buffer, b.pathTiles.offset, pathTileInputIndexTiles)
-	commandEncoder.SetVertexBuffer(b.pathPaints.buffer, b.pathPaints.offset, pathTileInputIndexPaints)
-	commandEncoder.SetFragmentBuffer(b.pathTiles.buffer, b.pathTiles.offset, pathTileInputIndexTiles)
-	commandEncoder.SetFragmentBuffer(b.pathCurves.buffer, b.pathCurves.offset, pathTileInputIndexCurves)
-	commandEncoder.SetFragmentBuffer(b.pathPaints.buffer, b.pathPaints.offset, pathTileInputIndexPaints)
-	drawInstances(commandEncoder, tiles)
+	encoder.setRenderPipelineState(r.pathTilesPipelineState)
+	encoder.setVertexBuffer(b.pathTiles.buffer, b.pathTiles.offset, pathTileInputIndexTiles)
+	encoder.setVertexBuffer(b.pathPaints.buffer, b.pathPaints.offset, pathTileInputIndexPaints)
+	encoder.setFragmentBuffer(b.pathTiles.buffer, b.pathTiles.offset, pathTileInputIndexTiles)
+	encoder.setFragmentBuffer(b.pathCurves.buffer, b.pathCurves.offset, pathTileInputIndexCurves)
+	encoder.setFragmentBuffer(b.pathPaints.buffer, b.pathPaints.offset, pathTileInputIndexPaints)
+	drawInstances(encoder, tiles)
 }
 
-func (r *MetalRenderer) drawShadows(shadows gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawShadows(shadows gpui.Range, b *instanceBindings, encoder *renderEncoderState) {
 	if rangeIsEmpty(shadows) {
 		return
 	}
-	commandEncoder.SetRenderPipelineState(r.shadowsPipelineState)
-	commandEncoder.SetVertexBuffer(b.shadows.buffer, b.shadows.offset, shadowInputIndexShadows)
-	commandEncoder.SetFragmentBuffer(b.shadows.buffer, b.shadows.offset, shadowInputIndexShadows)
-	drawInstances(commandEncoder, shadows)
+	encoder.setRenderPipelineState(r.shadowsPipelineState)
+	encoder.setVertexBuffer(b.shadows.buffer, b.shadows.offset, shadowInputIndexShadows)
+	encoder.setFragmentBuffer(b.shadows.buffer, b.shadows.offset, shadowInputIndexShadows)
+	drawInstances(encoder, shadows)
 }
 
-func (r *MetalRenderer) drawQuads(quads gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawQuads(quads gpui.Range, b *instanceBindings, encoder *renderEncoderState) {
 	if rangeIsEmpty(quads) {
 		return
 	}
-	commandEncoder.SetRenderPipelineState(r.quadsPipelineState)
-	commandEncoder.SetVertexBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
-	commandEncoder.SetFragmentBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
-	drawInstances(commandEncoder, quads)
+	encoder.setRenderPipelineState(r.quadsPipelineState)
+	encoder.setVertexBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
+	encoder.setFragmentBuffer(b.quads.buffer, b.quads.offset, quadInputIndexQuads)
+	drawInstances(encoder, quads)
 }
 
-func (r *MetalRenderer) drawUnderlines(underlines gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawUnderlines(underlines gpui.Range, b *instanceBindings, encoder *renderEncoderState) {
 	if rangeIsEmpty(underlines) {
 		return
 	}
-	commandEncoder.SetRenderPipelineState(r.underlinesPipelineState)
-	commandEncoder.SetVertexBuffer(b.underlines.buffer, b.underlines.offset, underlineInputIndexUnderlines)
-	commandEncoder.SetFragmentBuffer(b.underlines.buffer, b.underlines.offset, underlineInputIndexUnderlines)
-	drawInstances(commandEncoder, underlines)
+	encoder.setRenderPipelineState(r.underlinesPipelineState)
+	encoder.setVertexBuffer(b.underlines.buffer, b.underlines.offset, underlineInputIndexUnderlines)
+	encoder.setFragmentBuffer(b.underlines.buffer, b.underlines.offset, underlineInputIndexUnderlines)
+	drawInstances(encoder, underlines)
 }
 
-func (r *MetalRenderer) drawMonochromeSprites(textureID gpui.AtlasTextureID, sprites gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
-	r.drawSprites(r.monochromeSpritesPipelineState, b.monochromeSprites, textureID, sprites, commandEncoder)
+func (r *MetalRenderer) drawMonochromeSprites(textureID gpui.AtlasTextureID, sprites gpui.Range, b *instanceBindings, encoder *renderEncoderState, atlasCache *passAtlasCache) {
+	r.drawSprites(r.monochromeSpritesPipelineState, b.monochromeSprites, textureID, sprites, encoder, atlasCache)
 }
 
-func (r *MetalRenderer) drawPolychromeSprites(textureID gpui.AtlasTextureID, sprites gpui.Range, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder) {
-	r.drawSprites(r.polychromeSpritesPipelineState, b.polychromeSprites, textureID, sprites, commandEncoder)
+func (r *MetalRenderer) drawPolychromeSprites(textureID gpui.AtlasTextureID, sprites gpui.Range, b *instanceBindings, encoder *renderEncoderState, atlasCache *passAtlasCache) {
+	r.drawSprites(r.polychromeSpritesPipelineState, b.polychromeSprites, textureID, sprites, encoder, atlasCache)
 }
 
-func (r *MetalRenderer) drawSprites(pipelineState mtl.RenderPipelineState, binding instanceBinding, textureID gpui.AtlasTextureID, sprites gpui.Range, commandEncoder mtl.RenderCommandEncoder) {
+func (r *MetalRenderer) drawSprites(pipelineState mtl.RenderPipelineState, binding instanceBinding, textureID gpui.AtlasTextureID, sprites gpui.Range, encoder *renderEncoderState, atlasCache *passAtlasCache) {
 	if rangeIsEmpty(sprites) {
 		return
 	}
-	texture, ok := r.spriteAtlas.MetalTexture(textureID)
+	texture, textureSize, ok := atlasCache.get(textureID)
 	if !ok {
 		return
 	}
-	defer mtl.Release(texture)
-	textureSize := gpui.Size[gpui.DevicePixels]{
-		Width:  gpui.DevicePixels(int32(texture.Width())),
-		Height: gpui.DevicePixels(int32(texture.Height())),
-	}
-	commandEncoder.SetRenderPipelineState(pipelineState)
-	commandEncoder.SetVertexBuffer(binding.buffer, binding.offset, spriteInputIndexSprites)
-	commandEncoder.SetVertexBytes(unsafe.Pointer(&textureSize), uint(unsafe.Sizeof(textureSize)), spriteInputIndexAtlasTextureSize)
-	commandEncoder.SetFragmentBuffer(binding.buffer, binding.offset, spriteInputIndexSprites)
-	commandEncoder.SetFragmentTexture(texture, spriteInputIndexAtlasTexture)
-	drawInstances(commandEncoder, sprites)
+	encoder.setRenderPipelineState(pipelineState)
+	encoder.setVertexBuffer(binding.buffer, binding.offset, spriteInputIndexSprites)
+	encoder.setVertexTextureSize(textureSize, spriteInputIndexAtlasTextureSize)
+	encoder.setFragmentBuffer(binding.buffer, binding.offset, spriteInputIndexSprites)
+	encoder.setFragmentTexture(texture, spriteInputIndexAtlasTexture)
+	drawInstances(encoder, sprites)
 }
 
-func (r *MetalRenderer) drawSurfaces(surfaces []gpui.PaintSurface, firstSurface int, b *instanceBindings, commandEncoder mtl.RenderCommandEncoder, surfaceTextures *[]uintptr) error {
+func (r *MetalRenderer) drawSurfaces(surfaces []gpui.PaintSurface, firstSurface int, b *instanceBindings, encoder *renderEncoderState, surfaceTextures *[]uintptr) error {
 	if len(surfaces) == 0 {
 		return nil
 	}
 
-	commandEncoder.SetRenderPipelineState(r.surfacesPipelineState)
-	commandEncoder.SetVertexBuffer(b.surfaces.buffer, b.surfaces.offset, surfaceInputIndexSurfaces)
+	encoder.setRenderPipelineState(r.surfacesPipelineState)
+	encoder.setVertexBuffer(b.surfaces.buffer, b.surfaces.offset, surfaceInputIndexSurfaces)
 
 	for index, surface := range surfaces {
 		imageBuffer := surface.ImageBuffer
@@ -906,11 +1177,11 @@ func (r *MetalRenderer) drawSurfaces(surfaces []gpui.PaintSurface, firstSurface 
 			return errors.New("retrieving chroma Metal texture")
 		}
 
-		commandEncoder.SetVertexBytes(unsafe.Pointer(&textureSize), uint(unsafe.Sizeof(textureSize)), surfaceInputIndexTextureSize)
-		commandEncoder.SetFragmentTexture(yMetalTexture, surfaceInputIndexYTexture)
-		commandEncoder.SetFragmentTexture(cbCrMetalTexture, surfaceInputIndexCbCrTexture)
+		encoder.setVertexTextureSize(textureSize, surfaceInputIndexTextureSize)
+		encoder.setFragmentTexture(yMetalTexture, surfaceInputIndexYTexture)
+		encoder.setFragmentTexture(cbCrMetalTexture, surfaceInputIndexCbCrTexture)
 
-		commandEncoder.DrawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, 1, uint(firstSurface+index))
+		encoder.drawPrimitives(mtl.PrimitiveTypeTriangleStrip, 0, 4, 1, uint(firstSurface+index))
 	}
 	return nil
 }
@@ -1035,33 +1306,88 @@ type instanceBindings struct {
 	nativeViews       instanceBinding
 }
 
-func writeInstances(scene *gpui.Scene, writer *instanceBufferWriter) (instanceBindings, error) {
-	pathPaints := make([]gpui.PathPaint, 0, len(scene.Paths))
-	var pathCurves []gpui.PathCurve
-	var pathTiles []gpui.PathTile
+const maxScratchSliceBytes = 1 * 1024 * 1024
+
+type instanceWriteScratch struct {
+	pathPaints  []gpui.PathPaint
+	pathCurves  []gpui.PathCurve
+	pathTiles   []gpui.PathTile
+	surfaces    []SurfaceBounds
+	nativeViews []SurfaceBounds
+}
+
+func (s *instanceWriteScratch) populate(scene *gpui.Scene) {
+	s.pathPaints = s.pathPaints[:0]
+	if len(scene.Paths) > cap(s.pathPaints) {
+		s.pathPaints = make([]gpui.PathPaint, 0, len(scene.Paths))
+	}
+	s.pathCurves = s.pathCurves[:0]
+	s.pathTiles = s.pathTiles[:0]
 	for _, path := range scene.Paths {
-		path.AppendTo(&pathPaints, &pathCurves, &pathTiles)
+		path.AppendTo(&s.pathPaints, &s.pathCurves, &s.pathTiles)
 	}
-	surfaces := make([]SurfaceBounds, len(scene.Surfaces))
-	for i, surface := range scene.Surfaces {
-		surfaces[i] = SurfaceBounds{Bounds: surface.Bounds, ContentMask: surface.ContentMask}
+
+	s.surfaces = s.surfaces[:0]
+	if len(scene.Surfaces) > cap(s.surfaces) {
+		s.surfaces = make([]SurfaceBounds, 0, len(scene.Surfaces))
 	}
-	nativeViews := make([]SurfaceBounds, len(scene.NativeViews))
-	for i, nativeView := range scene.NativeViews {
-		nativeViews[i] = SurfaceBounds{Bounds: nativeView.Bounds, ContentMask: nativeView.ContentMask}
+	for _, surface := range scene.Surfaces {
+		s.surfaces = append(s.surfaces, SurfaceBounds{Bounds: surface.Bounds, ContentMask: surface.ContentMask})
 	}
+
+	s.nativeViews = s.nativeViews[:0]
+	if len(scene.NativeViews) > cap(s.nativeViews) {
+		s.nativeViews = make([]SurfaceBounds, 0, len(scene.NativeViews))
+	}
+	for _, nativeView := range scene.NativeViews {
+		s.nativeViews = append(s.nativeViews, SurfaceBounds{Bounds: nativeView.Bounds, ContentMask: nativeView.ContentMask})
+	}
+}
+
+func trimScratchSlice[T any](slice []T) []T {
+	var zero T
+	if cap(slice)*int(unsafe.Sizeof(zero)) > maxScratchSliceBytes {
+		return nil
+	}
+	return slice[:0]
+}
+
+func (s *instanceWriteScratch) trim() {
+	s.pathPaints = trimScratchSlice(s.pathPaints)
+	s.pathCurves = trimScratchSlice(s.pathCurves)
+	s.pathTiles = trimScratchSlice(s.pathTiles)
+	s.surfaces = trimScratchSlice(s.surfaces)
+	s.nativeViews = trimScratchSlice(s.nativeViews)
+}
+
+func (s *instanceWriteScratch) clear() {
+	s.pathPaints = nil
+	s.pathCurves = nil
+	s.pathTiles = nil
+	s.surfaces = nil
+	s.nativeViews = nil
+}
+
+func writeInstances(scene *gpui.Scene, writer *instanceBufferWriter, scratch *instanceWriteScratch) (instanceBindings, error) {
+	if scratch == nil {
+		var local instanceWriteScratch
+		scratch = &local
+	}
+	defer scratch.trim()
+	scratch.populate(scene)
+
 	var b instanceBindings
 	var err error
 	if b.quads, err = writeInstanceSlice(writer, scene.Quads); err != nil {
 		return b, err
 	}
-	if b.pathTiles, err = writeInstanceSlice(writer, pathTiles); err != nil {
+	if b.pathTiles, err = writeInstanceSlice(writer, scratch.pathTiles); err != nil {
 		return b, err
 	}
-	if b.pathCurves, err = writeInstanceSlice(writer, pathCurves); err != nil {
+	if b.pathCurves, err = writeInstanceSlice(writer, scratch.pathCurves); err != nil {
 		return b, err
 	}
-	if b.pathPaints, err = writeInstanceSlice(writer, pathPaints); err != nil {
+	if b.pathPaints, err = writeInstanceSlice(writer, scratch.pathPaints); err != nil {
 		return b, err
 	}
 	if b.shadows, err = writeInstanceSlice(writer, scene.Shadows); err != nil {
@@ -1076,10 +1402,10 @@ func writeInstances(scene *gpui.Scene, writer *instanceBufferWriter) (instanceBi
 	if b.polychromeSprites, err = writeInstanceSlice(writer, scene.PolychromeSprites); err != nil {
 		return b, err
 	}
-	if b.surfaces, err = writeInstanceSlice(writer, surfaces); err != nil {
+	if b.surfaces, err = writeInstanceSlice(writer, scratch.surfaces); err != nil {
 		return b, err
 	}
-	if b.nativeViews, err = writeInstanceSlice(writer, nativeViews); err != nil {
+	if b.nativeViews, err = writeInstanceSlice(writer, scratch.nativeViews); err != nil {
 		return b, err
 	}
 	return b, nil

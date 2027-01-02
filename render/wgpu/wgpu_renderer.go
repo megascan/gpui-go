@@ -451,6 +451,9 @@ type wgpuRendererCore struct {
 	pathTileScratch         []gpui.PathTile
 	textureIDScratch        []gpui.AtlasTextureID
 	textureIDSeen           map[gpui.AtlasTextureID]struct{}
+	frameStaging            []byte
+	lowUsageFrames          uint32
+	peakFrameBytes          uint64
 }
 
 func (c *wgpuRendererCore) release() {
@@ -458,6 +461,7 @@ func (c *wgpuRendererCore) release() {
 		c.depthTexture.release()
 		c.depthTexture = nil
 	}
+	c.frameStaging = nil
 	c.resources.release()
 	if c.atlas != nil {
 		c.atlas.Clear()
@@ -1245,7 +1249,7 @@ func newWgpuRendererCore(context *WgpuContext, atlas *WgpuAtlas, targetFormat gp
 	if usesTextureInstanceData {
 		maxTextureDimension := limits.MaxTextureDimension2D
 		maxInstanceDataSize = min(uint64(maxTextureDimension)*uint64(maxTextureDimension)*instanceTextureTexelSize, maxInstanceBufferSize)
-		initialCapacity := min(uint64(2*1024*1024), maxInstanceDataSize)
+		initialCapacity := min(initialTextureInstanceCapacity, maxInstanceDataSize)
 		data, instanceDataCapacity = wgpuRendererCoreCreateInstanceTexture(device, initialCapacity, maxTextureDimension)
 		instanceDataAlignment = instanceTextureTexelSize
 		instanceBindGroups.textureInstances, instanceBindGroups.pathTiles = createTextureInstanceBindGroups(device, &bindGroupLayouts, data.view)
@@ -1531,6 +1535,7 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 		return
 	}
 
+	c.frameStaging = c.frameStaging[:0]
 	if bindings.quads, err = c.writeInstanceBinding(instanceOffset, quadBytes); err != nil {
 		return
 	}
@@ -1549,7 +1554,24 @@ func (c *wgpuRendererCore) writeInstances(scene *gpui.Scene, instanceOffset *uin
 	if bindings.subpixelSprites, err = c.writeInstanceBinding(instanceOffset, subpixelBytes); err != nil {
 		return
 	}
-	bindings.polychromeSprites, err = c.writeInstanceBinding(instanceOffset, polyBytes)
+	if bindings.polychromeSprites, err = c.writeInstanceBinding(instanceOffset, polyBytes); err != nil {
+		return
+	}
+	if len(c.frameStaging) != 0 {
+		if rem := uint64(len(c.frameStaging)) % instanceTextureTexelSize; rem != 0 {
+			pad := int(instanceTextureTexelSize - rem)
+			end := len(c.frameStaging) + pad
+			if cap(c.frameStaging) < end {
+				grown := make([]byte, end, max(end, cap(c.frameStaging)*2))
+				copy(grown, c.frameStaging)
+				c.frameStaging = grown
+			} else {
+				c.frameStaging = c.frameStaging[:end]
+				clear(c.frameStaging[end-pad : end])
+			}
+		}
+		c.writeInstanceTexture(0, c.frameStaging)
+	}
 	return
 }
 
@@ -1902,6 +1924,7 @@ func (c *wgpuRendererCore) reserveInstanceData(instanceOffset *uint64, size uint
 			return err
 		}
 		*instanceOffset = 0
+		c.frameStaging = c.frameStaging[:0]
 	}
 	return nil
 }
@@ -1916,6 +1939,7 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 			return instanceAllocation{}, err
 		}
 		offset = 0
+		c.frameStaging = c.frameStaging[:0]
 	}
 	*instanceOffset = offset + allocationSize
 
@@ -1929,7 +1953,15 @@ func (c *wgpuRendererCore) writeInstanceData(instanceOffset *uint64, instances i
 	}
 
 	if len(data) != 0 {
-		c.writeInstanceTexture(offset, data)
+		end := offset + uint64(len(data))
+		if uint64(cap(c.frameStaging)) < end {
+			grown := make([]byte, end, max(end, uint64(cap(c.frameStaging))*2))
+			copy(grown, c.frameStaging)
+			c.frameStaging = grown
+		} else {
+			c.frameStaging = c.frameStaging[:end]
+		}
+		copy(c.frameStaging[offset:end], data)
 	}
 	return instanceAllocation{
 		offset:        offset,
@@ -1993,9 +2025,23 @@ func (c *wgpuRendererCore) writeInstanceTexture(offset uint64, data []byte) {
 			slog.Error(fmt.Sprintf("instance texture write out of bounds; dropping %d bytes of instance data", len(data)-byteOffset))
 			return
 		}
-		availableTexels := uint64(width - x)
 		remainingBytes := len(data) - byteOffset
 		completeTexels := uint64(remainingBytes) / instanceTextureTexelSize
+		if x == 0 && completeTexels >= uint64(width) {
+			fullRows := min(completeTexels/uint64(width), uint64(height-y))
+			rowBytes := uint64(width) * instanceTextureTexelSize
+			byteCount := int(fullRows * rowBytes)
+			c.resources.queue.WriteTexture(
+				gpu.TexelCopyTextureInfo{Texture: target.texture, MipLevel: 0, Origin: gpu.Origin3d{X: 0, Y: y}, Aspect: gpu.TextureAspectAll},
+				data[byteOffset:byteOffset+byteCount],
+				gpu.TexelCopyBufferLayout{Offset: 0, BytesPerRow: uint32(rowBytes)},
+				gpu.Extent3d{Width: width, Height: uint32(fullRows), DepthOrArrayLayers: 1},
+			)
+			byteOffset += byteCount
+			texelOffset += fullRows * uint64(width)
+			continue
+		}
+		availableTexels := uint64(width - x)
 		texels := min(completeTexels, availableTexels)
 		if texels > 0 {
 			byteCount := int(texels * instanceTextureTexelSize)
@@ -2053,7 +2099,10 @@ func (c *wgpuRendererCore) growInstanceData(required uint64) error {
 	return nil
 }
 
-const instanceShrinkFrameThreshold uint32 = 300
+const (
+	initialTextureInstanceCapacity uint64 = 2 * 1024 * 1024
+	instanceShrinkFrameThreshold   uint32 = 300
+)
 
 func planStorageBufferShrink(buf *instanceBuffer) uint64 {
 	if buf.capacity <= buf.initialCapacity {
@@ -2106,8 +2155,36 @@ func (c *wgpuRendererCore) shrinkStorageBuffer(buf *instanceBuffer, bindGroup *g
 }
 
 func (c *wgpuRendererCore) maybeShrinkInstanceData() {
+	if c.usesTextureInstanceData {
+		used := uint64(len(c.frameStaging))
+		stagingCap := uint64(cap(c.frameStaging))
+		if stagingCap <= initialTextureInstanceCapacity*2 {
+			c.lowUsageFrames = 0
+			c.peakFrameBytes = 0
+			return
+		}
+		if used > c.peakFrameBytes {
+			c.peakFrameBytes = used
+		}
+		if used >= stagingCap/4 {
+			c.lowUsageFrames = 0
+			c.peakFrameBytes = 0
+			return
+		}
+		c.lowUsageFrames++
+		if c.lowUsageFrames < instanceShrinkFrameThreshold {
+			return
+		}
+		target := max(initialTextureInstanceCapacity, nextPowerOfTwo(max(c.peakFrameBytes, 1)*2))
+		c.lowUsageFrames = 0
+		c.peakFrameBytes = 0
+		if stagingCap > target*2 {
+			c.frameStaging = nil
+		}
+		return
+	}
 	storage := c.resources.instanceData.storage
-	if c.usesTextureInstanceData || storage == nil {
+	if storage == nil {
 		return
 	}
 	bg := &c.resources.instanceBindGroups

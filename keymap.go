@@ -16,6 +16,7 @@ type KeymapVersion struct {
 type Keymap struct {
 	bindings                 []KeyBinding
 	bindingIndicesByActionID map[reflect.Type][]int
+	bindingIndicesByFirstKey map[string][]int
 	disabledBindingIndices   []int
 	version                  KeymapVersion
 }
@@ -64,14 +65,22 @@ func (k *Keymap) Version() KeymapVersion {
 // AddBindings adds more bindings to the keymap.
 func (k *Keymap) AddBindings(bindings []KeyBinding) {
 	for _, binding := range bindings {
+		ix := len(k.bindings)
 		actionID := reflect.TypeOf(binding.Action())
 		if IsNoAction(binding.action) || IsUnbind(binding.action) {
-			k.disabledBindingIndices = append(k.disabledBindingIndices, len(k.bindings))
+			k.disabledBindingIndices = append(k.disabledBindingIndices, ix)
 		} else {
 			if k.bindingIndicesByActionID == nil {
 				k.bindingIndicesByActionID = make(map[reflect.Type][]int)
 			}
-			k.bindingIndicesByActionID[actionID] = append(k.bindingIndicesByActionID[actionID], len(k.bindings))
+			k.bindingIndicesByActionID[actionID] = append(k.bindingIndicesByActionID[actionID], ix)
+		}
+		if len(binding.keystrokes) > 0 {
+			if k.bindingIndicesByFirstKey == nil {
+				k.bindingIndicesByFirstKey = make(map[string][]int)
+			}
+			firstKey := binding.keystrokes[0].inner.Key
+			k.bindingIndicesByFirstKey[firstKey] = append(k.bindingIndicesByFirstKey[firstKey], ix)
 		}
 		k.bindings = append(k.bindings, binding)
 	}
@@ -84,6 +93,7 @@ func (k *Keymap) Clear() {
 	clear(k.bindings)
 	k.bindings = k.bindings[:0]
 	clear(k.bindingIndicesByActionID)
+	clear(k.bindingIndicesByFirstKey)
 	k.disabledBindingIndices = k.disabledBindingIndices[:0]
 	k.version.v++
 }
@@ -134,7 +144,12 @@ outer:
 // context, in precedence order (reverse of the order they were added to the keymap).
 func (k *Keymap) AllBindingsForInput(input []Keystroke) []KeyBinding {
 	var result []KeyBinding
-	for i := len(k.bindings) - 1; i >= 0; i-- {
+	var first *Keystroke
+	if len(input) > 0 {
+		first = &input[0]
+	}
+	it := k.candidateIndices(first)
+	for i, ok := it.next(); ok; i, ok = it.next() {
 		binding := &k.bindings[i]
 		if pending, ok := binding.MatchKeystrokes(input); ok && !pending {
 			result = append(result, binding.Clone())
@@ -143,17 +158,104 @@ func (k *Keymap) AllBindingsForInput(input []Keystroke) []KeyBinding {
 	return result
 }
 
-type indexedBinding struct {
-	ix      int
-	binding *KeyBinding
+type candidateIndexIter struct {
+	all  int
+	a, b []int
+	ia   int
+	ib   int
+	desc bool
 }
 
-func (k *Keymap) reversedBindings() []indexedBinding {
-	result := make([]indexedBinding, 0, len(k.bindings))
-	for i := len(k.bindings) - 1; i >= 0; i-- {
-		result = append(result, indexedBinding{ix: i, binding: &k.bindings[i]})
+func (k *Keymap) candidateIndices(first *Keystroke) candidateIndexIter {
+	if first == nil {
+		return candidateIndexIter{all: len(k.bindings) - 1, ia: -1, ib: -1}
 	}
-	return result
+	byKey := k.bindingIndicesByFirstKey[first.Key]
+	if keyChar, ok := first.KeyChar.Get(); ok && keyChar != first.Key {
+		byKeyChar := k.bindingIndicesByFirstKey[keyChar]
+		return candidateIndexIter{
+			all: -1,
+			a:   byKey,
+			b:   byKeyChar,
+			ia:  len(byKey) - 1,
+			ib:  len(byKeyChar) - 1,
+		}
+	}
+	return candidateIndexIter{
+		all: -1,
+		a:   byKey,
+		ia:  len(byKey) - 1,
+		ib:  -1,
+	}
+}
+
+func descendingBucketIter(primary, secondary []int) candidateIndexIter {
+	return candidateIndexIter{
+		all:  -1,
+		a:    primary,
+		b:    secondary,
+		desc: true,
+	}
+}
+
+func (it *candidateIndexIter) next() (int, bool) {
+	if it.all >= 0 {
+		ix := it.all
+		it.all--
+		return ix, true
+	}
+	if it.desc {
+		if it.ia < len(it.a) && it.ib < len(it.b) {
+			va, vb := it.a[it.ia], it.b[it.ib]
+			if va > vb {
+				it.ia++
+				return va, true
+			}
+			if vb > va {
+				it.ib++
+				return vb, true
+			}
+			it.ia++
+			it.ib++
+			return va, true
+		}
+		if it.ia < len(it.a) {
+			va := it.a[it.ia]
+			it.ia++
+			return va, true
+		}
+		if it.ib < len(it.b) {
+			vb := it.b[it.ib]
+			it.ib++
+			return vb, true
+		}
+		return 0, false
+	}
+	if it.ia >= 0 && it.ib >= 0 {
+		va, vb := it.a[it.ia], it.b[it.ib]
+		if va > vb {
+			it.ia--
+			return va, true
+		}
+		if vb > va {
+			it.ib--
+			return vb, true
+		}
+		it.ia--
+		it.ib--
+		return va, true
+	}
+	if it.ia >= 0 {
+		va := it.a[it.ia]
+		it.ia--
+		return va, true
+	}
+	if it.ib >= 0 {
+		vb := it.b[it.ib]
+		it.ib--
+		return vb, true
+	}
+	return 0, false
 }
 
 // BindingsForInput returns the bindings that match the given input, and whether more
@@ -170,7 +272,7 @@ func (k *Keymap) BindingsForInput[K any, PK interface {
 	*K
 	AsKeystroke
 }](input []K, contextStack []KeyContext) ([]KeyBinding, bool) {
-	bindings, pending := resolveBindingsForInput[K, PK](k, input, contextStack, k.reversedBindings())
+	bindings, pending := resolveBindingsForInput[K, PK](k, input, contextStack)
 	result := make([]KeyBinding, 0, len(bindings))
 	for _, binding := range bindings {
 		result = append(result, binding.binding.Clone())
@@ -192,12 +294,23 @@ type resolvedBinding struct {
 func resolveBindingsForInput[K any, PK interface {
 	*K
 	AsKeystroke
-}](k *Keymap, input []K, contextStack []KeyContext, keymapBindings []indexedBinding) ([]resolvedBinding, bool) {
+}](k *Keymap, input []K, contextStack []KeyContext) ([]resolvedBinding, bool) {
+	var first *Keystroke
+	if len(input) > 0 {
+		first = PK(&input[0]).AsKeystroke()
+	}
+	return resolveBindingsWithIter[K, PK](k, input, contextStack, k.candidateIndices(first))
+}
+
+func resolveBindingsWithIter[K any, PK interface {
+	*K
+	AsKeystroke
+}](k *Keymap, input []K, contextStack []KeyContext, it candidateIndexIter) ([]resolvedBinding, bool) {
 	var matchedBindings []matchedBinding
 	var pendingBindings []resolvedBinding
 
-	for _, entry := range keymapBindings {
-		binding := entry.binding
+	for ix, ok := it.next(); ok; ix, ok = it.next() {
+		binding := &k.bindings[ix]
 		pending, ok := binding.MatchKeystrokes[K, PK](input)
 		if !ok {
 			continue
@@ -208,10 +321,14 @@ func resolveBindingsForInput[K any, PK interface {
 		}
 
 		if !pending {
-			matchedBindings = append(matchedBindings, matchedBinding{depth: depth, ix: BindingIndex{entry.ix}, binding: binding})
+			matchedBindings = append(matchedBindings, matchedBinding{depth: depth, ix: BindingIndex{ix}, binding: binding})
 		} else {
-			pendingBindings = append(pendingBindings, resolvedBinding{ix: BindingIndex{entry.ix}, binding: binding})
+			pendingBindings = append(pendingBindings, resolvedBinding{ix: BindingIndex{ix}, binding: binding})
 		}
+	}
+
+	if len(matchedBindings) == 0 && len(pendingBindings) == 0 {
+		return nil, false
 	}
 
 	slices.SortStableFunc(matchedBindings, func(a, b matchedBinding) int {
@@ -292,17 +409,33 @@ func (k *Keymap) bindingEnabled(binding *KeyBinding, contexts []KeyContext) (int
 // in precedence order. It only includes bindings that dispatch would run for their full
 // keystrokes, so bindings disabled with `null` or Unbind are left out.
 func (k *Keymap) PossibleNextBindingsForInput(input []Keystroke, contextStack []KeyContext) []KeyBinding {
-	var bindingsExtendingInput []indexedBinding
-	for _, entry := range k.reversedBindings() {
-		if pending, ok := entry.binding.MatchKeystrokes(input); ok && pending {
-			bindingsExtendingInput = append(bindingsExtendingInput, entry)
+	var first *Keystroke
+	if len(input) > 0 {
+		first = &input[0]
+	}
+
+	var bindingsExtendingInput []int
+	it := k.candidateIndices(first)
+	for ix, ok := it.next(); ok; ix, ok = it.next() {
+		if pending, ok := k.bindings[ix].MatchKeystrokes(input); ok && pending {
+			bindingsExtendingInput = append(bindingsExtendingInput, ix)
 		}
+	}
+	if len(bindingsExtendingInput) == 0 {
+		return []KeyBinding{}
+	}
+
+	nextPos := len(input)
+	byNextKey := make(map[string][]int)
+	for _, ix := range bindingsExtendingInput {
+		nextKey := k.bindings[ix].keystrokes[nextPos].inner.Key
+		byNextKey[nextKey] = append(byNextKey[nextKey], ix)
 	}
 
 	var fullInput []Keystroke
 	var candidates []matchedBinding
-	for _, entry := range bindingsExtendingInput {
-		binding := entry.binding
+	for _, ix := range bindingsExtendingInput {
+		binding := &k.bindings[ix]
 		if IsNoAction(binding.action) || IsUnbind(binding.action) {
 			continue
 		}
@@ -311,12 +444,18 @@ func (k *Keymap) PossibleNextBindingsForInput(input []Keystroke, contextStack []
 			continue
 		}
 		fullInput = append(fullInput[:0], input...)
-		for i := len(input); i < len(binding.keystrokes); i++ {
+		for i := nextPos; i < len(binding.keystrokes); i++ {
 			fullInput = append(fullInput, *binding.keystrokes[i].AsKeystroke())
 		}
-		dispatched, _ := resolveBindingsForInput[Keystroke](k, fullInput, contextStack, bindingsExtendingInput)
-		if slices.ContainsFunc(dispatched, func(d resolvedBinding) bool { return d.ix == BindingIndex{entry.ix} }) {
-			candidates = append(candidates, matchedBinding{depth: depth, ix: BindingIndex{entry.ix}, binding: binding})
+		nextStroke := binding.keystrokes[nextPos].AsKeystroke()
+		primary := byNextKey[nextStroke.Key]
+		var secondary []int
+		if keyChar, ok := nextStroke.KeyChar.Get(); ok && keyChar != nextStroke.Key {
+			secondary = byNextKey[keyChar]
+		}
+		dispatched, _ := resolveBindingsWithIter[Keystroke](k, fullInput, contextStack, descendingBucketIter(primary, secondary))
+		if slices.ContainsFunc(dispatched, func(d resolvedBinding) bool { return d.ix == BindingIndex{ix} }) {
+			candidates = append(candidates, matchedBinding{depth: depth, ix: BindingIndex{ix}, binding: binding})
 		}
 	}
 	slices.SortFunc(candidates, func(a, b matchedBinding) int {

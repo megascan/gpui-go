@@ -74,6 +74,11 @@ type ParentElement interface {
 	Extend(elements []AnyElement)
 }
 
+type parentChildAppender interface {
+	appendChild(element AnyElement)
+	appendChildren(children []IntoElement)
+}
+
 // Parent is the ParentElement mixin; bind it with BindParent.
 type Parent[S ParentElement] struct {
 	self S
@@ -84,14 +89,30 @@ func BindParent[S ParentElement](m *Parent[S], self S) {
 	m.self = self
 }
 
+func appendParentChild[S ParentElement](self S, element AnyElement) {
+	if appender, ok := any(self).(parentChildAppender); ok {
+		appender.appendChild(element)
+		return
+	}
+	self.Extend([]AnyElement{element})
+}
+
 // Child adds a single child element.
 func (p *Parent[S]) Child(child IntoElement) S {
-	p.self.Extend([]AnyElement{child.IntoAnyElement()})
+	appendParentChild(p.self, child.IntoAnyElement())
 	return p.self
 }
 
 // Children adds multiple child elements.
 func (p *Parent[S]) Children(children ...IntoElement) S {
+	if appender, ok := any(p.self).(parentChildAppender); ok {
+		appender.appendChildren(children)
+		return p.self
+	}
+	if len(children) == 0 {
+		p.self.Extend(nil)
+		return p.self
+	}
 	elements := make([]AnyElement, 0, len(children))
 	for _, child := range children {
 		elements = append(elements, child.IntoAnyElement())
@@ -102,7 +123,8 @@ func (p *Parent[S]) Children(children ...IntoElement) S {
 
 // ChildText adds a text child, upstream's child("...").
 func (p *Parent[S]) ChildText(text string) S {
-	return p.Child(SharedString(text))
+	appendParentChild(p.self, SharedString(text).IntoAnyElement())
+	return p.self
 }
 
 type globalElementIDNode struct {
@@ -410,6 +432,9 @@ func (d *Drawable[RL, PP]) prepaint(window *Window, cx *App) {
 					node.SetBounds(a11yRectFromBounds(effectiveBounds, scale))
 					withA11y.WriteA11yInfo(&node)
 					window.a11y.nodeBounds[nodeID] = effectiveBounds
+					if expanded, ok := node.IsExpanded(); ok {
+						window.a11y.nodeExpanded[nodeID] = expanded
+					}
 					pushedA11yNode = window.a11y.nodes.push(nodeID, node)
 					if pushedA11yNode {
 						window.a11y.activeElement = activeA11yElement{
