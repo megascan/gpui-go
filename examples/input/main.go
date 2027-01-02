@@ -9,10 +9,9 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/go-text/typesetting/segmenter"
-
 	"github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/examples/internal/support"
+	"github.com/megascan/gpui-go/internal/grapheme"
 	"github.com/megascan/gpui-go/platform"
 )
 
@@ -432,16 +431,7 @@ func (t *TextInput) rangeFromUTF16(rangeUTF16 gpui.Range) gpui.Range {
 }
 
 func graphemeIndices(text string) []int {
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(text); err != nil {
-		return nil
-	}
-	it := seg.GraphemeIterator()
-	var out []int
-	for it.Next() {
-		out = append(out, it.Grapheme().OffsetInBytes)
-	}
-	return out
+	return grapheme.Indices(text)
 }
 
 func (t *TextInput) previousBoundary(offset int) int {

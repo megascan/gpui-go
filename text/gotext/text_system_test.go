@@ -671,3 +671,33 @@ func TestCosmicTextSystem_MultiRunGlyphSlicesHaveExactCapacityAndOrder(t *testin
 		t.Fatalf("empty layout = %+v, want nil Runs and zero metrics", empty)
 	}
 }
+
+type missingGlyphCollector struct {
+	missing []gpui.MissingGlyph
+}
+
+func (c *missingGlyphCollector) Report(missing []gpui.MissingGlyph) {
+	c.missing = append(c.missing, missing...)
+}
+
+func TestCosmicTextSystem_MissingGlyphsPreservesAdjacentEmojiBeforeZwj(t *testing.T) {
+	textSystem := NewTextSystemWithoutSystemFonts("Lilex")
+	if err := textSystem.AddFonts([][]byte{lilex}); err != nil {
+		t.Fatal(err)
+	}
+	fontID := mustFontID(t, textSystem, gpui.NewFont("Lilex"))
+	sink := &missingGlyphCollector{}
+	textSystem.SetMissingGlyphSink(sink)
+
+	text := "A界😀👨‍👩‍👧‍👦が"
+	textSystem.LayoutLine(text, gpui.Px(16), []gpui.FontRun{{Len: len(text), FontID: fontID}})
+
+	var got []string
+	for _, report := range sink.missing {
+		got = append(got, report.Grapheme())
+	}
+	want := []string{"界", "😀", "👨‍👩‍👧‍👦", "が"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("missing graphemes = %q, want %q", got, want)
+	}
+}

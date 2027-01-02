@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 // TruncateFrom determines whether to truncate text from the start or end.
@@ -124,14 +125,7 @@ func (p *peekableInts) nextIfLess(v int) bool {
 }
 
 func graphemeIndices(text string) []int {
-	var seg segmenter.Segmenter
-	seg.Init([]rune(text))
-	graphemes := seg.GraphemeIterator()
-	var out []int
-	for graphemes.Next() {
-		out = append(out, graphemes.Grapheme().OffsetInBytes)
-	}
-	return out
+	return grapheme.Indices(text)
 }
 
 func minU32(a, b uint32) uint32 {

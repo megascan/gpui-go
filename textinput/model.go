@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 const defaultMaxHistory = 200
@@ -641,28 +642,14 @@ func (m *Model) PrevGrapheme(i int) int {
 	q := min(i, len(s))
 	left := findSafeGraphemeLeft(s, snapRune(s, q-1))
 	right := findSafeGraphemeRight(s, snapRuneForward(s, q))
-	seg := getSegmenter()
-	if err := seg.InitWithString(s[left:right]); err != nil {
-		putSegmenter(seg, right-left)
-		prev := left
-		for _, b := range runeStarts(s[left:right]) {
-			if left+b >= i {
-				break
-			}
-			prev = left + b
-		}
-		return prev
-	}
 	prev := left
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		b := left + it.Grapheme().OffsetInBytes
+	for span := range grapheme.All(s[left:right]) {
+		b := left + span.Start
 		if b >= i {
 			break
 		}
 		prev = b
 	}
-	putSegmenter(seg, right-left)
 	return prev
 }
 
@@ -677,25 +664,12 @@ func (m *Model) NextGrapheme(i int) int {
 	}
 	left := findSafeGraphemeLeft(s, snapRune(s, i))
 	right := findSafeGraphemeRight(s, nextRuneStart(s, i))
-	seg := getSegmenter()
-	if err := seg.InitWithString(s[left:right]); err != nil {
-		putSegmenter(seg, right-left)
-		for _, b := range runeStarts(s[left:right]) {
-			if left+b > i {
-				return left + b
-			}
-		}
-		return right
-	}
-	it := seg.GraphemeIterator()
-	for it.Next() {
-		b := left + it.Grapheme().OffsetInBytes
+	for span := range grapheme.All(s[left:right]) {
+		b := left + span.Start
 		if b > i {
-			putSegmenter(seg, right-left)
 			return b
 		}
 	}
-	putSegmenter(seg, right-left)
 	return right
 }
 
@@ -1033,27 +1007,7 @@ func nextRuneStart(s string, i int) int {
 type span struct{ start, end int }
 
 func graphemes(s string) []int {
-	if s == "" {
-		return nil
-	}
-	var seg segmenter.Segmenter
-	if err := seg.InitWithString(s); err != nil {
-		return runeStarts(s)
-	}
-	it := seg.GraphemeIterator()
-	var out []int
-	for it.Next() {
-		out = append(out, it.Grapheme().OffsetInBytes)
-	}
-	return out
-}
-
-func runeStarts(s string) []int {
-	out := make([]int, 0, len(s))
-	for i := range s {
-		out = append(out, i)
-	}
-	return out
+	return grapheme.Indices(s)
 }
 
 func words(s string) []span {

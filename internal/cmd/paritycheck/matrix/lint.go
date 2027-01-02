@@ -41,7 +41,7 @@ var importRules = []osRule{
 	{"internal/win", []string{"windows"}},
 }
 
-var rootAllowedInternal = []string{"a11y", "scheduler", "sumtree", "collections", "refineable", "gpuiutil", "jsonschema", "internal/taffy", "internal/etagere", "internal/lyon"}
+var rootAllowedInternal = []string{"a11y", "scheduler", "sumtree", "collections", "refineable", "gpuiutil", "jsonschema", "internal/grapheme", "internal/taffy", "internal/etagere", "internal/lyon"}
 
 var rootForbiddenThirdParty = []string{"purego", "webgpu", "godbus", "gen2brain"}
 

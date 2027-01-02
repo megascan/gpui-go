@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/go-text/typesetting/segmenter"
+	"github.com/megascan/gpui-go/internal/grapheme"
 )
 
 func refSnapGrapheme(s string, i int) int {
@@ -240,15 +240,10 @@ func TestModel_SegmentationValueCopySafety(t *testing.T) {
 }
 
 func TestModel_SafeBoundaryTablesMatchSegmenter(t *testing.T) {
-	var seg segmenter.Segmenter
 	for r := rune(0x20); r <= 0x7E; r++ {
 		s := string([]rune{'a', r, 'b'})
-		if err := seg.InitWithString(s); err != nil {
-			t.Fatalf("InitWithString(%q): %v", s, err)
-		}
-		it := seg.GraphemeIterator()
 		count := 0
-		for it.Next() {
+		for range grapheme.All(s) {
 			count++
 		}
 		if count != 3 {
@@ -261,12 +256,8 @@ func TestModel_SafeBoundaryTablesMatchSegmenter(t *testing.T) {
 				continue
 			}
 			s := string([]rune{'a', r, 'b'})
-			if err := seg.InitWithString(s); err != nil {
-				t.Fatalf("InitWithString(%U): %v", r, err)
-			}
-			it := seg.GraphemeIterator()
 			count := 0
-			for it.Next() {
+			for range grapheme.All(s) {
 				count++
 			}
 			if count != 3 {
