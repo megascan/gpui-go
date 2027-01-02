@@ -3,16 +3,14 @@
 package common
 
 import (
-	"bytes"
 	"fmt"
 	"log/slog"
 	"runtime"
-	"strconv"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/scheduler"
 )
 
 type timerAfter struct {
@@ -182,7 +180,6 @@ func (s *PriorityQueueCalloopSender[T]) Close() {
 type PriorityQueueCalloopReceiver[T any] struct {
 	receiver *gpui.PriorityQueueReceiver[T]
 	source   *PingSource
-	ping     *Ping
 }
 
 // NewPriorityQueueCalloopReceiver creates a priority queue whose receiver is an event source.
@@ -192,10 +189,9 @@ func NewPriorityQueueCalloopReceiver[T any]() (*PriorityQueueCalloopSender[T], *
 		panic(fmt.Sprintf("Failed to create a Ping.: %v", err))
 	}
 	tx, rx := gpui.NewPriorityQueueReceiver[T]()
-	return newPriorityQueueCalloopSender(tx, ping.Clone()), &PriorityQueueCalloopReceiver[T]{
+	return newPriorityQueueCalloopSender(tx, ping), &PriorityQueueCalloopReceiver[T]{
 		receiver: rx,
 		source:   source,
-		ping:     ping,
 	}
 }
 
@@ -216,10 +212,8 @@ func (r *PriorityQueueCalloopReceiver[T]) Interest() Interest { return InterestR
 
 // ProcessEvents delivers every queued item, then Closed and removal once the senders are gone.
 func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, callback func(ChannelEvent[T])) (PostAction, error) {
-	clearReadiness := false
 	disconnected := false
 	action, err := r.source.ProcessEvents(readiness, func(struct{}) {
-		isEmpty := true
 		receiver := r.receiver.Clone()
 		defer receiver.Close()
 		for item, err := range receiver.TryIter() {
@@ -228,13 +222,9 @@ func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, cal
 				continue
 			}
 			callback(ChannelEvent[T]{Msg: item})
-			isEmpty = false
 		}
 		if disconnected {
 			callback(ChannelEvent[T]{Closed: true})
-		}
-		if isEmpty {
-			clearReadiness = true
 		}
 	})
 	if err != nil {
@@ -242,11 +232,8 @@ func (r *PriorityQueueCalloopReceiver[T]) ProcessEvents(readiness Readiness, cal
 	}
 	if disconnected {
 		return PostActionRemove, nil
-	} else if clearReadiness {
-		return action, nil
 	}
-	r.ping.Ping()
-	return PostActionContinue, nil
+	return action, nil
 }
 
 // Close drops the receiver and closes its ping source.
@@ -256,58 +243,9 @@ func (r *PriorityQueueCalloopReceiver[T]) Close() {
 }
 
 func goroutineID() int64 {
-	var buf [64]byte
-	n := runtime.Stack(buf[:], false)
-	b := bytes.TrimPrefix(buf[:n], []byte("goroutine "))
-	if i := bytes.IndexByte(b, ' '); i >= 0 {
-		b = b[:i]
-	}
-	id, err := strconv.ParseInt(string(b), 10, 64)
-	if err != nil {
-		return -1
-	}
-	return id
-}
-
-var stackBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, 8<<10)
-		return &b
-	},
+	return scheduler.CurrentGoroutineID()
 }
 
 func currentThreadGoroutineID() int64 {
-	id := goroutineID()
-	bufPtr := stackBufPool.Get().(*[]byte)
-	buf := *bufPtr
-	defer func() {
-		*bufPtr = buf
-		stackBufPool.Put(bufPtr)
-	}()
-	for {
-		n := runtime.Stack(buf, false)
-		if n < len(buf) {
-			buf = buf[:n]
-			break
-		}
-		buf = make([]byte, 2*len(buf))
-	}
-	marker := []byte("\ncreated by iter.Pull")
-	i := bytes.Index(buf, marker)
-	if i < 0 {
-		return id
-	}
-	rest := buf[i+len(marker):]
-	if j := bytes.IndexByte(rest, '\n'); j >= 0 {
-		rest = rest[:j]
-	}
-	k := bytes.LastIndex(rest, []byte(" in goroutine "))
-	if k < 0 {
-		return id
-	}
-	creator, err := strconv.ParseInt(string(bytes.TrimSpace(rest[k+len(" in goroutine "):])), 10, 64)
-	if err != nil {
-		return id
-	}
-	return creator
+	return scheduler.CurrentOwnerGoroutineID()
 }

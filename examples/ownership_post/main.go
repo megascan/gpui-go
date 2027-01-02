@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/megascan/gpui-go"
-	"github.com/megascan/gpui-go/examples/internal/support"
 	"github.com/megascan/gpui-go/platform"
 )
 
@@ -20,9 +19,6 @@ type Change struct {
 
 func runExample() {
 	platform.Application().Run(func(cx *gpui.App) {
-		if !support.LoadFonts(cx) {
-			return
-		}
 		counter := cx.New(func(_ *gpui.Context[Counter]) *Counter { return &Counter{count: 0} })
 		subscriber := cx.New(func(cx *gpui.Context[Counter]) *Counter {
 			cx.Subscribe(counter, func(subscriber *Counter, _ gpui.Entity[Counter], event *Change, _ *gpui.Context[Counter]) {
@@ -45,6 +41,7 @@ func runExample() {
 		}
 		subscriber.Release()
 		counter.Release()
+		cx.Quit()
 	})
 }
 

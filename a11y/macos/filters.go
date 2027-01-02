@@ -1,5 +1,3 @@
-//go:build darwin && !ios
-
 package macos
 
 import "github.com/megascan/gpui-go/a11y/consumer"

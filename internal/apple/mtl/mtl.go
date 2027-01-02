@@ -51,12 +51,12 @@ func Load() error {
 			loadErr = err
 			return
 		}
-		metal, err := purego.Dlopen(MetalPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		metal, err := purego.Dlopen(MetalPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("mtl: open %s: %w", MetalPath, err)
 			return
 		}
-		if _, err := purego.Dlopen(QuartzCorePath, purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		if _, err := purego.Dlopen(QuartzCorePath, purego.RTLD_NOW|purego.RTLD_LOCAL); err != nil {
 			loadErr = fmt.Errorf("mtl: open %s: %w", QuartzCorePath, err)
 			return
 		}
@@ -106,7 +106,9 @@ func setLabel(id objc.ID, label string) {
 		sendVoid(id, "setLabel:", objc.Nil)
 		return
 	}
-	sendVoid(id, "setLabel:", objc.NSStringFromGo(label))
+	labelStr := objc.NSStringFromGo(label)
+	defer objc.Release(labelStr)
+	sendVoid(id, "setLabel:", labelStr)
 }
 
 func nsError(err objc.ID) error {

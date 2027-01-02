@@ -63,7 +63,7 @@ var clientLib uintptr
 // Load opens libwayland-client.so.0 and resolves its symbols. It is safe to call repeatedly.
 func Load() error {
 	loadOnce.Do(func() {
-		lib, err := purego.Dlopen("libwayland-client.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("libwayland-client.so.0", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("wl: open libwayland-client.so.0: %w", err)
 			return
@@ -99,7 +99,7 @@ func Load() error {
 			{&wl_proxy_set_queue, "wl_proxy_set_queue"},
 		})
 		if loadErr == nil {
-			if libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_GLOBAL); err == nil {
+			if libc, err := purego.Dlopen("libc.so.6", purego.RTLD_NOW|purego.RTLD_LOCAL); err == nil {
 				if sym, err := purego.Dlsym(libc, "__errno_location"); err == nil {
 					purego.RegisterFunc(&errno_location, sym)
 				}
@@ -116,7 +116,7 @@ func LoadCursor() error {
 		return err
 	}
 	cursorOnce.Do(func() {
-		lib, err := purego.Dlopen("libwayland-cursor.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("libwayland-cursor.so.0", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			cursorErr = fmt.Errorf("wl: open libwayland-cursor.so.0: %w", err)
 			return

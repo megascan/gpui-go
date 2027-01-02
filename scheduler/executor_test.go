@@ -819,3 +819,282 @@ func TestExecutor_LocalExecutorDispatchCallback(t *testing.T) {
 		t.Fatalf("order = %v, want [1 2]", order)
 	}
 }
+
+type trackingRealtimeScheduler struct {
+	*fifoScheduler
+	wg sync.WaitGroup
+}
+
+func (s *trackingRealtimeScheduler) SpawnRealtime(f func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		f()
+	}()
+}
+
+func TestExecutor_SpawnRealtimeConcurrentCancel(t *testing.T) {
+	check := goroutineBaseline(t)
+	s := &trackingRealtimeScheduler{fifoScheduler: newFIFOScheduler()}
+	bg := NewBackgroundExecutor(s)
+
+	const tasks = 64
+	var started, deferred atomic.Int32
+	for i := range tasks {
+		var task *Task[int]
+		if i%2 == 0 {
+			_, rx := Oneshot[int]()
+			var parked atomic.Bool
+			task = bg.SpawnRealtime(func(cx *Scope) (int, error) {
+				started.Add(1)
+				defer deferred.Add(1)
+				parked.Store(true)
+				return rx.Recv(cx)
+			})
+			deadline := time.Now().Add(5 * time.Second)
+			for !parked.Load() {
+				if time.Now().After(deadline) {
+					t.Fatal("realtime task did not park")
+				}
+				runtime.Gosched()
+			}
+			var wg sync.WaitGroup
+			wg.Go(task.Cancel)
+			wg.Wait()
+		} else {
+			task = bg.SpawnRealtime(func(cx *Scope) (int, error) {
+				started.Add(1)
+				defer deferred.Add(1)
+				for range 20 {
+					y := Yield(1)
+					Await[struct{}](cx, &y)
+				}
+				return 1, nil
+			})
+			for range i % 5 {
+				runtime.Gosched()
+			}
+			task.Cancel()
+		}
+	}
+
+	s.wg.Wait()
+	if started.Load() != deferred.Load() {
+		t.Fatalf("%d realtime tasks started, %d unwound", started.Load(), deferred.Load())
+	}
+	check()
+}
+
+func TestExecutor_SpawnRealtimeAbandonedExitsCleanly(t *testing.T) {
+	check := goroutineBaseline(t)
+	s := &trackingRealtimeScheduler{fifoScheduler: newFIFOScheduler()}
+	bg := NewBackgroundExecutor(s)
+
+	completed := make(chan struct{})
+	_ = bg.SpawnRealtime(func(cx *Scope) (int, error) {
+		y := Yield(2)
+		Await[struct{}](cx, &y)
+		close(completed)
+		return 11, nil
+	})
+	<-completed
+
+	detachedDone := make(chan struct{})
+	bg.SpawnRealtime(func(cx *Scope) (int, error) {
+		y := Yield(1)
+		Await[struct{}](cx, &y)
+		close(detachedDone)
+		return 12, nil
+	}).Detach()
+	<-detachedDone
+
+	canceledEarly := bg.SpawnRealtime(func(cx *Scope) (int, error) {
+		_, rx := Oneshot[int]()
+		return rx.Recv(cx)
+	})
+	canceledEarly.Cancel()
+
+	s.wg.Wait()
+	check()
+}
+
+func TestExecutor_SpawnDedicatedThreadExitsWhileHoldingTaskOrWaker(t *testing.T) {
+	waitGoroutines := func(t *testing.T, before int) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			runtime.GC()
+			if runtime.NumGoroutine() <= before {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("dedicated goroutine did not exit: %d before, %d after", before, runtime.NumGoroutine())
+	}
+
+	t.Run("CompletedTaskHeld", func(t *testing.T) {
+		s := newFIFOScheduler()
+		before := runtime.NumGoroutine()
+		task := SpawnDedicatedThread(NewSessionID(201), s, func(e LocalExecutor, cx *Scope) (int, error) {
+			return 42, nil
+		})
+		deadline := time.Now().Add(5 * time.Second)
+		for !task.IsReady() {
+			if time.Now().After(deadline) {
+				t.Fatal("dedicated task did not complete")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		waitGoroutines(t, before)
+		r := BlockOn[Result[int]](task)
+		if r.Value != 42 || r.Err != nil {
+			t.Fatalf("got %v", r)
+		}
+		runtime.KeepAlive(task)
+	})
+
+	t.Run("ClonedWakerHeld", func(t *testing.T) {
+		s := newFIFOScheduler()
+		before := runtime.NumGoroutine()
+		wakerCh := make(chan Waker, 1)
+		task := SpawnDedicatedThread(NewSessionID(202), s, func(e LocalExecutor, cx *Scope) (int, error) {
+			Await(cx, PollFn(func(pcx *Context) (struct{}, bool) {
+				wakerCh <- pcx.Waker().Clone()
+				return struct{}{}, true
+			}))
+			return 7, nil
+		})
+		waker := <-wakerCh
+		r := BlockOn[Result[int]](task)
+		if r.Value != 7 || r.Err != nil {
+			t.Fatalf("got %v", r)
+		}
+		waitGoroutines(t, before)
+		waker.Wake()
+		waker.Drop()
+		runtime.KeepAlive(task)
+	})
+
+	t.Run("CanceledTaskAndWakerHeld", func(t *testing.T) {
+		s := newFIFOScheduler()
+		before := runtime.NumGoroutine()
+		wakerCh := make(chan Waker, 1)
+		_, rx := Oneshot[int]()
+		var deferred atomic.Bool
+		task := SpawnDedicatedThread(NewSessionID(203), s, func(e LocalExecutor, cx *Scope) (int, error) {
+			defer deferred.Store(true)
+			Await(cx, PollFn(func(pcx *Context) (struct{}, bool) {
+				wakerCh <- pcx.Waker().Clone()
+				return struct{}{}, true
+			}))
+			return rx.Recv(cx)
+		})
+		waker := <-wakerCh
+		task.Cancel()
+		deadline := time.Now().Add(5 * time.Second)
+		for !deferred.Load() {
+			if time.Now().After(deadline) {
+				t.Fatal("canceled dedicated task did not unwind")
+			}
+			time.Sleep(time.Millisecond)
+		}
+		waitGoroutines(t, before)
+		waker.Wake()
+		waker.Drop()
+		runtime.KeepAlive(task)
+	})
+}
+
+func TestExecutor_TaskConcurrentHandleOperations(t *testing.T) {
+	check := goroutineBaseline(t)
+	s := newThreadedScheduler()
+	bg := s.background()
+
+	for i := range 64 {
+		var task *Task[int]
+		switch i % 4 {
+		case 0:
+			task = ReadyTask(i)
+		case 1:
+			task = bg.Spawn(func(cx *Scope) (int, error) {
+				y := Yield(2)
+				Await[struct{}](cx, &y)
+				return i, nil
+			})
+		case 2:
+			inner := bg.Spawn(func(cx *Scope) (any, error) {
+				y := Yield(2)
+				Await[struct{}](cx, &y)
+				return i, nil
+			})
+			task = TaskAnyDowncast[int](inner)
+		case 3:
+			var delivery *rendezvousSender[int]
+			task, delivery = taskRendezvous[int]()
+			delivered := bg.Spawn(func(cx *Scope) (int, error) {
+				y := Yield(2)
+				Await[struct{}](cx, &y)
+				return i, nil
+			})
+			go func() {
+				delivery.deliver(delivered)
+			}()
+		}
+
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			_ = task.IsReady()
+		})
+		wg.Go(func() {
+			if i%2 == 0 {
+				task.Cancel()
+			} else {
+				task.Detach()
+			}
+		})
+		wg.Go(func() {
+			f := task.Fallible()
+			_, _ = f.Poll(NewContext(noopWaker{}))
+			f.Cancel()
+		})
+		wg.Go(func() {
+			defer func() {
+				if r := recover(); r != nil && r != "Task polled after completion" {
+					t.Errorf("unexpected panic: %v", r)
+				}
+			}()
+			_, _ = task.Poll(NewContext(noopWaker{}))
+		})
+		wg.Wait()
+	}
+
+	for i := range 32 {
+		task, delivery := taskRendezvous[int]()
+		tx, rx := Oneshot[int]()
+		var deferred atomic.Bool
+		delivered := bg.Spawn(func(cx *Scope) (int, error) {
+			defer deferred.Store(true)
+			return rx.Recv(cx)
+		})
+		delivery.deliver(delivered)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if i%2 == 0 {
+				task.Cancel()
+			} else {
+				task.Detach()
+			}
+		})
+		wg.Go(func() {
+			f := task.Fallible()
+			_, _ = f.Poll(NewContext(noopWaker{}))
+			f.Cancel()
+		})
+		wg.Wait()
+		task.Cancel()
+		delivered.Cancel()
+		tx.Close()
+	}
+
+	check()
+}

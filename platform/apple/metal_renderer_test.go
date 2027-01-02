@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unsafe"
 
@@ -264,4 +265,73 @@ func TestMetalRenderer_InputIndicesMatchSceneHeader(t *testing.T) {
 	if !strings.Contains(sceneHeader, "typedef struct SurfaceBounds {\n  struct Bounds_ScaledPixels bounds;\n  struct ContentMask_ScaledPixels content_mask;\n} SurfaceBounds;") {
 		t.Error("scene.h SurfaceBounds differs from the Go struct")
 	}
+}
+
+var testTrackedBufferDeallocs atomic.Int32
+
+func testTrackedBufferDealloc(this objc.ID, _ objc.SEL) {
+	testTrackedBufferDeallocs.Add(1)
+	objc.SendSuper[objc.ID](this, objc.Sel("dealloc"))
+}
+
+func TestInstanceBufferPool_DrainReleasesBuffersAndIsIdempotent(t *testing.T) {
+	var nilPool *InstanceBufferPool
+	nilPool.Drain()
+
+	objc.AutoreleasePool(func() {
+		class, err := objc.RegisterClass("GPUITestTrackedBuffer", objc.GetClass("NSObject"), nil, nil, []objc.MethodDef{
+			{Cmd: objc.Sel("dealloc"), Fn: testTrackedBufferDealloc},
+		})
+		if err != nil {
+			t.Fatalf("register tracked buffer class: %v", err)
+		}
+		before := testTrackedBufferDeallocs.Load()
+		pool := NewInstanceBufferPool()
+		first := objc.SendClass[objc.ID](class, objc.Sel("new"))
+		second := objc.SendClass[objc.ID](class, objc.Sel("new"))
+
+		pool.mu.Lock()
+		pool.release(instanceBuffer{metalBuffer: mtl.Buffer(first), size: pool.bufferSize})
+		pool.release(instanceBuffer{metalBuffer: mtl.Buffer(second), size: pool.bufferSize})
+		pool.mu.Unlock()
+
+		pool.Drain()
+		pool.mu.Lock()
+		remaining := len(pool.buffers)
+		pool.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("pooled buffers after Drain = %d, want 0", remaining)
+		}
+		if got := testTrackedBufferDeallocs.Load() - before; got != 2 {
+			t.Fatalf("deallocated buffers after Drain = %d, want 2", got)
+		}
+
+		pool.Drain()
+		if got := testTrackedBufferDeallocs.Load() - before; got != 2 {
+			t.Fatalf("deallocated buffers after second Drain = %d, want 2", got)
+		}
+	})
+}
+
+func TestMetalHeadlessRenderer_DestroyDrainsPrivateBufferPool(t *testing.T) {
+	skipWithoutMetal(t)
+	objc.AutoreleasePool(func() {
+		headless, err := NewMetalHeadlessRenderer()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := headless.RenderSceneToImage(new(gpui.Scene), gpui.NewSize(gpui.DevicePixels(16), gpui.DevicePixels(16))); err != nil {
+			headless.Destroy()
+			t.Fatal(err)
+		}
+		headless.Destroy()
+		pool := headless.renderer.instanceBufferPool
+		pool.mu.Lock()
+		remaining := len(pool.buffers)
+		pool.mu.Unlock()
+		if remaining != 0 {
+			t.Fatalf("headless pool buffers after Destroy = %d, want 0", remaining)
+		}
+		headless.Destroy()
+	})
 }

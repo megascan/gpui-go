@@ -103,7 +103,7 @@ var (
 
 func loadWeakFunctions() {
 	weakOnce.Do(func() {
-		lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		lib, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			panic(err)
 		}
@@ -320,6 +320,8 @@ func textInputViewClass() objc.Class {
 				return v(this).characterRangeAtPoint(point)
 			}},
 			{Cmd: objc.Sel("textInputView"), Fn: func(this objc.ID, _ objc.SEL) objc.ID { return v(this).textInputView() }},
+			{Cmd: objc.Sel("isAccessibilityElement"), Fn: func(_ objc.ID, _ objc.SEL) bool { return false }},
+			{Cmd: objc.Sel("accessibilityElementsHidden"), Fn: func(_ objc.ID, _ objc.SEL) bool { return true }},
 		}
 		textInputViewClassVal = mustRegisterTextClass(textInputViewClassName, "UIView", []string{"NSObject", "UIKeyInput", "UITextInputTraits", "UITextInput"}, methods)
 	})

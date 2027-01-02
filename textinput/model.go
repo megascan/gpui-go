@@ -2,6 +2,7 @@ package textinput
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -408,32 +409,103 @@ func (m *Model) SelectWordAt(i int) {
 }
 
 func (m *Model) wordRangeAt(i int) (int, int) {
-	i = snapRune(m.text, i)
-	if m.text == "" {
+	s := m.text
+	i = snapRune(s, i)
+	if s == "" {
 		return 0, 0
 	}
-	ws := words(m.text)
-	for _, w := range ws {
-		if i >= w.start && i < w.end {
-			return w.start, w.end
+	seg := getSegmenter()
+	maxWin := 0
+	radius := initialWordWindowRadius
+	left := findSafeWordLeft(s, max(0, i-radius))
+	right := findSafeWordRight(s, min(len(s), i+radius))
+	maxWin = max(maxWin, right-left)
+	if err := seg.InitWithString(s[left:right]); err != nil {
+		putSegmenter(seg, maxWin)
+		return 0, len(s)
+	}
+	var (
+		hasEndAtI   bool
+		endAtIStart int
+		hasGapStart bool
+		gapStart    int
+		hasGapEnd   bool
+		gapEnd      int
+	)
+	it := seg.WordIterator()
+	for it.Next() {
+		w := it.Word()
+		ws := left + w.OffsetInBytes
+		we := ws + w.LengthInBytes
+		if i >= ws && i < we {
+			putSegmenter(seg, maxWin)
+			return ws, we
+		}
+		if i == we {
+			hasEndAtI = true
+			endAtIStart = ws
+		}
+		if we <= i {
+			hasGapStart = true
+			gapStart = we
+		}
+		if ws > i && !hasGapEnd {
+			hasGapEnd = true
+			gapEnd = ws
 		}
 	}
-	for _, w := range ws {
-		if i == w.end {
-			return w.start, w.end
+	if hasEndAtI {
+		putSegmenter(seg, maxWin)
+		return endAtIStart, i
+	}
+	if !hasGapStart {
+		curRight := left
+		r := radius * 2
+		for curRight > 0 && !hasGapStart {
+			curLeft := findSafeWordLeft(s, max(0, curRight-r))
+			maxWin = max(maxWin, curRight-curLeft)
+			if err := seg.InitWithString(s[curLeft:curRight]); err != nil {
+				putSegmenter(seg, maxWin)
+				return 0, len(s)
+			}
+			wit := seg.WordIterator()
+			for wit.Next() {
+				w := wit.Word()
+				hasGapStart = true
+				gapStart = curLeft + w.OffsetInBytes + w.LengthInBytes
+			}
+			curRight = curLeft
+			r *= 2
+		}
+		if !hasGapStart {
+			gapStart = 0
 		}
 	}
-	start, end := 0, len(m.text)
-	for _, w := range ws {
-		if w.end <= i {
-			start = w.end
+	if !hasGapEnd {
+		curLeft := right
+		r := radius * 2
+		for curLeft < len(s) && !hasGapEnd {
+			curRight := findSafeWordRight(s, min(len(s), curLeft+r))
+			maxWin = max(maxWin, curRight-curLeft)
+			if err := seg.InitWithString(s[curLeft:curRight]); err != nil {
+				putSegmenter(seg, maxWin)
+				return 0, len(s)
+			}
+			wit := seg.WordIterator()
+			if wit.Next() {
+				w := wit.Word()
+				hasGapEnd = true
+				gapEnd = curLeft + w.OffsetInBytes
+			}
+			curLeft = curRight
+			r *= 2
 		}
-		if w.start > i {
-			end = w.start
-			break
+		if !hasGapEnd {
+			gapEnd = len(s)
 		}
 	}
-	return start, end
+	putSegmenter(seg, maxWin)
+	return gapStart, gapEnd
 }
 
 // Insert replaces the marked range, or else the selection, with typed or committed text. Control
@@ -476,9 +548,11 @@ func (m *Model) DeleteBackward(word bool) bool {
 	if m.head == 0 {
 		return false
 	}
-	from := m.PrevGrapheme(m.head)
+	var from int
 	if word {
 		from = m.PrevWordStart(m.head)
+	} else {
+		from = m.PrevGrapheme(m.head)
 	}
 	return m.replaceWith(from, m.head, "", editDeleteBackward)
 }
@@ -492,9 +566,11 @@ func (m *Model) DeleteForward(word bool) bool {
 	if m.head == len(m.text) {
 		return false
 	}
-	to := m.NextGrapheme(m.head)
+	var to int
 	if word {
 		to = m.NextWordEnd(m.head)
+	} else {
+		to = m.NextGrapheme(m.head)
 	}
 	return m.replaceWith(m.head, to, "", editDeleteForward)
 }
@@ -558,46 +634,149 @@ func (m *Model) SnapGrapheme(i int) int {
 
 // PrevGrapheme returns the start of the grapheme cluster before i.
 func (m *Model) PrevGrapheme(i int) int {
-	prev := 0
-	for _, b := range graphemes(m.text) {
+	s := m.text
+	if s == "" || i <= 0 {
+		return 0
+	}
+	q := min(i, len(s))
+	left := findSafeGraphemeLeft(s, snapRune(s, q-1))
+	right := findSafeGraphemeRight(s, snapRuneForward(s, q))
+	seg := getSegmenter()
+	if err := seg.InitWithString(s[left:right]); err != nil {
+		putSegmenter(seg, right-left)
+		prev := left
+		for _, b := range runeStarts(s[left:right]) {
+			if left+b >= i {
+				break
+			}
+			prev = left + b
+		}
+		return prev
+	}
+	prev := left
+	it := seg.GraphemeIterator()
+	for it.Next() {
+		b := left + it.Grapheme().OffsetInBytes
 		if b >= i {
 			break
 		}
 		prev = b
 	}
+	putSegmenter(seg, right-left)
 	return prev
 }
 
 // NextGrapheme returns the end of the grapheme cluster that starts at or contains i.
 func (m *Model) NextGrapheme(i int) int {
-	for _, b := range graphemes(m.text) {
+	s := m.text
+	if s == "" || i < 0 {
+		return 0
+	}
+	if i >= len(s) {
+		return len(s)
+	}
+	left := findSafeGraphemeLeft(s, snapRune(s, i))
+	right := findSafeGraphemeRight(s, nextRuneStart(s, i))
+	seg := getSegmenter()
+	if err := seg.InitWithString(s[left:right]); err != nil {
+		putSegmenter(seg, right-left)
+		for _, b := range runeStarts(s[left:right]) {
+			if left+b > i {
+				return left + b
+			}
+		}
+		return right
+	}
+	it := seg.GraphemeIterator()
+	for it.Next() {
+		b := left + it.Grapheme().OffsetInBytes
 		if b > i {
+			putSegmenter(seg, right-left)
 			return b
 		}
 	}
-	return len(m.text)
+	putSegmenter(seg, right-left)
+	return right
 }
 
 // PrevWordStart returns the start of the nearest word (UAX #29) that starts before i, or 0.
 func (m *Model) PrevWordStart(i int) int {
-	prev := 0
-	for _, w := range words(m.text) {
-		if w.start >= i {
-			break
-		}
-		prev = w.start
+	s := m.text
+	if s == "" || i <= 0 {
+		return 0
 	}
-	return prev
+	q := min(i, len(s))
+	seg := getSegmenter()
+	maxWin := 0
+	radius := initialWordWindowRadius
+	left := findSafeWordLeft(s, max(0, q-radius))
+	right := findSafeWordRight(s, min(len(s), q+radius))
+	for {
+		maxWin = max(maxWin, right-left)
+		if err := seg.InitWithString(s[left:right]); err != nil {
+			putSegmenter(seg, maxWin)
+			return 0
+		}
+		found := false
+		prev := 0
+		it := seg.WordIterator()
+		for it.Next() {
+			start := left + it.Word().OffsetInBytes
+			if start >= i {
+				break
+			}
+			prev = start
+			found = true
+		}
+		if found {
+			putSegmenter(seg, maxWin)
+			return prev
+		}
+		if left == 0 {
+			putSegmenter(seg, maxWin)
+			return 0
+		}
+		right = left
+		radius *= 2
+		left = findSafeWordLeft(s, max(0, right-radius))
+	}
 }
 
 // NextWordEnd returns the end of the nearest word (UAX #29) that ends after i, or len(Text).
 func (m *Model) NextWordEnd(i int) int {
-	for _, w := range words(m.text) {
-		if w.end > i {
-			return w.end
-		}
+	s := m.text
+	if s == "" || i >= len(s) {
+		return len(s)
 	}
-	return len(m.text)
+	q := max(0, i)
+	seg := getSegmenter()
+	maxWin := 0
+	radius := initialWordWindowRadius
+	left := findSafeWordLeft(s, max(0, q-radius))
+	right := findSafeWordRight(s, min(len(s), q+radius))
+	for {
+		maxWin = max(maxWin, right-left)
+		if err := seg.InitWithString(s[left:right]); err != nil {
+			putSegmenter(seg, maxWin)
+			return len(s)
+		}
+		it := seg.WordIterator()
+		for it.Next() {
+			w := it.Word()
+			end := left + w.OffsetInBytes + w.LengthInBytes
+			if end > i {
+				putSegmenter(seg, maxWin)
+				return end
+			}
+		}
+		if right == len(s) {
+			putSegmenter(seg, maxWin)
+			return len(s)
+		}
+		left = right
+		radius *= 2
+		right = findSafeWordRight(s, min(len(s), left+radius))
+	}
 }
 
 // ToUTF16 converts a byte offset in Text to a UTF-16 offset.
@@ -717,6 +896,138 @@ func isSingleGraphemeInsert(s string) bool {
 		return false
 	}
 	return len(graphemes(s)) == 1
+}
+
+const (
+	initialWordWindowRadius = 64
+	maxPooledWindowBytes    = 4096
+)
+
+var segmenterPool = sync.Pool{
+	New: func() any { return new(segmenter.Segmenter) },
+}
+
+func getSegmenter() *segmenter.Segmenter {
+	return segmenterPool.Get().(*segmenter.Segmenter)
+}
+
+func putSegmenter(seg *segmenter.Segmenter, windowBytes int) {
+	if windowBytes <= maxPooledWindowBytes {
+		segmenterPool.Put(seg)
+	}
+}
+
+func isSafeGraphemeRune(r rune) bool {
+	return (r >= 0x20 && r <= 0x7E) ||
+		(r >= 0x4E00 && r <= 0x9FFF) ||
+		(r >= 0x3041 && r <= 0x3096) ||
+		(r >= 0x30A1 && r <= 0x30FA)
+}
+
+func isSafeGraphemeBoundary(s string, pos int) bool {
+	if pos <= 0 || pos >= len(s) {
+		return true
+	}
+	if s[pos-1] == '\n' {
+		return true
+	}
+	prevR, prevSize := utf8.DecodeLastRuneInString(s[:pos])
+	if prevR == utf8.RuneError && prevSize == 1 {
+		return false
+	}
+	currR, currSize := utf8.DecodeRuneInString(s[pos:])
+	if currR == utf8.RuneError && currSize == 1 {
+		return false
+	}
+	return isSafeGraphemeRune(prevR) && isSafeGraphemeRune(currR)
+}
+
+func findSafeGraphemeLeft(s string, pos int) int {
+	pos = snapRune(s, pos)
+	for pos > 0 && !isSafeGraphemeBoundary(s, pos) {
+		_, size := utf8.DecodeLastRuneInString(s[:pos])
+		if size <= 0 {
+			break
+		}
+		pos -= size
+	}
+	return pos
+}
+
+func findSafeGraphemeRight(s string, pos int) int {
+	pos = snapRuneForward(s, pos)
+	for pos < len(s) && !isSafeGraphemeBoundary(s, pos) {
+		_, size := utf8.DecodeRuneInString(s[pos:])
+		if size <= 0 {
+			break
+		}
+		pos += size
+	}
+	return pos
+}
+
+func isSafeWordSepByte(b byte) bool {
+	switch b {
+	case ' ', '\t',
+		'!', '#', '$', '%', '&', '(', ')', '*', '+', '-', '/',
+		'<', '=', '>', '?', '@', '[', '\\', ']', '^', '`', '{', '|', '}', '~':
+		return true
+	}
+	return false
+}
+
+func isSafeWordBoundary(s string, pos int) bool {
+	if pos <= 0 || pos >= len(s) {
+		return true
+	}
+	if s[pos-1] == '\n' {
+		return true
+	}
+	return isSafeWordSepByte(s[pos-1]) && s[pos] < utf8.RuneSelf
+}
+
+func findSafeWordLeft(s string, pos int) int {
+	pos = snapRune(s, pos)
+	for pos > 0 && !isSafeWordBoundary(s, pos) {
+		_, size := utf8.DecodeLastRuneInString(s[:pos])
+		if size <= 0 {
+			break
+		}
+		pos -= size
+	}
+	return pos
+}
+
+func findSafeWordRight(s string, pos int) int {
+	pos = snapRuneForward(s, pos)
+	for pos < len(s) && !isSafeWordBoundary(s, pos) {
+		_, size := utf8.DecodeRuneInString(s[pos:])
+		if size <= 0 {
+			break
+		}
+		pos += size
+	}
+	return pos
+}
+
+func snapRuneForward(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
+}
+
+func nextRuneStart(s string, i int) int {
+	i = max(0, min(i, len(s)))
+	if i >= len(s) {
+		return len(s)
+	}
+	i++
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
 }
 
 type span struct{ start, end int }

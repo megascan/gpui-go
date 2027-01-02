@@ -15,7 +15,9 @@ type LayerShellExample struct{}
 func NewLayerShellExample(cx *gpui.Context[LayerShellExample]) *LayerShellExample {
 	cx.Spawn[struct{}](func(this gpui.WeakEntity[LayerShellExample], cx *gpui.AsyncApp) (struct{}, error) {
 		for {
-			_ = this.Update(cx, func(_ *LayerShellExample, cx *gpui.Context[LayerShellExample]) { cx.Notify() })
+			if err := this.Update(cx, func(_ *LayerShellExample, cx *gpui.Context[LayerShellExample]) { cx.Notify() }); err != nil {
+				return struct{}{}, nil
+			}
 			if _, err := cx.BackgroundExecutor().Timer(500 * time.Millisecond).Await(cx); err != nil {
 				return struct{}{}, err
 			}

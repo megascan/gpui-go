@@ -88,7 +88,7 @@ func LoadPointer(p uintptr) uintptr {
 // Load opens CoreFoundation and resolves its symbols. It is safe to call repeatedly.
 func Load() error {
 	loadOnce.Do(func() {
-		h, err := purego.Dlopen(CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		h, err := purego.Dlopen(CoreFoundationPath, purego.RTLD_NOW|purego.RTLD_LOCAL)
 		if err != nil {
 			loadErr = fmt.Errorf("cf: open %s: %w", CoreFoundationPath, err)
 			return

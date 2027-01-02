@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/megascan/gpui-go"
+	"github.com/megascan/gpui-go/a11y"
 )
 
 type sliderHost struct {
@@ -306,5 +307,145 @@ func TestSlider_KeyboardStepEases(t *testing.T) {
 		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { window.Refresh() })
 		f.cx.RunUntilParked()
 		check(t, "lands", f.host().thumbs[0].Fraction, 0.5)
+	})
+}
+
+func TestSlider_DefaultTargetSizeAndA11yBounds(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		f := newSliderFixture(tc, []float64{2, 8}, Model{Min: 0, Max: 10, Step: 1})
+		defer f.release()
+
+		trackBounds := f.host().handle.s.bounds
+		if trackBounds.Size.Height < gpui.Px(24) {
+			t.Fatalf("default slider track height = %v, want >= 24px", trackBounds.Size.Height)
+		}
+
+		var scale float32
+		f.cx.Update(func(window *gpui.Window, _ *gpui.App) { scale = window.ScaleFactor() })
+		f.cx.ActivateA11y()
+		update, ok := f.cx.LastA11yTreeUpdate()
+		if !ok {
+			t.Fatal("missing a11y update")
+		}
+		slidersFound := 0
+		for _, entry := range update.Nodes {
+			if entry.Node.Role() != a11y.RoleSlider {
+				continue
+			}
+			slidersFound++
+			bounds, ok := entry.Node.Bounds()
+			if !ok {
+				t.Fatal("slider thumb missing a11y bounds")
+			}
+			w := (bounds.X1 - bounds.X0) / float64(scale)
+			h := (bounds.Y1 - bounds.Y0) / float64(scale)
+			if w < 24 || h < 24 {
+				t.Fatalf("slider thumb a11y bounds = %.1fx%.1f logical px, want >= 24x24", w, h)
+			}
+		}
+		if slidersFound != 2 {
+			t.Fatalf("found %d slider a11y nodes, want 2", slidersFound)
+		}
+	})
+}
+
+type sliderElementStateDropView struct {
+	mounted bool
+	weaks   []gpui.WeakFocusHandle
+}
+
+func (v *sliderElementStateDropView) Render(_ *gpui.Window, _ *gpui.Context[sliderElementStateDropView]) gpui.IntoElement {
+	if !v.mounted {
+		return gpui.NewDiv().SizeFull()
+	}
+	return gpui.NewDiv().SizeFull().Child(gpui.NewCanvas(
+		func(gpui.Bounds[gpui.Pixels], *gpui.Window, *gpui.App) struct{} { return struct{}{} },
+		func(_ gpui.Bounds[gpui.Pixels], _ struct{}, window *gpui.Window, cx *gpui.App) {
+			window.WithGlobalID(gpui.NewElementID("drop-slider-handle"), func(id *gpui.GlobalElementID, window *gpui.Window) struct{} {
+				return window.WithElementState(id, func(state gpui.Option[Handle], _ *gpui.Window) (struct{}, Handle) {
+					if h, ok := state.Get(); ok {
+						return struct{}{}, h
+					}
+					h := NewHandle()
+					h.ensureFocus(2, Options{}, cx)
+					v.weaks = make([]gpui.WeakFocusHandle, len(h.s.focus))
+					for i, fh := range h.s.focus {
+						v.weaks[i] = fh.Downgrade()
+					}
+					return struct{}{}, h
+				})
+			})
+			window.WithGlobalID(gpui.NewElementID("drop-slider-handle-zero"), func(id *gpui.GlobalElementID, window *gpui.Window) struct{} {
+				return window.WithElementState(id, func(state gpui.Option[Handle], _ *gpui.Window) (struct{}, Handle) {
+					if h, ok := state.Get(); ok {
+						return struct{}{}, h
+					}
+					return struct{}{}, Handle{}
+				})
+			})
+		},
+	).SizeFull())
+}
+
+func TestSliderHandle_DropElementStateOnUnmountAndWindowClose(t *testing.T) {
+	gpui.RunTest(t, func(tc *gpui.TestRun) {
+		var zero Handle
+		zero.Release()
+
+		view, cx := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[sliderElementStateDropView]) *sliderElementStateDropView {
+			return &sliderElementStateDropView{mounted: true}
+		})
+		defer view.Release()
+		cx.RunUntilParked()
+
+		var weaks []gpui.WeakFocusHandle
+		cx.Update(func(_ *gpui.Window, app *gpui.App) {
+			view.Update(app, func(v *sliderElementStateDropView, cx *gpui.Context[sliderElementStateDropView]) {
+				weaks = v.weaks
+				if len(weaks) != 2 {
+					t.Fatalf("thumb focus count = %d, want 2", len(weaks))
+				}
+				for i, w := range weaks {
+					fh, ok := w.Upgrade()
+					if !ok {
+						t.Fatalf("slider focus handle %d not live while mounted", i)
+					}
+					fh.Release()
+				}
+				v.mounted = false
+				cx.Notify()
+			})
+		})
+		cx.RunUntilParked()
+
+		for i, w := range weaks {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("slider focus handle %d still live after unmount", i)
+			}
+		}
+
+		view2, cx2 := tc.Cx().AddWindowView(func(_ *gpui.Window, _ *gpui.Context[sliderElementStateDropView]) *sliderElementStateDropView {
+			return &sliderElementStateDropView{mounted: true}
+		})
+		cx2.RunUntilParked()
+
+		var weaks2 []gpui.WeakFocusHandle
+		cx2.Update(func(window *gpui.Window, app *gpui.App) {
+			weaks2 = view2.Read(app).weaks
+			window.RemoveWindow()
+		})
+		view2.Release()
+		cx2.RunUntilParked()
+
+		if len(weaks2) != 2 {
+			t.Fatalf("window2 thumb focus count = %d, want 2", len(weaks2))
+		}
+		for i, w := range weaks2 {
+			if fh, ok := w.Upgrade(); ok {
+				fh.Release()
+				t.Fatalf("slider focus handle %d still live after window close", i)
+			}
+		}
 	})
 }

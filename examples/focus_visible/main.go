@@ -111,6 +111,14 @@ func NewExample(window *gpui.Window, cx *gpui.Context[Example]) *Example {
 	}
 }
 
+// Drop releases the view's focus handles.
+func (e *Example) Drop(_ *gpui.App) {
+	e.focusHandle.Release()
+	for _, item := range e.items {
+		item.handle.Release()
+	}
+}
+
 func (e *Example) onTab(_ *Tab, window *gpui.Window, cx *gpui.Context[Example]) {
 	window.FocusNext(cx.App)
 	e.message = "Pressed Tab - focus-visible border should appear!"

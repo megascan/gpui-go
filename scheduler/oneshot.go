@@ -9,6 +9,7 @@ type oneshotState[T any] struct {
 	senderClosed   bool
 	receiverClosed bool
 	rxWaker        Waker
+	txWaker        Waker
 }
 
 // OneshotSender is the sending half of a oneshot channel. Close is its drop.
@@ -37,8 +38,11 @@ func (tx *OneshotSender[T]) Send(v T) error {
 		panic("scheduler: OneshotSender used after Send or Close")
 	}
 	s.senderClosed = true
+	txW := s.txWaker
+	s.txWaker = nil
 	if s.receiverClosed {
 		s.mu.Unlock()
+		dropAwaiter(txW)
 		return ErrCanceled
 	}
 	s.value = v
@@ -46,6 +50,7 @@ func (tx *OneshotSender[T]) Send(v T) error {
 	w := s.rxWaker
 	s.rxWaker = nil
 	s.mu.Unlock()
+	dropAwaiter(txW)
 	wakeAwaiter(w)
 	return nil
 }
@@ -61,7 +66,10 @@ func (tx *OneshotSender[T]) Close() {
 	s.senderClosed = true
 	w := s.rxWaker
 	s.rxWaker = nil
+	txW := s.txWaker
+	s.txWaker = nil
 	s.mu.Unlock()
+	dropAwaiter(txW)
 	wakeAwaiter(w)
 }
 
@@ -71,6 +79,41 @@ func (tx *OneshotSender[T]) IsCanceled() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.receiverClosed
+}
+
+type oneshotCancellation[T any] struct {
+	s *oneshotState[T]
+}
+
+// Cancellation returns a Future that resolves when the receiver is dropped
+// (futures::channel::oneshot::Sender::cancellation).
+func (tx *OneshotSender[T]) Cancellation() Future[struct{}] {
+	return &oneshotCancellation[T]{s: tx.s}
+}
+
+func (c *oneshotCancellation[T]) Poll(cx *Context) (struct{}, bool) {
+	s := c.s
+	clone := cx.Waker().Clone()
+	s.mu.Lock()
+	if s.receiverClosed {
+		s.mu.Unlock()
+		clone.Drop()
+		return struct{}{}, true
+	}
+	old := s.txWaker
+	s.txWaker = clone
+	s.mu.Unlock()
+	dropAwaiter(old)
+	return struct{}{}, false
+}
+
+func (c *oneshotCancellation[T]) Cancel() {
+	s := c.s
+	s.mu.Lock()
+	w := s.txWaker
+	s.txWaker = nil
+	s.mu.Unlock()
+	dropAwaiter(w)
 }
 
 // Poll resolves to the sent value, or to ErrCanceled once the sender is dropped without sending.
@@ -138,8 +181,11 @@ func (rx *OneshotReceiver[T]) Close() {
 	s.hasValue = false
 	w := s.rxWaker
 	s.rxWaker = nil
+	txW := s.txWaker
+	s.txWaker = nil
 	s.mu.Unlock()
 	dropAwaiter(w)
+	wakeAwaiter(txW)
 }
 
 // Cancel is Close; it lets Await, Select and Join drop an owned receiver.

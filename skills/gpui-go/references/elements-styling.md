@@ -2,6 +2,7 @@
 
 ## Contents
 - Div, mixins and the receiver-type rule
+- Layout observers and accessibility (ARIA)
 - Units, colors and text
 - Hover, active and focus styles
 - Conditional styling and children
@@ -18,18 +19,30 @@
 
 `gpui.NewDiv()` returns `*gpui.Div`, which embeds these mixins:
 - `Styled`: the 3000+ Tailwind-style methods in `styled.go` and `styled_gen.go`
-- `Interactive`: mouse and key listeners, `Hover`, `KeyContext`, `OnAction`, `TrackFocus`, `DebugSelector`, `OnDrop`
+- `Interactive`: mouse and key listeners, `Hover`, `KeyContext`, `OnAction`, `TrackFocus`, `FocusTrap`, `FocusTrapWhen`, `DebugSelector`, `OnDrop`
 - `InteractiveID`: `ID`
 - `Parent`: `Child`, `Children`, `ChildText`
 - `Fluent`: `When`, `WhenElse`, `WhenSome`, `WhenNone`, `Map`
 
-Every method returns the receiver type, so chains keep their type. `.ID(x)` returns `*gpui.Stateful[*gpui.Div]`, which adds `StatefulInteractive`: `OnClick`, `OnAuxClick`, `Active`, `OnHover`, `Tooltip`, `OnDrag`, `OverflowScroll`, `OverflowYScroll`, `TrackScroll` and `Focusable`. A helper that returns `*gpui.Div` therefore can't be followed by `OnClick` until something calls `.ID(...)`.
+Every method returns the receiver type, so chains keep their type. `.ID(x)` returns `*gpui.Stateful[*gpui.Div]`, which adds `StatefulInteractive`: `OnClick`, `OnAuxClick`, `Active`, `OnHover`, `OnBoundsChanged`, `OnSizeChanged`, `Tooltip`, `OnDrag`, `OverflowScroll`, `OverflowYScroll`, `TrackScroll`, `Focusable`, `FocusTrapOptions`, and the `Aria*` / `Role` setters. A helper that returns `*gpui.Div` therefore can't be followed by `OnClick` or `OnBoundsChanged` until something calls `.ID(...)`.
 
 - `ID` accepts the `gpui.ElementIDSource` set: `~string`, `~int`, `~int32`, `~uint`, `~uint32`, `~uint64`, `gpui.ElementID`, `*gpui.FocusHandle`, `*gpui.SourceLocation`, `[16]byte` (UUID) and `[20]byte` (opaque id). Other int kinds (`int64`, `uint8`, ...) need a conversion. For composite ids use `gpui.ElementIDNamedInteger("row", uint64(ix))`.
 - IDs must be stable between frames and unique among siblings. Scroll offsets, hover and active state, and animations are all keyed by them.
 - Tailwind scale: `P2`, `Px4`, `Gap3`, `Size8`, `W64`, `H32`, `RoundedMd`, `TextSm`, `ShadowLg`, `Border1`, `BorderB1`, ... Fractions keep the underscore (`W1_2`).
 - Layout: `Flex`, `FlexCol`, `FlexRow`, `Flex1`, `FlexGrow`, `FlexShrink0`, `FlexWrap`, `ItemsCenter`, `JustifyCenter`, `JustifyBetween`, `Grid`, `GridCols(n)`, `Relative`, `Absolute`, `Top`/`Left`/`Inset0`, `OverflowHidden`, `SizeFull`, `WFull`, `HFull`.
 - `SizeFull` only works when the parent has a size. A window root is sized, but each nested level must be sized too (`Flex1` inside a flex parent also works).
+
+## Layout observers and accessibility (ARIA)
+
+On any stateful element (after `.ID(...)`):
+- **Bounds & size observers** (invoked during prepaint on first layout and whenever the value changes):
+  - `OnBoundsChanged(func(bounds gpui.Bounds[gpui.Pixels], window *gpui.Window, cx *gpui.App))`
+  - `OnSizeChanged(func(size gpui.Size[gpui.Pixels], window *gpui.Window, cx *gpui.App))` (ignores origin shifts; useful for responsive column counts such as `ui.VirtualGrid`)
+- **ARIA & role setters** (on `StatefulInteractive`, using `github.com/megascan/gpui-go/a11y` types where applicable):
+  - Identity and naming: `Role(a11y.Role)`, `AccessibilityID(gpui.SharedString)`, `AriaLabel(gpui.SharedString)`, `AriaDescription(gpui.SharedString)`, `AriaKeyshortcuts(gpui.SharedString)`
+  - State: `AriaSelected(bool)`, `AriaExpanded(bool)`, `AriaDisabled(bool)`, `AriaReadOnly(bool)`, `AriaModal(bool)`, `AriaToggled(a11y.Toggled)`, `AriaLive(a11y.Live)`, `AriaHasPopup(a11y.HasPopup)`
+  - Value and range: `AriaValue(gpui.SharedString)`, `AriaPlaceholder(gpui.SharedString)`, `AriaNumericValue(float64)`, `AriaNumericValueStep(float64)`, `AriaMinNumericValue(float64)`, `AriaMaxNumericValue(float64)`, `AriaOrientation(a11y.Orientation)`
+  - Hierarchy and synthetic trees: `AriaLevel(int)`, `AriaPositionInSet(int)`, `AriaSizeOfSet(int)`, `AriaActiveDescendant()`, `A11ySyntheticChildren(func(*gpui.A11ySubtreeBuilder))`
 
 ## Units, colors and text
 
@@ -211,7 +224,13 @@ func (f *Feed) Append(post string, cx *gpui.Context[Feed]) {
 }
 ```
 
-`ListAlignmentBottom` gives a chat-style list. Other `ListState` methods are `Reset(n)`, `ScrollToRevealItem(ix)` and `MeasureAll()`.
+`ListAlignmentBottom` gives a chat-style list. Key `ListState` methods:
+- **Tail following**: `SetFollowMode(gpui.FollowModeTail)` auto-scrolls along with new tail items and re-engages when the user scrolls back to the bottom (`gpui.FollowModeNormal` disables it); `PauseFollowingTail()` freezes position without leaving tail mode; `IsFollowingTail()` reports active following.
+- **Sizing & height hints**: `WithEstimatedHeight(func(ix int) gpui.Pixels)` supplies per-item initial height hints for unmeasured items (also used across `Splice`, `Reset`, and width changes); `WithUniformItemHeight(h)` / `ResetWithUniformHeight(n, h)` for uniform hints; `MeasureAll()` measures all items up front.
+- **Updates & remeasurement**: `SyncCount(n)` appends or truncates at the end while preserving measured prefix heights; `Splice(oldRange, count)` replaces a range; `SpliceFocusable(oldRange, focusHandles...)` associates optional `gpui.Option[gpui.FocusHandle]` handles so focused rows stay rendered when scrolled off-screen (the list takes ownership of those handles and releases them on removal); `Remeasure()` remeasures all items preserving proportional scroll; `RemeasureItems(r)` remeasures a range preserving absolute scroll (e.g. streaming text); `Reset(n)` resets the list.
+- **Cleanup**: Call `state.Release()` in your view's `Drop(cx *gpui.App)` to release focus handles held via `SpliceFocusable` and clear items (idempotent and safe on a zero `ListState`).
+- **Navigation**: `ScrollToEnd()`, `ScrollToRevealItem(ix)`, `ScrollToItem(ix, strategy)`, `ScrollToItemWithOffset(ix, strategy, offset)`, `ScrollTo(offset)`, `IsScrolledToEnd()`.
+- **Focus reveal**: Keyboard focus reveal adjusts `OverflowScroll` divs, `UniformList`, and variable-height `List` elements alike (register focusable rows with `SpliceFocusable` so off-screen focused rows reveal too).
 
 ## Images, SVG and assets
 
@@ -229,6 +248,7 @@ func Media() *gpui.Div {
 - `Svg.Path` and asset-path image strings resolve through the app's `AssetSource`, so without `platform.Application().WithAssets(src)` nothing renders. `ImageSourceFromPath` reads the filesystem directly.
 - SVG color comes from `TextColor`. Text and embedded images inside SVGs aren't rendered (L-SVGTEXT).
 - Call image style methods before `ID`, because `Stateful[*Img]` doesn't have them.
+- Dynamic `*gpui.RenderImage` updates (created with `gpui.NewRenderImage` and rendered via `gpui.ImageSourceFromRenderImage`): replace BGRA8 frame pixels in place with `(*RenderImage).SetFrame(frameIndex, frame)` (panics if out of range), then upload with `(*Window).UpdateImageFrame(img, frameIndex) error` (updates the GPU tile in place when dimensions are unchanged), `(*Window).UpdateImage(img) error` (all cached frames in one window), or `(*App).UpdateImage(img, currentWindow)` (all windows; pass the updating window as `currentWindow` or `nil` outside a window update).
 - A file-backed `AssetSource` (from examples/svg_example):
 
 ```go

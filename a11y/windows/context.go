@@ -79,14 +79,19 @@ func (c *Context) doAction(request a11y.ActionRequest) {
 
 func (c *Context) getOrCreatePlatformNode(id consumer.NodeID) *com.Object {
 	c.platformNodesLock.Lock()
-	defer c.platformNodesLock.Unlock()
+	if c.released.Load() || c.platformNodes == nil {
+		c.platformNodesLock.Unlock()
+		return newPlatformNode(c, id)
+	}
 	if result, ok := c.platformNodes[id]; ok {
 		result.AddRef()
+		c.platformNodesLock.Unlock()
 		return result
 	}
 	result := newPlatformNode(c, id)
 	result.AddRef()
 	c.platformNodes[id] = result
+	c.platformNodesLock.Unlock()
 	return result
 }
 
@@ -103,12 +108,13 @@ func (c *Context) removePlatformNode(id consumer.NodeID) {
 // Release is the drop of the last Arc<Context>: weak references stop upgrading and the
 // platform nodes the context holds are released.
 func (c *Context) Release() {
+	c.platformNodesLock.Lock()
 	if c.released.Swap(true) {
+		c.platformNodesLock.Unlock()
 		return
 	}
-	c.platformNodesLock.Lock()
 	nodes := c.platformNodes
-	c.platformNodes = make(map[consumer.NodeID]*com.Object)
+	c.platformNodes = nil
 	c.platformNodesLock.Unlock()
 	for _, node := range nodes {
 		node.Release()

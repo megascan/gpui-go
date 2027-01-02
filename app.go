@@ -224,6 +224,7 @@ func (a *Application) WithAssets(assetSource AssetSource) *Application {
 	contextLock := a.app.BorrowMut()
 	contextLock.assetSource = assetSource
 	contextLock.svgRenderer = NewSvgRenderer(assetSource)
+	contextLock.svgRenderer.prewarmFonts(contextLock.bgExecutor)
 	contextLock.Release()
 	return a
 }
@@ -270,6 +271,8 @@ func (a *Application) WithAllowedURLSchemes(schemes ...string) *Application {
 }
 
 // Run starts the application. onFinishLaunching is called once the app is fully launched.
+// On js/wasm, Run retains the application and blocks so the WebAssembly instance stays alive
+// for asynchronous browser callbacks; use RunEmbedded for a non-blocking launch.
 func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	this := a.app
 	borrow := a.app.Borrow()
@@ -283,6 +286,7 @@ func (a *Application) Run(onFinishLaunching func(cx *App)) {
 	})
 	if runtime.GOOS == "js" {
 		retainedApplications = append(retainedApplications, a)
+		select {}
 	}
 	runtime.KeepAlive(a)
 }
@@ -1089,6 +1093,7 @@ type App struct {
 	quitMode                   QuitMode
 	quitting                   bool
 	refCounts                  *entityRefCounts
+	leakSink                   *scheduler.LeakSink
 }
 
 type windowUpdateEntry struct {
@@ -1111,11 +1116,18 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 
 	textSystem := NewTextSystem(platform.TextSystem())
 	entities := newEntityMap()
+	leakSink := entities.leakSink()
+	weakLeakSink := weak.Make(leakSink)
+	backgroundExecutor = backgroundExecutor.withLeakSink(weakLeakSink)
+	foregroundExecutor = foregroundExecutor.withLeakSink(weakLeakSink)
 	keyboardLayout := platform.KeyboardLayout()
 	keyboardMapper := platform.KeyboardMapper()
 	powerMode := platform.PowerMode()
 
 	refCounts := entities.refCountsDropHandle()
+
+	svgRenderer := NewSvgRenderer(assetSource)
+	svgRenderer.prewarmFonts(backgroundExecutor)
 
 	textRenderingMode := TextRenderingModePlatformDefault
 	app := &AppCell{borrowOrigin: None[appBorrowOrigin]()}
@@ -1133,17 +1145,17 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		foregroundExecutor:         foregroundExecutor,
 		foregroundJournal:          foregroundJournal,
 		hangMonitor:                nil,
-		svgRenderer:                NewSvgRenderer(assetSource),
+		svgRenderer:                svgRenderer,
 		loadingAssets:              newAssetCache(),
 		assetSource:                assetSource,
 		httpClient:                 httpClient,
 		globalsByType:              map[reflect.Type]any{},
 		entities:                   entities,
-		newEntityObservers:         newSubscriberSet[reflect.Type, newEntityListener](),
+		newEntityObservers:         newSubscriberSetWithSink[reflect.Type, newEntityListener](weakLeakSink),
 		windows:                    newWindowSlotMap(),
 		windowUpdateStack:          nil,
 		windowHandles:              map[WindowID]AnyWindowHandle{},
-		focusHandles:               defaultFocusMap(),
+		focusHandles:               newFocusMap(leakSink),
 		keymap:                     DefaultKeymap(),
 		keyboardLayout:             keyboardLayout,
 		keyboardMapper:             keyboardMapper,
@@ -1151,30 +1163,30 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		pendingEffects:             nil,
 		pendingNotifications:       collections.HashSet[EntityID]{},
 		pendingGlobalNotifications: collections.TypeIDHashSet{},
-		observers:                  newSubscriberSet[EntityID, handler](),
+		observers:                  newSubscriberSetWithSink[EntityID, handler](weakLeakSink),
 		trackedEntities:            map[WindowID]collections.HashSet[EntityID]{},
 		windowInvalidatorsByEntity: map[EntityID]map[WindowID]windowInvalidator{},
 		currentWindowByEntity:      map[EntityID]WindowID{},
-		eventListeners:             newSubscriberSet[EntityID, eventListener](),
-		releaseListeners:           newSubscriberSet[EntityID, releaseListener](),
-		keystrokeObservers:         newSingleSubscriberSet[keystrokeObserver](),
-		keystrokeInterceptors:      newSingleSubscriberSet[keystrokeObserver](),
-		keyboardLayoutObservers:    newSingleSubscriberSet[handler](),
-		textScaleFactorObservers:   newSingleSubscriberSet[handler](),
+		eventListeners:             newSubscriberSetWithSink[EntityID, eventListener](weakLeakSink),
+		releaseListeners:           newSubscriberSetWithSink[EntityID, releaseListener](weakLeakSink),
+		keystrokeObservers:         newSingleSubscriberSetWithSink[keystrokeObserver](weakLeakSink),
+		keystrokeInterceptors:      newSingleSubscriberSetWithSink[keystrokeObserver](weakLeakSink),
+		keyboardLayoutObservers:    newSingleSubscriberSetWithSink[handler](weakLeakSink),
+		textScaleFactorObservers:   newSingleSubscriberSetWithSink[handler](weakLeakSink),
 		missingGlyphCallback:       &missingGlyphCallbackSlot{entry: None[missingGlyphCallbackEntry]()},
-		thermalStateObservers:      newSingleSubscriberSet[handler](),
-		displayObservers:           newSingleSubscriberSet[displayHandler](),
+		thermalStateObservers:      newSingleSubscriberSetWithSink[handler](weakLeakSink),
+		displayObservers:           newSingleSubscriberSetWithSink[displayHandler](weakLeakSink),
 		displays:                   readDisplays(platform),
-		systemSleepObservers:       newSingleSubscriberSet[handler](),
-		systemWakeObservers:        newSingleSubscriberSet[handler](),
-		appLifecycleObservers:      newSingleSubscriberSet[appLifecycleHandler](),
-		memoryWarningObservers:     newSingleSubscriberSet[handler](),
-		globalObservers:            newSubscriberSet[reflect.Type, handler](),
-		quitObservers:              newSingleSubscriberSet[quitHandler](),
-		restartObservers:           newSingleSubscriberSet[handler](),
+		systemSleepObservers:       newSingleSubscriberSetWithSink[handler](weakLeakSink),
+		systemWakeObservers:        newSingleSubscriberSetWithSink[handler](weakLeakSink),
+		appLifecycleObservers:      newSingleSubscriberSetWithSink[appLifecycleHandler](weakLeakSink),
+		memoryWarningObservers:     newSingleSubscriberSetWithSink[handler](weakLeakSink),
+		globalObservers:            newSubscriberSetWithSink[reflect.Type, handler](weakLeakSink),
+		quitObservers:              newSingleSubscriberSetWithSink[quitHandler](weakLeakSink),
+		restartObservers:           newSingleSubscriberSetWithSink[handler](weakLeakSink),
 		restartPath:                None[string](),
 		restartArguments:           nil,
-		windowClosedObservers:      newSingleSubscriberSet[windowClosedHandler](),
+		windowClosedObservers:      newSingleSubscriberSetWithSink[windowClosedHandler](weakLeakSink),
 		layoutIDBuffer:             nil,
 		propagateEvent:             true,
 		promptBuilder:              Some[promptBuilder](promptBuilderDefault{}),
@@ -1190,6 +1202,7 @@ func newApp(platform Platform, assetSource AssetSource, httpClient HTTPClient) *
 		accessibilityForceDisabled: false,
 		name:                       None[string](),
 		refCounts:                  refCounts,
+		leakSink:                   leakSink,
 	}
 
 	func() {
@@ -1381,6 +1394,15 @@ func (cx *App) Shutdown() {
 	}
 
 	cx.dropWindows()
+	releaseActiveDrag(cx.activeDrag.Take())
+	if drag, ok := cx.platformOwnedDrag.Take().Get(); ok {
+		if suspended, ok := drag.state.(platformOwnedDragStateSuspended); ok {
+			suspended.drag.View.Release()
+		}
+	}
+	if cx.loadingAssets != nil {
+		cx.loadingAssets.clear(cx)
+	}
 	clear(cx.windowHandles)
 	cx.flushEffects()
 	cx.quitting = true
@@ -2670,10 +2692,33 @@ func (cx *App) OnMissingGlyphs(callback func(missingGlyphs []MissingGlyph, cx *A
 
 	slot := cx.missingGlyphCallback
 	textSystem := cx.textSystem
-	return NewSubscription(func() {
+	return newSubscriptionWithSink(weak.Make(cx.leakSink), func() {
 		if slot.remove(registration) {
 			textSystem.disableMissingGlyphReporting()
 		}
+	})
+}
+
+// DispatchCallback enqueues fn to run directly on the main thread without an iter.Pull
+// coroutine, so latency-sensitive UI state updates can execute live during Windows and macOS
+// nested native modal loops whenever the App is not borrowed. If the App has been released or
+// is quitting when the callback runs, fn is not invoked.
+func (cx *App) DispatchCallback(fn func(cx *App)) {
+	weakApp := cx.this
+	cx.foregroundExecutor.DispatchCallback(func() {
+		cell := weakApp.Value()
+		if cell == nil {
+			return
+		}
+		lock, err := cell.tryBorrowMut(gpuiutil.CallerLocation(0))
+		if err != nil {
+			return
+		}
+		defer lock.Release()
+		if lock.quitting {
+			return
+		}
+		lock.update(fn)
 	})
 }
 
