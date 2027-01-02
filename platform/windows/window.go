@@ -80,6 +80,7 @@ type WindowsWindowState struct {
 	mousePosition     gpui.Point[gpui.Pixels]
 	destroyed         bool
 	released          bool
+	modalLoopDepth    int
 	lastPlacement     gpui.Option[win32.WINDOWPLACEMENT]
 }
 

@@ -312,15 +312,37 @@ func (w *WindowsWindowInner) handleSizeChange(deviceSize gpui.Size[gpui.DevicePi
 	}
 }
 
-func (w *WindowsWindowInner) handleSizeMoveLoop(handle HWND) msgResult {
-	if ret := win32.SetTimer(handle, sizeMoveLoopTimerID, win32.USER_TIMER_MINIMUM, 0); ret == 0 {
-		slog.Error(fmt.Sprintf("unable to create timer: %v", xwin.GetLastError()))
+var (
+	setModalLoopTimer = func(handle HWND) bool {
+		if ret := win32.SetTimer(handle, sizeMoveLoopTimerID, win32.USER_TIMER_MINIMUM, 0); ret == 0 {
+			slog.Error(fmt.Sprintf("unable to create timer: %v", xwin.GetLastError()))
+			return false
+		}
+		return true
 	}
+	killModalLoopTimer = func(handle HWND) {
+		logIfErr(win32.KillTimer(handle, sizeMoveLoopTimerID))
+	}
+)
+
+func (w *WindowsWindowInner) handleSizeMoveLoop(handle HWND) msgResult {
+	if w.state.modalLoopDepth == 0 {
+		if !setModalLoopTimer(handle) {
+			return unhandled
+		}
+	}
+	w.state.modalLoopDepth++
 	return unhandled
 }
 
 func (w *WindowsWindowInner) handleSizeMoveLoopExit(handle HWND) msgResult {
-	logIfErr(win32.KillTimer(handle, sizeMoveLoopTimerID))
+	if w.state.modalLoopDepth == 0 {
+		return unhandled
+	}
+	w.state.modalLoopDepth--
+	if w.state.modalLoopDepth == 0 {
+		killModalLoopTimer(handle)
+	}
 	return unhandled
 }
 

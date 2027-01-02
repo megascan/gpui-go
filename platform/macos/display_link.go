@@ -55,8 +55,10 @@ func unlockRegistry() {
 	registryMu.Unlock()
 }
 
+var isMainThread = objc.IsMainThread
+
 func debugAssertMainThread() {
-	if gpuiutil.DebugAssertions && !objc.IsMainThread() {
+	if gpuiutil.DebugAssertions && !isMainThread() {
 		panic("display link registry mutations must happen on the main thread; " +
 			"the registry's lock ordering and state consistency depend on it")
 	}
@@ -166,6 +168,7 @@ func subscribe(displayID uint32, frameRequests dispatchSource, signal *gpui.Plat
 		err := linkToStart.Ref().Start()
 		linkToStart.Release()
 		if err != nil {
+			var linkToRelease DisplayLink
 			r := lockRegistry()
 			if entry, ok := r.displays[displayID]; ok {
 				entry.running = false
@@ -179,8 +182,15 @@ func subscribe(displayID uint32, frameRequests dispatchSource, signal *gpui.Plat
 					}
 				}
 				entry.subscribers = kept
+				if len(entry.subscribers) == 0 {
+					delete(r.displays, displayID)
+					linkToRelease = entry.link
+				}
 			}
 			unlockRegistry()
+			if linkToRelease != 0 {
+				linkToRelease.Release()
+			}
 			return 0, err
 		}
 	}
@@ -190,12 +200,12 @@ func subscribe(displayID uint32, frameRequests dispatchSource, signal *gpui.Plat
 func unsubscribe(displayID uint32, id subscriberID) {
 	debugAssertMainThread()
 
-	linkToStop := func() DisplayLink {
+	linkToRelease, wasRunning := func() (DisplayLink, bool) {
 		r := lockRegistry()
 		defer unlockRegistry()
 		entry, ok := r.displays[displayID]
 		if !ok {
-			return 0
+			return 0, false
 		}
 		kept := entry.subscribers[:0]
 		for _, subscriber := range entry.subscribers {
@@ -206,16 +216,18 @@ func unsubscribe(displayID uint32, id subscriberID) {
 			}
 		}
 		entry.subscribers = kept
-		if len(entry.subscribers) == 0 && entry.running {
-			entry.running = false
-			return entry.link.Clone()
+		if len(entry.subscribers) == 0 {
+			delete(r.displays, displayID)
+			return entry.link, entry.running
 		}
-		return 0
+		return 0, false
 	}()
 
-	if linkToStop != 0 {
-		gpuiutil.LogErr(linkToStop.Ref().Stop())
-		linkToStop.Release()
+	if linkToRelease != 0 {
+		if wasRunning {
+			gpuiutil.LogErr(linkToRelease.Ref().Stop())
+		}
+		linkToRelease.Release()
 	}
 }
 
@@ -376,7 +388,9 @@ func (d dispatchSource) retain() dispatchSource {
 }
 
 func (d dispatchSource) release() {
-	dispatchRelease(uintptr(d))
+	if d != 0 {
+		dispatchRelease(uintptr(d))
+	}
 }
 
 func (d dispatchSource) mergeData(value uintptr) {

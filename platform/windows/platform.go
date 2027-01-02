@@ -1555,6 +1555,7 @@ func (i *windowsPlatformInner) runForegroundTask() gpui.Option[uintptr] {
 			return false
 		}
 		slog.Debug("foreground task timeout reached")
+		i.dispatcher.WakePosted.Store(false)
 		if allowCoroutines {
 			var msg win32.MSG
 			processMessage := func(msg *win32.MSG) {
@@ -1573,8 +1574,10 @@ func (i *windowsPlatformInner) runForegroundTask() gpui.Option[uintptr] {
 				processMessage(&msg)
 			}
 		}
-		if err := win32.PostMessageW(i.dispatcher.PlatformWindowHandle.AsRaw(), WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD, win32.WPARAM(i.validationNumber), 0); err != nil {
-			i.dispatcher.WakePosted.Store(false)
+		if !i.dispatcher.WakePosted.Swap(true) {
+			if err := postMainThreadWake(i.dispatcher.PlatformWindowHandle.AsRaw(), i.validationNumber); err != nil {
+				i.dispatcher.WakePosted.Store(false)
+			}
 		}
 		return true
 	}

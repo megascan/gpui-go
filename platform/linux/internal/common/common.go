@@ -147,7 +147,9 @@ type lazyBus struct {
 func (b *lazyBus) get(connect func() (*godbus.Conn, error)) (*godbus.Conn, error) {
 	b.once.Do(func() {
 		if connect == nil {
+			b.mu.Lock()
 			b.err = errors.New("no D-Bus connection available")
+			b.mu.Unlock()
 			return
 		}
 		conn, err := connect()
@@ -157,6 +159,9 @@ func (b *lazyBus) get(connect func() (*godbus.Conn, error)) (*godbus.Conn, error
 	})
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.conn == nil && b.err == nil {
+		return nil, errors.New("no D-Bus connection available")
+	}
 	return b.conn, b.err
 }
 
@@ -169,6 +174,9 @@ func (b *lazyBus) close() {
 	b.mu.Lock()
 	conn := b.conn
 	b.conn = nil
+	if b.err == nil {
+		b.err = errors.New("D-Bus connection closed")
+	}
 	b.mu.Unlock()
 	if conn != nil {
 		_ = conn.Close()
@@ -249,7 +257,7 @@ func (c *LinuxCommon) StartPowerListener() {
 		go func() {
 			defer powerSender.Close()
 			conn, err := c.SystemBus()
-			if err == nil {
+			if err == nil && conn != nil {
 				err = listenForSystemPowerEvents(conn, powerSender)
 			}
 			if err != nil {

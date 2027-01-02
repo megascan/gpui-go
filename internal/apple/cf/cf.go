@@ -69,11 +69,19 @@ var (
 	cfArrayGetCount                  func(a TypeRef) Index
 	cfArrayGetValueAtIndex           func(a TypeRef, i Index) TypeRef
 	cfBooleanGetValue                func(b TypeRef) bool
+	cfRunLoopGetMain                 func() RunLoop
+	cfRunLoopGetCurrent              func() RunLoop
+	cfRunLoopObserverCreate          func(alloc uintptr, activities RunLoopActivity, repeats bool, order Index, callout RunLoopObserverCallBack, context *RunLoopObserverContext) RunLoopObserver
+	cfRunLoopObserverInvalidate      func(observer RunLoopObserver)
+	cfRunLoopAddObserver             func(rl RunLoop, observer RunLoopObserver, mode RunLoopMode)
+	cfRunLoopRemoveObserver          func(rl RunLoop, observer RunLoopObserver, mode RunLoopMode)
 	typeDictionaryKeyCallBacksAddr   uintptr
 	typeDictionaryValueCallBacksAddr uintptr
 	typeArrayCallBacksAddr           uintptr
 	booleanTrue                      TypeRef
 	booleanFalse                     TypeRef
+	runLoopDefaultMode               TypeRef
+	runLoopCommonModes               TypeRef
 )
 
 func ptrAt(p uintptr) unsafe.Pointer {
@@ -122,6 +130,12 @@ func Load() error {
 			{&cfArrayGetCount, "CFArrayGetCount"},
 			{&cfArrayGetValueAtIndex, "CFArrayGetValueAtIndex"},
 			{&cfBooleanGetValue, "CFBooleanGetValue"},
+			{&cfRunLoopGetMain, "CFRunLoopGetMain"},
+			{&cfRunLoopGetCurrent, "CFRunLoopGetCurrent"},
+			{&cfRunLoopObserverCreate, "CFRunLoopObserverCreate"},
+			{&cfRunLoopObserverInvalidate, "CFRunLoopObserverInvalidate"},
+			{&cfRunLoopAddObserver, "CFRunLoopAddObserver"},
+			{&cfRunLoopRemoveObserver, "CFRunLoopRemoveObserver"},
 		} {
 			addr, err := purego.Dlsym(h, b.name)
 			if err != nil {
@@ -151,6 +165,8 @@ func Load() error {
 		}{
 			{&booleanTrue, "kCFBooleanTrue"},
 			{&booleanFalse, "kCFBooleanFalse"},
+			{&runLoopDefaultMode, "kCFRunLoopDefaultMode"},
+			{&runLoopCommonModes, "kCFRunLoopCommonModes"},
 		} {
 			ref, err := Constant(h, s.name)
 			if err != nil {
@@ -483,4 +499,109 @@ func BooleanFalse() Boolean {
 func (b Boolean) Value() bool {
 	mustLoad()
 	return cfBooleanGetValue(TypeRef(b))
+}
+
+// RunLoop is a CFRunLoopRef.
+type RunLoop TypeRef
+
+// RunLoopObserver is a CFRunLoopObserverRef.
+type RunLoopObserver TypeRef
+
+// RunLoopMode is a CFRunLoopMode.
+type RunLoopMode String
+
+// RunLoopActivity is a CFRunLoopActivity bitmask.
+type RunLoopActivity uintptr
+
+const (
+	// RunLoopEntry is kCFRunLoopEntry.
+	RunLoopEntry RunLoopActivity = 1 << 0
+	// RunLoopBeforeTimers is kCFRunLoopBeforeTimers.
+	RunLoopBeforeTimers RunLoopActivity = 1 << 1
+	// RunLoopBeforeSources is kCFRunLoopBeforeSources.
+	RunLoopBeforeSources RunLoopActivity = 1 << 2
+	// RunLoopBeforeWaiting is kCFRunLoopBeforeWaiting.
+	RunLoopBeforeWaiting RunLoopActivity = 1 << 5
+	// RunLoopAfterWaiting is kCFRunLoopAfterWaiting.
+	RunLoopAfterWaiting RunLoopActivity = 1 << 6
+	// RunLoopExit is kCFRunLoopExit.
+	RunLoopExit RunLoopActivity = 1 << 7
+	// RunLoopAllActivities is kCFRunLoopAllActivities.
+	RunLoopAllActivities RunLoopActivity = 0x0FFFFFFF
+)
+
+// RunLoopObserverContext is a CFRunLoopObserverContext.
+type RunLoopObserverContext struct {
+	_               structs.HostLayout
+	Version         Index
+	Info            uintptr
+	Retain          uintptr
+	Release         uintptr
+	CopyDescription uintptr
+}
+
+// RunLoopObserverCallBack is a C function pointer of type CFRunLoopObserverCallBack.
+type RunLoopObserverCallBack uintptr
+
+// NewRunLoopObserverCallBack wraps fn as a C CFRunLoopObserverCallBack. purego caps a process at
+// 2000 callbacks, so create callbacks once, not per observer.
+func NewRunLoopObserverCallBack(fn func(observer RunLoopObserver, activity RunLoopActivity, info uintptr)) RunLoopObserverCallBack {
+	return RunLoopObserverCallBack(purego.NewCallback(func(observer, activity, info uintptr) {
+		fn(RunLoopObserver(observer), RunLoopActivity(activity), info)
+	}))
+}
+
+// RunLoopGetMain returns the main thread's run loop (CFRunLoopGetMain).
+func RunLoopGetMain() RunLoop {
+	mustLoad()
+	return cfRunLoopGetMain()
+}
+
+// RunLoopGetCurrent returns the calling thread's run loop (CFRunLoopGetCurrent).
+func RunLoopGetCurrent() RunLoop {
+	mustLoad()
+	return cfRunLoopGetCurrent()
+}
+
+// RunLoopDefaultMode returns kCFRunLoopDefaultMode.
+func RunLoopDefaultMode() RunLoopMode {
+	mustLoad()
+	return RunLoopMode(runLoopDefaultMode)
+}
+
+// RunLoopCommonModes returns kCFRunLoopCommonModes.
+func RunLoopCommonModes() RunLoopMode {
+	mustLoad()
+	return RunLoopMode(runLoopCommonModes)
+}
+
+// RunLoopObserverCreate creates a CFRunLoopObserver with info in its context.
+func RunLoopObserverCreate(activities RunLoopActivity, repeats bool, order Index, callout RunLoopObserverCallBack, info uintptr) *Owned[RunLoopObserver] {
+	mustLoad()
+	ctx := RunLoopObserverContext{Info: info}
+	return Own(cfRunLoopObserverCreate(0, activities, repeats, order, callout, &ctx))
+}
+
+// Invalidate invalidates the observer (CFRunLoopObserverInvalidate).
+func (o RunLoopObserver) Invalidate() {
+	mustLoad()
+	if o != 0 {
+		cfRunLoopObserverInvalidate(o)
+	}
+}
+
+// AddObserver adds observer to rl for mode (CFRunLoopAddObserver).
+func (rl RunLoop) AddObserver(observer RunLoopObserver, mode RunLoopMode) {
+	mustLoad()
+	if rl != 0 && observer != 0 {
+		cfRunLoopAddObserver(rl, observer, mode)
+	}
+}
+
+// RemoveObserver removes observer from rl for mode (CFRunLoopRemoveObserver).
+func (rl RunLoop) RemoveObserver(observer RunLoopObserver, mode RunLoopMode) {
+	mustLoad()
+	if rl != 0 && observer != 0 {
+		cfRunLoopRemoveObserver(rl, observer, mode)
+	}
 }

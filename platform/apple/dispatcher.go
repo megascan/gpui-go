@@ -14,6 +14,7 @@ import (
 	"github.com/ebitengine/purego"
 	gpui "github.com/megascan/gpui-go"
 	"github.com/megascan/gpui-go/gpuiutil"
+	"github.com/megascan/gpui-go/internal/apple/cf"
 	"github.com/megascan/gpui-go/internal/apple/gcd"
 	"github.com/megascan/gpui-go/internal/apple/objc"
 	"github.com/megascan/gpui-go/scheduler"
@@ -25,12 +26,23 @@ import (
 // coroutine resumed on another GCD thread is a fatal error.
 // For the same reason coroutine main-thread runnables run only from a main-queue callback
 // entered directly by the run loop; one that arrives inside a nested event-tracking loop (live
-// resize, menus, modal sessions) is queued and retried until the nested loop returns.
-// Non-coroutine callback runnables run immediately during nested loops when the App is not
-// borrowed.
+// resize, menus, modal sessions) is parked and flushed by a CFRunLoopObserver when the run loop
+// returns to kCFRunLoopDefaultMode. Non-coroutine callback runnables run immediately during
+// nested loops when the App is not borrowed.
 type AppleDispatcher struct {
 	gpui.PlatformDispatcherDefaults
-	backgroundSender *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	backgroundSender   *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	mainSender         *gpui.PriorityQueueSender[gpui.RunnableVariant]
+	mainReceiver       *gpui.PriorityQueueReceiver[gpui.RunnableVariant]
+	wakePosted         atomic.Bool
+	closed             atomic.Bool
+	handle             uintptr
+	deferredMu         sync.Mutex
+	deferredMain       []gpui.RunnableVariant
+	deferredPending    atomic.Bool
+	observerMu         sync.Mutex
+	observerRegistered atomic.Bool
+	observer           *cf.Owned[cf.RunLoopObserver]
 }
 
 // NewAppleDispatcher returns a dispatcher with a worker pool and GCD's main queue.
@@ -46,9 +58,54 @@ func NewAppleDispatcher() *AppleDispatcher {
 	}
 	backgroundReceiver.Close()
 
-	d := &AppleDispatcher{backgroundSender: backgroundSender}
+	mainSender, mainReceiver := gpui.NewPriorityQueueReceiver[gpui.RunnableVariant]()
+	d := &AppleDispatcher{
+		backgroundSender: backgroundSender,
+		mainSender:       mainSender,
+		mainReceiver:     mainReceiver,
+	}
+	d.handle = dispatchers.Insert(d)
 	gpui.BindPlatformDispatcherDefaults(&d.PlatformDispatcherDefaults, d)
 	return d
+}
+
+// Close drops the dispatcher's senders, removes its run-loop observer, releases queued runnables,
+// and terminates worker goroutines. It is idempotent.
+func (d *AppleDispatcher) Close() {
+	if d.closed.Swap(true) {
+		return
+	}
+	dispatchers.Take(d.handle)
+
+	d.observerMu.Lock()
+	obs := d.observer
+	d.observer = nil
+	d.observerRegistered.Store(false)
+	d.observerMu.Unlock()
+	if obs != nil {
+		removeRunLoopObserver(obs)
+	}
+
+	d.backgroundSender.Close()
+	d.mainSender.Close()
+
+	for {
+		runnable, ok, err := d.mainReceiver.TryPop()
+		if err != nil || !ok {
+			break
+		}
+		runnable.Close()
+	}
+	d.mainReceiver.Close()
+
+	d.deferredMu.Lock()
+	deferred := d.deferredMain
+	d.deferredMain = nil
+	d.deferredMu.Unlock()
+	d.deferredPending.Store(false)
+	for _, runnable := range deferred {
+		runnable.Close()
+	}
 }
 
 // IsMainThread reports whether the caller runs on the main thread.
@@ -61,13 +118,21 @@ func (d *AppleDispatcher) Dispatch(runnable gpui.RunnableVariant, priority gpui.
 	if priority == scheduler.PriorityRealtimeAudio {
 		panic("RealtimeAudio priority should use spawn_realtime, not dispatch")
 	}
-	gpuiutil.LogErr(d.backgroundSender.Send(priority, runnable))
+	if err := d.backgroundSender.Send(priority, runnable); err != nil && !d.closed.Load() {
+		gpuiutil.LogErr(err)
+	}
 }
 
-// DispatchOnMainThread runs runnable on the main queue.
+// DispatchOnMainThread queues runnable in priority order and coalesces main-queue wake-ups.
 func (d *AppleDispatcher) DispatchOnMainThread(runnable gpui.RunnableVariant, priority gpui.Priority) {
-	context := runnables.Insert(runnable)
-	gcd.MainQueue().ExecAsyncF(context, trampolineFunction())
+	if d.closed.Load() {
+		runnable.Close()
+		return
+	}
+	if err := d.mainSender.Send(priority, runnable); err != nil {
+		return
+	}
+	d.postMainWake()
 }
 
 // DispatchAfter runs runnable on a timer goroutine after duration.
@@ -233,10 +298,20 @@ func setAudioThreadPriority() error {
 const minWorkerThreads = 2
 
 var (
-	runnables       gcd.Handles[gpui.RunnableVariant]
-	trampolineOnce  sync.Once
-	trampolineFn    gcd.Function
-	profilerThreads sync.Map
+	dispatchers            gcd.Handles[*AppleDispatcher]
+	trampolineOnce         sync.Once
+	trampolineFn           gcd.Function
+	observerCallbackOnce   sync.Once
+	observerCallbackFn     cf.RunLoopObserverCallBack
+	profilerThreads        sync.Map
+	enqueueMainWake        func(handle uintptr)
+	installRunLoopObserver func(handle uintptr) *cf.Owned[cf.RunLoopObserver]
+	removeRunLoopObserver  = func(obs *cf.Owned[cf.RunLoopObserver]) {
+		ref := obs.Ref()
+		cf.RunLoopGetMain().RemoveObserver(ref, cf.RunLoopDefaultMode())
+		ref.Invalidate()
+		obs.Release()
+	}
 )
 
 func trampolineFunction() gcd.Function {
@@ -244,6 +319,13 @@ func trampolineFunction() gcd.Function {
 		trampolineFn = gcd.NewFunction(trampoline)
 	})
 	return trampolineFn
+}
+
+func runLoopObserverCallback() cf.RunLoopObserverCallBack {
+	observerCallbackOnce.Do(func() {
+		observerCallbackFn = cf.NewRunLoopObserverCallBack(runLoopObserverTrampoline)
+	})
+	return observerCallbackFn
 }
 
 func currentProfilerThread() gpui.ThreadID {
@@ -260,92 +342,194 @@ func currentProfilerThread() gpui.ThreadID {
 }
 
 func trampoline(context uintptr) {
-	runnable, ok := runnables.Take(context)
+	d, ok := dispatchers.Get(context)
 	if !ok {
 		return
 	}
-	handleMainRunnable(runnable)
+	d.drainMainQueue()
 }
 
-const (
-	foregroundCallbackDepth = 1
-	deferredRetryInterval   = 8 * time.Millisecond
-)
-
-var (
-	deferredMain         []gpui.RunnableVariant
-	deferredRetryPending bool
-	callbackDepth        = scheduler.CallbackDepth
-	scheduleRetry        func()
-)
-
-func handleMainRunnable(runnable gpui.RunnableVariant) {
-	if gpui.AppBorrowed() {
-		deferredMain = append(deferredMain, runnable)
-		scheduleDeferredRetry()
+func runLoopObserverTrampoline(_ cf.RunLoopObserver, _ cf.RunLoopActivity, info uintptr) {
+	d, ok := dispatchers.Get(info)
+	if !ok {
 		return
 	}
-	allowCoroutines := callbackDepth() == foregroundCallbackDepth
-	runDeferredMain(allowCoroutines)
-	if gpui.AppBorrowed() || (!allowCoroutines && runnable.UsesCoroutine()) {
-		deferredMain = append(deferredMain, runnable)
-		scheduleDeferredRetry()
-		return
-	}
-	executeRunnable(runnable)
+	d.flushDeferredFromObserver()
 }
 
-func scheduleDeferredRetry() {
-	if deferredRetryPending {
-		return
-	}
-	deferredRetryPending = true
-	if scheduleRetry != nil {
-		scheduleRetry()
-		return
-	}
-	gcd.MainQueue().AsyncAfter(gcd.After(deferredRetryInterval), retryDeferredMain)
-}
+const foregroundCallbackDepth = 1
 
-func retryDeferredMain() {
-	deferredRetryPending = false
-	if gpui.AppBorrowed() {
-		if len(deferredMain) != 0 {
-			scheduleDeferredRetry()
+var callbackDepth = scheduler.CallbackDepth
+
+func (d *AppleDispatcher) postMainWake() {
+	if d.closed.Load() {
+		return
+	}
+	if !d.wakePosted.Swap(true) {
+		if enqueueMainWake != nil {
+			enqueueMainWake(d.handle)
+			return
 		}
-		return
-	}
-	allowCoroutines := callbackDepth() == foregroundCallbackDepth
-	runDeferredMain(allowCoroutines)
-	if len(deferredMain) != 0 {
-		scheduleDeferredRetry()
+		gcd.MainQueue().ExecAsyncF(d.handle, trampolineFunction())
 	}
 }
 
-func popDeferredMain(allowCoroutines bool) (gpui.RunnableVariant, bool) {
-	for idx, runnable := range deferredMain {
+func (d *AppleDispatcher) ensureRunLoopObserver() {
+	if d.closed.Load() || d.observerRegistered.Load() {
+		return
+	}
+	d.observerMu.Lock()
+	defer d.observerMu.Unlock()
+	if d.closed.Load() || d.observerRegistered.Load() {
+		return
+	}
+	if installRunLoopObserver != nil {
+		d.observer = installRunLoopObserver(d.handle)
+	} else {
+		obs := cf.RunLoopObserverCreate(
+			cf.RunLoopBeforeWaiting|cf.RunLoopBeforeSources,
+			true,
+			0,
+			runLoopObserverCallback(),
+			d.handle,
+		)
+		if obs != nil {
+			cf.RunLoopGetMain().AddObserver(obs.Ref(), cf.RunLoopDefaultMode())
+		}
+		d.observer = obs
+	}
+	d.observerRegistered.Store(true)
+}
+
+func (d *AppleDispatcher) deferMainRunnable(runnable gpui.RunnableVariant) {
+	d.deferredMu.Lock()
+	d.deferredMain = append(d.deferredMain, runnable)
+	d.deferredMu.Unlock()
+	d.deferredPending.Store(true)
+	d.ensureRunLoopObserver()
+}
+
+func (d *AppleDispatcher) hasDeferredMain() bool {
+	d.deferredMu.Lock()
+	n := len(d.deferredMain)
+	d.deferredMu.Unlock()
+	return n != 0
+}
+
+func (d *AppleDispatcher) popDeferredMain(allowCoroutines bool) (gpui.RunnableVariant, bool) {
+	d.deferredMu.Lock()
+	defer d.deferredMu.Unlock()
+	for idx, runnable := range d.deferredMain {
 		if !allowCoroutines && runnable.UsesCoroutine() {
 			continue
 		}
-		copy(deferredMain[idx:], deferredMain[idx+1:])
-		last := len(deferredMain) - 1
-		deferredMain[last] = nil
-		deferredMain = deferredMain[:last]
+		copy(d.deferredMain[idx:], d.deferredMain[idx+1:])
+		last := len(d.deferredMain) - 1
+		d.deferredMain[last] = nil
+		d.deferredMain = d.deferredMain[:last]
 		return runnable, true
 	}
 	return nil, false
 }
 
-func runDeferredMain(allowCoroutines bool) {
-	for !gpui.AppBorrowed() {
+func (d *AppleDispatcher) runDeferredMain(allowCoroutines bool) {
+	for !d.closed.Load() && !gpui.AppBorrowed() {
 		if allowCoroutines && callbackDepth() != foregroundCallbackDepth {
 			return
 		}
-		runnable, ok := popDeferredMain(allowCoroutines)
+		runnable, ok := d.popDeferredMain(allowCoroutines)
 		if !ok {
 			return
 		}
 		executeRunnable(runnable)
+	}
+}
+
+func (d *AppleDispatcher) drainMainQueue() {
+	for {
+		if d.closed.Load() {
+			d.wakePosted.Store(false)
+			return
+		}
+		if gpui.AppBorrowed() {
+			d.wakePosted.Store(false)
+			d.deferredPending.Store(true)
+			d.ensureRunLoopObserver()
+			return
+		}
+		allowCoroutines := callbackDepth() == foregroundCallbackDepth
+		d.runDeferredMain(allowCoroutines)
+		for {
+			if d.closed.Load() {
+				d.wakePosted.Store(false)
+				return
+			}
+			if gpui.AppBorrowed() {
+				d.wakePosted.Store(false)
+				d.deferredPending.Store(true)
+				d.ensureRunLoopObserver()
+				return
+			}
+			runnable, ok, err := d.mainReceiver.TryPop()
+			if err != nil || !ok {
+				break
+			}
+			if !allowCoroutines && runnable.UsesCoroutine() {
+				d.deferMainRunnable(runnable)
+				continue
+			}
+			executeRunnable(runnable)
+		}
+
+		d.wakePosted.Store(false)
+		if d.closed.Load() {
+			return
+		}
+		if gpui.AppBorrowed() {
+			d.deferredPending.Store(true)
+			d.ensureRunLoopObserver()
+			return
+		}
+		if runnable, ok := d.popDeferredMain(allowCoroutines); ok {
+			d.wakePosted.Store(true)
+			executeRunnable(runnable)
+			continue
+		}
+		runnable, ok, err := d.mainReceiver.TryPop()
+		if err != nil || !ok {
+			if d.hasDeferredMain() {
+				d.deferredPending.Store(true)
+				d.ensureRunLoopObserver()
+			}
+			return
+		}
+		d.wakePosted.Store(true)
+		if !allowCoroutines && runnable.UsesCoroutine() {
+			d.deferMainRunnable(runnable)
+			continue
+		}
+		executeRunnable(runnable)
+	}
+}
+
+func (d *AppleDispatcher) flushDeferredFromObserver() {
+	if d.closed.Load() || !d.deferredPending.Load() {
+		return
+	}
+	if !d.deferredPending.Swap(false) {
+		return
+	}
+	if gpui.AppBorrowed() {
+		d.deferredPending.Store(true)
+		return
+	}
+	allowCoroutines := callbackDepth() == foregroundCallbackDepth
+	d.runDeferredMain(allowCoroutines)
+	if !gpui.AppBorrowed() {
+		d.drainMainQueue()
+	}
+	if gpui.AppBorrowed() || d.hasDeferredMain() {
+		d.deferredPending.Store(true)
 	}
 }
 
