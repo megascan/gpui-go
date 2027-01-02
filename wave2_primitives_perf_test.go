@@ -17,7 +17,6 @@ func TestMouseButtonsBitmaskAndChordMoveEvent(t *testing.T) {
 		t.Fatalf("MouseButtonsNone.Primary() = %v, want None", buttons.Primary())
 	}
 
-	// Press LMB, then add RMB (FL Studio fine-drag chord), then release RMB, then release LMB.
 	buttons = buttons.With(MouseButtonLeft)
 	if !buttons.Contains(MouseButtonLeft) || buttons.Contains(MouseButtonRight) {
 		t.Fatalf("after LMB press: %08b", buttons)
@@ -34,7 +33,6 @@ func TestMouseButtonsBitmaskAndChordMoveEvent(t *testing.T) {
 		t.Fatalf("after LMB+RMB chord: Primary = %v, want Left", buttons.Primary())
 	}
 
-	// Release RMB while keeping LMB pressed.
 	buttons = buttons.Without(MouseButtonRight)
 	if !buttons.Contains(MouseButtonLeft) || buttons.Contains(MouseButtonRight) {
 		t.Fatalf("after RMB release: %08b", buttons)
@@ -43,7 +41,6 @@ func TestMouseButtonsBitmaskAndChordMoveEvent(t *testing.T) {
 		t.Fatalf("after RMB release: Primary = %v, want Left", buttons.Primary())
 	}
 
-	// Add RMB again, then release LMB first -> RMB remains primary.
 	buttons = buttons.With(MouseButtonRight).Without(MouseButtonLeft)
 	if buttons.Contains(MouseButtonLeft) || !buttons.Contains(MouseButtonRight) {
 		t.Fatalf("after LMB release while RMB held: %08b", buttons)
@@ -52,13 +49,11 @@ func TestMouseButtonsBitmaskAndChordMoveEvent(t *testing.T) {
 		t.Fatalf("after LMB release while RMB held: Primary = %v, want Right", buttons.Primary())
 	}
 
-	// Release RMB -> empty.
 	buttons = buttons.Without(MouseButtonRight)
 	if buttons.Any() || buttons.Primary().IsSome() {
 		t.Fatalf("after all released: %08b, Primary=%v", buttons, buttons.Primary())
 	}
 
-	// Verify backward-compatible MouseMoveEvent helpers and DispatchEvent mirroring.
 	RunTest(t, func(tc *TestRun) {
 		tcx := tc.Cx()
 		var observed []MouseMoveEvent
@@ -228,8 +223,6 @@ func TestTypedMouseListenerPartitioningAndGuardedRegistration(t *testing.T) {
 			return &emptyTestView{
 				render: func(*Window) IntoElement {
 					root := NewDiv().SizeFull()
-					// Stateful buttons with OnClick + CursorPointer but no Hover/OnDrag/Active:
-					// guarded registration should add zero MouseMove listeners for them!
 					for i := 0; i < 20; i++ {
 						root = root.Child(
 							NewDiv().
@@ -258,13 +251,9 @@ func TestTypedMouseListenerPartitioningAndGuardedRegistration(t *testing.T) {
 		defer view.Release()
 
 		cx.Update(func(window *Window, _ *App) {
-			// Only the single canvas MouseMove listener should be in the MouseMove bucket;
-			// the 20 buttons with no Hover/Drag/Active must NOT have registered MouseMove closures.
 			if got := len(window.renderedFrame.mouseListeners[mouseListenerKindMouseMove]); got != 1 {
 				t.Fatalf("MouseMove listener bucket has %d entries, want 1 (guarded registration failed)", got)
 			}
-			// And MouseDown/MouseUp buckets hold the 20 OnClick buttons + 1 canvas listener = 21,
-			// NOT 41 (no activeStyle/groupActiveStyle closures registered).
 			if got := len(window.renderedFrame.mouseListeners[mouseListenerKindMouseDown]); got != 21 {
 				t.Fatalf("MouseDown listener bucket has %d entries, want 21", got)
 			}
@@ -363,7 +352,6 @@ func TestPathTileCacheAndNonMutatingClip(t *testing.T) {
 	if clippedCount != 0 {
 		t.Fatalf("expected 0 tiles for off-screen clipped path, got %d", clippedCount)
 	}
-	// Cached pathTiles must NOT have been mutated by the clipped paint.
 	afterCount := NewPaintedPath(path, 1.0, fullMask, Red().ToBackground()).TileCount()
 	if afterCount != fullCount {
 		t.Fatalf("cached pathTiles mutated by clip: got %d tiles, want %d", afterCount, fullCount)

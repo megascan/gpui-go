@@ -16,12 +16,12 @@ var (
 	colorCard         = gpui.Rgb(0x2a2f3a)
 	colorField        = gpui.Rgb(0x181b20)
 	colorBorder       = gpui.Rgb(0x363d4a)
-	colorAccent       = gpui.Rgb(0x5294e2)
-	colorAccentHover  = gpui.Rgb(0x63a2ec)
+	colorAccent       = gpui.Rgb(0x1f6feb)
+	colorAccentHover  = gpui.Rgb(0x1a60d1)
 	colorFocusRing    = gpui.Rgb(0x7ab4f5)
 	colorText         = gpui.Rgb(0xe4e7ec)
-	colorMuted        = gpui.Rgb(0x8e95a3)
-	colorSelection    = gpui.NewRgba(0x5294e255)
+	colorMuted        = gpui.Rgb(0x9aa2b1)
+	colorSelection    = gpui.NewRgba(0x1f6feb55)
 	colorControlHover = gpui.Rgb(0x323846)
 	colorTrackOff     = gpui.Rgb(0x39404e)
 	colorDisabledText = gpui.Rgb(0x636a78)
@@ -171,7 +171,7 @@ func scrollbarStyle() ui.ScrollbarStyle {
 			return gpui.NewDiv().SizeFull().Rounded(gpui.Px(4)).Bg(gpui.NewRgba(0xffffff0c))
 		},
 		Thumb: func(st ui.ScrollbarState) gpui.IntoElement {
-			bg := gpui.Rgb(0x4b5466)
+			bg := gpui.Rgb(0x767e8c)
 			if st.Dragging {
 				bg = colorAccent
 			}

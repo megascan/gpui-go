@@ -12,6 +12,31 @@ function showError(error) {
     status.hidden = false;
     status.textContent = `Unable to start example: ${error.message ?? error}`;
     status.setAttribute("role", "alert");
+    back.focus();
+}
+
+function configureCanvas(canvas, title) {
+    canvas.setAttribute("aria-label", title);
+    if (document.activeElement !== back) {
+        canvas.focus();
+    }
+}
+
+function watchForCanvas(title) {
+    const existing = document.querySelector("canvas");
+    if (existing) {
+        configureCanvas(existing, title);
+    }
+    const observer = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+            for (const node of mutation.addedNodes) {
+                if (node instanceof HTMLCanvasElement) {
+                    configureCanvas(node, title);
+                }
+            }
+        }
+    });
+    observer.observe(document.body, { childList: true });
 }
 
 function loadWasmExec() {
@@ -51,6 +76,7 @@ if (route !== "/") {
 
         try {
             await startExample(example.dataset.module);
+            watchForCanvas(title);
             status.hidden = true;
         } catch (error) {
             showError(error);

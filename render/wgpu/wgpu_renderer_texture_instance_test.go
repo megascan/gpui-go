@@ -427,7 +427,6 @@ func TestWgpuRenderer_TextureInstanceCoalescingAllPrimitives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("writeInstances failed: %v", err)
 	}
-	defer bindings.release()
 
 	if q.writeCount == 0 || q.writeCount > 2 {
 		t.Fatalf("WriteTexture calls = %d, want 1 or 2", q.writeCount)
@@ -448,7 +447,7 @@ func TestWgpuRenderer_TextureInstanceCoalescingAllPrimitives(t *testing.T) {
 		}
 	}
 
-	paintBytes, curveBytes, tileBytes := core.preparePathTileData(&scene)
+	paintBytes, curveBytes, tileBytes := core.collectPathData(&scene)
 	checkSlice("quads", bindings.quads.firstInstance, instanceBytes(scene.Quads))
 	checkSlice("shadows", bindings.shadows.firstInstance, instanceBytes(scene.Shadows))
 	checkSlice("pathPaints", bindings.pathTiles.paintBase, paintBytes)
@@ -484,11 +483,10 @@ func TestWgpuRenderer_TextureInstanceCoalescingAllPrimitives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("path-only writeInstances failed: %v", err)
 	}
-	defer pathBindings.release()
 	if narrowQ.writeCount == 0 || narrowQ.writeCount > 2 {
 		t.Fatalf("path-only WriteTexture calls = %d, want 1 or 2", narrowQ.writeCount)
 	}
-	_, _, pathTileSlice := narrowCore.preparePathTileData(&pathOnlyScene)
+	_, _, pathTileSlice := narrowCore.collectPathData(&pathOnlyScene)
 	tileByteOffset := uint64(pathBindings.pathTiles.tiles.firstInstance) * pathTileSlice.stride
 	if !bytes.Equal(narrowTex.pixels[tileByteOffset:tileByteOffset+uint64(len(pathTileSlice.data))], pathTileSlice.data) {
 		t.Fatalf("path-only tile bytes mismatch")
@@ -500,11 +498,10 @@ func TestWgpuRenderer_TextureInstanceGrowAndStagingShrink(t *testing.T) {
 	largeScene := buildAllPrimitivesScene(200)
 
 	var offset uint64
-	bindings, err := core.writeInstances(&largeScene, &offset)
+	_, err := core.writeInstances(&largeScene, &offset)
 	if err != nil {
 		t.Fatalf("writeInstances after grow failed: %v", err)
 	}
-	bindings.release()
 
 	if q.writeCount == 0 || q.writeCount > 2 {
 		t.Fatalf("WriteTexture calls after grow = %d, want 1 or 2", q.writeCount)
@@ -515,9 +512,9 @@ func TestWgpuRenderer_TextureInstanceGrowAndStagingShrink(t *testing.T) {
 		t.Fatalf("quads bytes mismatch after instance texture growth")
 	}
 
-	core.frameStaging = make([]byte, 0, initialInstanceDataCapacity*4)
+	core.frameStaging = make([]byte, 1024, initialTextureInstanceCapacity*4)
 	for range instanceShrinkFrameThreshold {
-		core.maybeShrinkInstanceData(1024)
+		core.maybeShrinkInstanceData()
 	}
 	if cap(core.frameStaging) != 0 {
 		t.Fatalf("frameStaging cap = %d after low-usage frames, want 0", cap(core.frameStaging))
@@ -539,21 +536,17 @@ func BenchmarkWgpuRenderer_TextureInstanceUpload1MiB(b *testing.B) {
 	core, q, _ := newTextureInstanceCore(b, 2048, 64, 2048, false, false)
 
 	var offset uint64
-	bindings, err := core.writeInstances(&scene, &offset)
-	if err != nil {
+	if _, err := core.writeInstances(&scene, &offset); err != nil {
 		b.Fatalf("warmup writeInstances failed: %v", err)
 	}
-	bindings.release()
 
 	q.writeCount = 0
 	b.ResetTimer()
 	for range b.N {
 		offset = 0
-		bindings, err = core.writeInstances(&scene, &offset)
-		if err != nil {
+		if _, err := core.writeInstances(&scene, &offset); err != nil {
 			b.Fatalf("writeInstances failed: %v", err)
 		}
-		bindings.release()
 	}
 	b.StopTimer()
 	b.ReportMetric(float64(q.writeCount)/float64(b.N), "writes/op")
